@@ -1,0 +1,24 @@
+id,champ,actuel,propose,motif
+CLI-07,criticite,normale,haute,Interdiction permanente §25.2 (INV-02)
+CLI-09,criticite,normale,haute,Interdiction permanente §25.2
+CLI-13,criticite,normale,haute,Interdiction permanente §25.2 (journaux de navigation)
+CLU-04,criticite,normale,haute,Admission des machines : INV-01 (E-20)
+CLU-22,criticite,normale,haute,Perte du quorum du plan de contrôle
+DNS-02,criticite,normale,haute,Porte bloquante du lot 0 ; collision = violation d'INV-02 (E-12)
+DNS-09,criticite,normale,haute,SSRF par enregistrements libres (E-14)
+API-06,criticite,normale,haute,SSRF par crochets sortants (E-14)
+CLI-18,criticite,haute,haute,Inchangée ; isolement des origines (E-01)
+DAT-13,criticite,haute,normale,Constat sans comportement à vérifier
+CLU-20,tests_tdr,TST-32,TST-32,Renvoi à AUT-07 (E-06)
+INV-05,tests_tdr,,TST-50,Rejeu des événements (modèle M3) — nouveau TST (E-09)
+INV-07,tests_tdr,,TST-50,Rejeu des opérations (modèle M3) — nouveau TST (E-09)
+INV-09,tests_tdr,,TST-40,Accès sans installation (E-09)
+CLI-09,tests_tdr,,TST-09,Absence d'icône VPN (E-09)
+CLI-13,tests_tdr,,TST-09,Aucun journal de navigation (E-09)
+CLU-02,tests_tdr,TST-27,TST-13 TST-27,Couvert en région unique isolée (E-09)
+CLU-03,tests_tdr,TST-27,TST-13 TST-27,Couvert en région unique isolée (E-09)
+PKI-10,tests_tdr,TST-27,TST-13 TST-27,Renouvellement en région isolée (E-09)
+PRF-01,tests_tdr,,TST-29,Déclaré au §26.2 l. 1678 mais absent de la matrice
+PRF-02,tests_tdr,,TST-29,Déclaré au §26.2 l. 1678 mais absent de la matrice
+PRF-05,tests_tdr,,TST-46,Charge des services avant ouverture (E-35)
+PRF-06,tests_tdr,TST-35,TST-29 TST-35,Déclaré au §26.2 l. 1678

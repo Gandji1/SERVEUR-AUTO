@@ -1,7 +1,9 @@
 # SouverainNet — consignes
 
 ## Sources, par ordre de priorité
-1. Errata approuvés : docs/errata/ (signés par le MOA)
+1. Errata approuvés : docs/errata/ (signés par le MOA, ou « appliqué par délégation » : voir
+   docs/errata/README.md ; ne jamais remplir « Approuvé par » ni « Validé par » à la place du MOA)
+   et décisions : docs/decisions/registre.md
 2. TDR : docs/tdr/SouverainNet_TDR_v2.1.md (lire la section utile, pas tout le fichier)
 3. Plan : docs/PLAN_EXECUTION.md
 4. Décisions : docs/adr/

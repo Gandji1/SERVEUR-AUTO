@@ -1,0 +1,44 @@
+# Registre des décisions du MOA
+
+Décisions D1 à D14 du TDR (§25.3) et décisions nouvelles imposées par les errata du ticket T0-01.
+
+**Statut commun** : prises par Claude Code par **délégation du MOA** du 2026-11-28 (« tu n'as pas besoin de
+dépendre de quelqu'un »), appliquées dès maintenant, ratification attendue. La colonne « Ratifiée par » ne
+se remplit que de la main du MOA. Une décision renversée est barrée, jamais effacée, et un erratum en
+reprend les effets.
+
+Les décisions qui engagent une dépense, un contrat, un nom public, un avis juridique ou une garde de clés
+sont **préparées** ici mais **exécutées par un humain** (TDR §23.3, plan §9) : elles sont marquées « H ».
+
+| N° | Objet | Décision | Motif | H | Ratifiée par |
+|---|---|---|---|---|---|
+| D1 | Extensions définitives | `.bni`, `.afriq`, `.zeta`, `.souverain` retenues (DNS-02 favorable au 2026-11-28) ; contrôle hebdomadaire (E-13) ; `.internal` pour l'interne | `preuves/DNS-02.md` | | |
+| D2 | Domaines publics | Cinq domaines détenus en propre, renouvellement de 5 ans, deux bureaux d'enregistrement : amorçage principal et secondaire (AUT-16), identité, contenus, contenus des extensions alignées ; plus un domaine de contenus de secours (E-01) | E-01, E-03, AUT-16 | H | |
+| D3 | Android | Passerelle N0 en référence ; application navigateur intégrée (ADR-24) livrée en L4 ; inscription du MOA au programme de vérification des développeurs (ADR-23), démarche lancée au jour 1 de L0 | E-10 (TST-42) | H | |
+| D4 | Profil initial et budget | P1 avec trajectoire P2 ; charge admissible P1 ≤ 1/3 du total (E-27) ; passage en P2 quand la charge dépasse ce seuil ou à 200 applications actives | E-27 | H | |
+| D5 | Sites physiques | Région mère + site de sauvegarde distinct, dans le même pays, doté d'un contrôle d'accès, d'une source de temps et d'une machine de socle (E-25) ; deux lieux de coffre | E-25, JUR-05 | H | |
+| D6 | Passerelle sans installation | Activée par défaut (décision du TDR) ; une origine par site sur un domaine de contenus inscrit à la PSL (E-01) | E-01 | | |
+| D7 | Courriel vers l'extérieur | Toujours différé ; comptes sans courriel externe (E-24) | E-24 | | |
+| D8 | Données de santé | Interdites jusqu'à JUR-04 attesté par un avis juridique écrit ; la classe Or reste disponible pour les autres données | JUR-04 | H | |
+| D9 | Installation silencieuse | Refusée pour les visiteurs ; permise seulement pour une flotte administrée (CLI-26), pays par pays selon JUR-11 | INV-03 | | |
+| D10 | Messagerie interne | Incluse ; modération sur signalement (E-11) ; ouverture externe différée | E-11 | | |
+| D11 | Facturation | Incluse ; encaissement en ligne optionnel (FIN-04) désactivé en V2.1 ; série de numérotation par région (E-35) | M6 | | |
+| D12 | Extensions alignées | `.nete` et `.orga` seulement ; `.come` exclue (E-12) ; garde-fous DNS-18 et DNS-19 (E-07, E-21) ; N0 autorisé sur un domaine de contenus séparé (E-03) | E-12, E-03 | | |
+| D13 | Groupe électrogène | Dès P2 (INF-14) ; option en P1 selon le bilan mesuré (E-08) | E-08 | H | |
+| D14 | Hors connexion par défaut | `aucun` ; niveau `A` réservé aux applications qui utilisent le SDK de synchronisation ; niveau `N` réservé aux appareils N2 (E-23) | E-16, E-23 | | |
+| D15 | Libellé de la proposition N2 | « Installer l'accès direct SouverainNet pour une navigation plus rapide ? [Oui] [Plus tard] » ; message de CLI-01 réservé au blocage | E-02 | | |
+| D16 | Identité | Keycloak, fournisseur unique, trois realms, émetteur public unique (E-31) | INV-06 | | |
+| D17 | Adresses des noms souverains | Uniquement des adresses du MOA ; aucune adresse hors centrale | E-14, INV-01 | | |
+| D18 | Web Push | Conservé comme transport de repli de la fonction unique de notification, inscrit au §2.5, charge chiffrée de bout en bout | E-19 | | |
+| D19 | Disjoncteur | Domaine de panne pour unité ; réarmement manuel | E-05 | | |
+| D20 | Commutateurs (INF-11) | Deux commutateurs par plan physique, réseaux logiques en VLAN | E-08 | H | |
+| D21 | Socle | Déverrouillage par TPM seul dans une baie fermée à détection d'ouverture ; risque résiduel écrit | E-04 | | |
+| D22 | Démarrage à froid | Chronomètre au passage de l'énergie au-dessus du seuil d'INF-10 ; Or et plan de contrôle d'abord | E-06 | | |
+| D23 | Reconstruction en 24 h | Hors données ; copie déconnectée en 4 générations, deux lieux | E-25 | | |
+| D24 | Sauvegarde : capacité et liaison | Hypothèse de 85 To bruts pour 10 To ; liaison ≥ 1 Gbit/s ; amorçage par transport physique chiffré | E-25 | H | |
+| D25 | Liaisons Internet | Deux liaisons ≥ 1 Gbit/s chez deux opérateurs par région | E-35 | H | |
+| D26 | Essais longs | Banc réservé ; porte conditionnelle de L4 pour l'îlot (TST-44) | E-10 | H | |
+| D27 | Effectifs d'essais (plan §1.1) | Adoptés tels que proposés : 30 (arrêt brutal réel), 100 (restauration, bascule), 299 (perte de nœud sous écritures), 1 000 (réservations concurrentes) | Plan §1.1 | | |
+| D28 | Appels de groupe | Hors V2.1 au-delà de 4 participants (ADR-51) | E-33 | | |
+| D29 | Mutation (plan §6) | Seuil ≥ 80 % de mutants tués sur le domaine critique | Plan §6 | | |
+| D30 | Régression de performance (plan §8.3) | Échec si le 95e centile se dégrade de plus de 10 % avec intervalles disjoints | Plan §8.3 | | |
