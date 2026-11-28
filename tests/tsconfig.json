@@ -3,9 +3,10 @@
   "compilerOptions": {
     "rootDir": "..",
     "outDir": "../.cache/tests",
-    "types": ["node"]
+    "types": ["node"],
+    "lib": ["ES2024", "DOM"]
   },
-  "include": ["**/*.ts", "../vitest.config.ts"],
+  "include": ["**/*.ts", "../vitest.config.ts", "../lab/**/*.ts"],
   "exclude": ["kit/**"],
   "references": [{ "path": "../contracts" }]
 }
