@@ -1,0 +1,14 @@
+{
+  "name": "@souverainnet/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Plan de contrôle SouverainNet (ADR-12) : données, événements, API",
+  "dependencies": {
+    "@souverainnet/contracts": "0.1.0",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/pg": "8.23.1"
+  }
+}

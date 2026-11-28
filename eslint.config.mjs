@@ -31,6 +31,11 @@ export default tseslint.config(
     },
   },
   {
+    // Doublures de test (cibles, puits) : interfaces asynchrones implantées en mémoire.
+    files: ['tests/**/*.ts'],
+    rules: { '@typescript-eslint/require-await': 'off' },
+  },
+  {
     files: ['**/*.mjs', '**/*.config.ts'],
     ...tseslint.configs.disableTypeChecked,
   },

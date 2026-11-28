@@ -8,5 +8,5 @@
   },
   "include": ["**/*.ts", "../vitest.config.ts", "../lab/**/*.ts", "../templates/**/*.ts"],
   "exclude": ["kit/**"],
-  "references": [{ "path": "../contracts" }]
+  "references": [{ "path": "../contracts" }, { "path": "../apps/api" }]
 }
