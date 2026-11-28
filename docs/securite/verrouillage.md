@@ -13,7 +13,7 @@ développement reste ouvert pour l'aperçu, et se verrouille à la fin. Règles 
 
 | Confort | Introduit | Contrôle en `prod` | État |
 |---|---|---|---|
-| Aucun à ce jour | — | — | — |
+| Données de démonstration et source temps réel simulée du panneau (`apps/web/src/donnees/demonstration.ts`), bandeau « Aperçu » | T1-10, 2026-11-28 | Remplacées par l'API au ticket T1-09 ; le build de production refusera ce module (test à écrire en T1-09) | ouvert |
 
 ## Verrous à poser au lot L6 (dette de sécurité connue)
 

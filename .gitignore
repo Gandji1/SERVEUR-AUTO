@@ -18,3 +18,4 @@ lab/modeles/states/
 
 # Binaires de prototype
 lab/prototypes/pki/verifier/verifier
+apps/web/dist/

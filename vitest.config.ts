@@ -12,7 +12,9 @@ export default defineConfig({
     env: { FC_SEED: process.env['FC_SEED'] ?? '20261128' },
     coverage: {
       provider: 'v8',
-      include: ['contracts/src/**/*.ts', 'apps/*/src/**/*.ts'],
+      // ENG-06 : seuil sur les règles métier (contrats, plan de contrôle). L'interface (apps/web) est vérifiée
+      // en navigateur réel par tests/e2e, que la couverture de Node ne mesure pas.
+      include: ['contracts/src/**/*.ts', 'apps/api/src/**/*.ts'],
       reporter: ['text-summary', 'json-summary'],
       // ENG-06 : au moins 80 % des branches sur les règles métier.
       thresholds: { branches: 80, lines: 80, functions: 80, statements: 80 },
