@@ -13,7 +13,7 @@ SYFT_VERSION := v1.57.2
 TLA_JAR := $(CURDIR)/.outils/tla2tools-1a92ec7.jar
 TLA_SHA256 := eac3ec94b6a590356871ef23d7e23d0d0c494458bff290f107e6f732fb63be30
 
-.PHONY: verifier-projet modeles setup outils prerequis fmt lint typecheck test secrets vulnerabilites adr-versions mutation sbom construire
+.PHONY: verifier-projet corriger modeles setup outils prerequis fmt lint typecheck test secrets vulnerabilites adr-versions mutation sbom construire
 
 verifier-projet: prerequis fmt lint typecheck test secrets vulnerabilites adr-versions modeles
 	@echo "verifier-projet : toutes les portes sont passées"
@@ -38,6 +38,11 @@ prerequis:
 	@command -v java >/dev/null || { echo "Java requis pour TLC (T0-05)"; exit 1; }
 	@echo "$(TLA_SHA256)  $(TLA_JAR)" | sha256sum -c --quiet - || { echo "TLC absent ou altéré : make -f Makefile.projet outils"; exit 1; }
 	@for o in gitleaks osv-scanner; do test -x $(OUTILS)/$$o || { echo "outil absent : $$o (make -f Makefile.projet outils)"; exit 1; }; done
+
+# Corrections automatiques : ESLint puis Prettier (dans cet ordre).
+corriger:
+	@$(NPX) eslint --fix . || true
+	@$(NPX) prettier --write --log-level warn .
 
 fmt:
 	@$(NPX) prettier --check --log-level warn .
