@@ -5,7 +5,7 @@
     "outDir": "../.cache/tests",
     "types": ["node"]
   },
-  "include": ["**/*.ts"],
+  "include": ["**/*.ts", "../vitest.config.ts"],
   "exclude": ["kit/**"],
   "references": [{ "path": "../contracts" }]
 }

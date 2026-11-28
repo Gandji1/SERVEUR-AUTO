@@ -472,8 +472,8 @@ components:
       name: Idempotency-Key
       in: header
       required: true
-      description: API-04, E-22 — UUID choisi par le client.
-      schema: { $ref: '#/components/schemas/Uuid' }
+      description: "API-04, E-22 — UUID choisi par le client, toute version (l'annexe E du TDR utilise une v4)."
+      schema: { $ref: '#/components/schemas/UuidQuelconque' }
     SiVersion:
       name: If-Match
       in: header
@@ -528,6 +528,9 @@ components:
       type: string
       pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
       description: UUID version 7 (ADM-11).
+    UuidQuelconque:
+      type: string
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
     Horodatage:
       type: string
       format: date-time
@@ -549,7 +552,7 @@ components:
       required: [type, title, status, code, traceId]
       properties:
         type: { type: string, format: uri }
-        title: '{ type: string }'
+        title: { type: string }
         status: { type: integer, minimum: 400, maximum: 599 }
         code:
           type: string

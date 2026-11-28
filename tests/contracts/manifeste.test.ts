@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { millicoeurs, octets, validerManifeste, type Quotas } from '../../contracts/src/manifeste.js';
+import {
+  millicoeurs,
+  octets,
+  validerManifeste as validerAvecContexte,
+  type Erreur,
+  type Quotas,
+} from '../../contracts/src/manifeste.js';
+
+const REGISTRE = 'registre.internal';
+const LARGES: Quotas = { memoireOctets: 2 ** 50, processeurMillicoeurs: 10 ** 9, disqueOctets: 2 ** 60 };
+const validerManifeste = (doc: unknown, quotas: Quotas = LARGES): Erreur[] =>
+  validerAvecContexte(doc, { quotas, registreInterne: REGISTRE });
 
 const EMPREINTE = 'a'.repeat(64);
 
@@ -26,7 +37,7 @@ function manifeste(spec: Record<string, unknown> = {}): Record<string, unknown> 
   };
 }
 
-const codes = (doc: unknown, quotas?: Quotas): string[] => validerManifeste(doc, quotas).map((e) => e.code);
+const codes = (doc: unknown, quotas: Quotas = LARGES): string[] => validerManifeste(doc, quotas).map((e) => e.code);
 
 describe('APP-04 — manifeste souverain.yaml validé par schéma', () => {
   it('APP-04 : un manifeste conforme est accepté sans erreur', () => {
@@ -145,7 +156,7 @@ describe('Règles sémantiques du manifeste', () => {
     for (const mountPath of ['/proc', '/etc/passwd', '/sys/x', '/dev/sda', '/run/secrets']) {
       expect(
         codes(manifeste({ class: 'bronze', services: { volumes: [{ name: 'v1', size: '1Gi', mountPath }] } })),
-      ).toContain('SCHEMA_PATTERN');
+      ).toContain('MONTAGE_SYSTEME');
     }
   });
 });
@@ -247,5 +258,44 @@ describe('APP-16 — précision des erreurs et valeurs limites', () => {
   it('les conversions refusent toute écriture partielle', () => {
     for (const t of ['1Gix', 'x1Gi', '1000000Gi']) expect(() => octets(t)).toThrow(/taille invalide : /);
     for (const c of ['1a', '1m0', '1000000m']) expect(() => millicoeurs(c)).toThrow(/processeur invalide : /);
+  });
+});
+
+describe('APP-03, APP-13, APP-16 — défauts relevés par la vérification indépendante', () => {
+  const q: Quotas = { memoireOctets: octets('1Gi'), processeurMillicoeurs: 1000, disqueOctets: octets('15Gi') };
+
+  it('APP-03 et SEC-11 : une image d’un registre externe est refusée, même par empreinte', () => {
+    for (const image of [
+      `docker.io/library/nginx@sha256:${EMPREINTE}`,
+      `ghcr.io/x/y@sha256:${EMPREINTE}`,
+      `registre.internal.evil.org/a/b@sha256:${EMPREINTE}`,
+    ]) {
+      expect(codes(manifeste({ source: { image } }))).toContain('REGISTRE_EXTERNE');
+    }
+  });
+
+  it('APP-13 : aucun montage ne remonte l’arborescence ni ne vise un chemin système', () => {
+    for (const mountPath of ['/../etc/shadow', '/data/../proc', '/./etc', '/data/.', '/data//x']) {
+      expect(
+        codes(manifeste({ class: 'bronze', services: { volumes: [{ name: 'v1', size: '1Gi', mountPath }] } })),
+      ).toContain('SCHEMA_PATTERN');
+    }
+    for (const mountPath of ['/var', '/usr/local', '/tmp/x', '/root']) {
+      expect(
+        codes(manifeste({ class: 'bronze', services: { volumes: [{ name: 'v1', size: '1Gi', mountPath }] } })),
+      ).toContain('MONTAGE_SYSTEME');
+    }
+    for (const mountPath of ['/runtime', '/devices', '/system', '/etcd', '/data/uploads']) {
+      expect(
+        codes(manifeste({ class: 'bronze', services: { volumes: [{ name: 'v1', size: '1Gi', mountPath }] } })),
+      ).toEqual([]);
+    }
+  });
+
+  it('APP-16 : la mémoire du cache compte dans le quota mémoire', () => {
+    const services = { database: { engine: 'postgresql', quota: '5Gi' }, cache: { memory: '100Gi' } };
+    expect(codes(manifeste({ services }), q)).toContain('QUOTA_MEMOIRE');
+    const petit = { database: { engine: 'postgresql', quota: '5Gi' }, cache: { memory: '64Mi' } };
+    expect(codes(manifeste({ resources: { limits: { cpu: '1', memory: '960Mi' } }, services: petit }), q)).toEqual([]);
   });
 });

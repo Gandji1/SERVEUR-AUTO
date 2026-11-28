@@ -34,6 +34,31 @@ export interface Quotas {
   readonly disqueOctets: number;
 }
 
+/** Contexte d'exécution de la validation : jamais facultatif (APP-16, APP-03). */
+export interface Contexte {
+  readonly quotas: Quotas;
+  /** Hôte du registre d'images interne (Zot, ADR-19), par exemple « registre.internal ». */
+  readonly registreInterne: string;
+}
+
+/** Premiers segments de montage réservés au système (APP-13). */
+export const SEGMENTS_SYSTEME: ReadonlySet<string> = new Set([
+  'proc',
+  'sys',
+  'dev',
+  'etc',
+  'run',
+  'var',
+  'usr',
+  'bin',
+  'sbin',
+  'lib',
+  'lib64',
+  'boot',
+  'root',
+  'tmp',
+]);
+
 export interface Erreur {
   readonly chemin: string;
   readonly code: string;
@@ -60,7 +85,7 @@ export function millicoeurs(cpu: string): number {
 }
 
 /** Valide un manifeste : schéma (APP-04, APP-16), règles sémantiques (DAT-07, CLU-15, E-23) et quotas (APP-16). */
-export function validerManifeste(document: unknown, quotas?: Quotas): Erreur[] {
+export function validerManifeste(document: unknown, contexte: Contexte): Erreur[] {
   if (!valider(document)) {
     return (valider.errors ?? []).map((e) => ({
       chemin: e.instancePath || '/',
@@ -70,10 +95,10 @@ export function validerManifeste(document: unknown, quotas?: Quotas): Erreur[] {
   }
   // Le schéma vient d'être vérifié : la forme est celle de Manifeste.
   const m = document as unknown as Manifeste;
-  return [...reglesSemantiques(m), ...(quotas ? reglesQuotas(m, quotas) : [])];
+  return [...reglesSemantiques(m, contexte), ...reglesQuotas(m, contexte.quotas)];
 }
 
-function reglesSemantiques(m: Manifeste): Erreur[] {
+function reglesSemantiques(m: Manifeste, contexte: Contexte): Erreur[] {
   const erreurs: Erreur[] = [];
   const s = m.spec;
   const ajouter = (chemin: string, code: string, message: string): void => {
@@ -105,6 +130,15 @@ function reglesSemantiques(m: Manifeste): Erreur[] {
   if ((s.class === 'argent' || s.class === 'or') && (s.services?.volumes?.length ?? 0) > 0) {
     ajouter('/spec/services/volumes', 'ETAT_LOCAL_PARTAGE', 'DAT-16 : pas de volume partagé en Argent et Or');
   }
+  const image = (s['source'] as { image?: string } | undefined)?.image;
+  if (image !== undefined && !image.startsWith(`${contexte.registreInterne}/`)) {
+    ajouter('/spec/source/image', 'REGISTRE_EXTERNE', 'APP-03 et SEC-11 : image du registre interne seulement');
+  }
+  (s.services?.volumes ?? []).forEach((v, i) => {
+    if (SEGMENTS_SYSTEME.has(v.mountPath.split('/')[1] ?? '')) {
+      ajouter(`/spec/services/volumes/${String(i)}/mountPath`, 'MONTAGE_SYSTEME', 'APP-13 : chemin système interdit');
+    }
+  });
   if (s.offline?.level === 'A' && s.offline.syncSdk === undefined) {
     ajouter('/spec/offline/syncSdk', 'SDK_REQUIS', 'E-23 : le niveau A exige le SDK de synchronisation');
   }
@@ -115,7 +149,8 @@ function reglesQuotas(m: Manifeste, q: Quotas): Erreur[] {
   const erreurs: Erreur[] = [];
   const s = m.spec;
   const lim = s.resources?.limits;
-  if (lim && octets(lim.memory) > q.memoireOctets)
+  const cache = s.services?.cache ? octets(s.services.cache.memory) : 0;
+  if ((lim ? octets(lim.memory) : 0) + cache > q.memoireOctets)
     erreurs.push({ chemin: '/spec/resources/limits/memory', code: 'QUOTA_MEMOIRE', message: 'APP-16 : quota mémoire' });
   if (lim && millicoeurs(lim.cpu) > q.processeurMillicoeurs)
     erreurs.push({

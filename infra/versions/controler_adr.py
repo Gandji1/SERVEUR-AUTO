@@ -31,14 +31,17 @@ def adr_du_depot():
 
 
 def composants():
-    section, adr = None, {}
+    section, adr, sections = None, {}, []
     for ligne in (RACINE / 'versions.lock').read_text(encoding='utf-8').splitlines():
         if m := re.match(r'^\[([^\]]+)\]$', ligne):
             section = m.group(1)
+            sections.append(section)
         elif section and (m := re.match(r'^adr = (\S+)$', ligne)):
             adr[section] = m.group(1)
         elif section and ligne.startswith('version = NON RELEVÉ'):
             raise SystemExit(f'ÉCHEC versions.lock : {section} non relevé')
+    for sans in [x for x in sections if x not in adr]:
+        adr[sans] = 'AUCUN'
     return adr
 
 

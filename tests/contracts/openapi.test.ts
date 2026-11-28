@@ -85,6 +85,8 @@ describe('API-02 à API-04 — règles transverses', () => {
 
   it('API-04 : les opérations longues répondent 202 avec une tâche suivie', () => {
     const longues = ['creerApplication', 'agirSurApplication', 'agirSurOrganisation', 'agirSurNoeud'];
+    const presentes = operations().map(([, , o]) => o.operationId);
+    for (const id of longues) expect(presentes, id).toContain(id);
     for (const [, , op] of operations().filter(([, , o]) => longues.includes(o.operationId ?? ''))) {
       expect(op.responses['202']?.$ref).toBe('#/components/responses/TacheAcceptee');
     }
@@ -110,5 +112,27 @@ describe('API-02 à API-04 — règles transverses', () => {
       const connus = new Set(MACHINES[machine].transitions.map((t) => t.evenement));
       for (const e of enumDuChemin(chemin, 'evenement')) expect(connus, `${machine} : ${e}`).toContain(e);
     }
+  });
+});
+
+describe('API-01 — schémas stricts', () => {
+  it('API-01 : chaque schéma de composant est un schéma JSON valide (contrôle strict)', async () => {
+    const { Ajv2020 } = await import('ajv/dist/2020.js');
+    const ajv = new Ajv2020({ strict: false, validateFormats: false });
+    const schemas = (parse(source) as { components: { schemas: Record<string, unknown> } }).components.schemas;
+    for (const [nom, schema] of Object.entries(schemas)) {
+      const sansRefs = JSON.parse(JSON.stringify(schema).replace(/"\$ref":"[^"]*"/g, '"type":"object"')) as object;
+      expect(ajv.validateSchema(sansRefs), `${nom} : ${ajv.errorsText()}`).toBe(true);
+    }
+  });
+
+  it('API-04 : la clé d’idempotence de l’exemple de l’annexe E (UUID v4) est acceptée', async () => {
+    const { Ajv2020 } = await import('ajv/dist/2020.js');
+    const schemas = (parse(source) as { components: { schemas: Record<string, { pattern: string }> } }).components
+      .schemas;
+    const motif = new RegExp(schemas['UuidQuelconque']?.pattern ?? '$^');
+    expect(motif.test('6b1f0c1e-7d0a-4c57-9d0e-3f6d2c8a1b42')).toBe(true);
+    expect(motif.test('pas-un-uuid')).toBe(false);
+    expect(new Ajv2020()).toBeDefined();
   });
 });

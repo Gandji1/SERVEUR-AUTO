@@ -50,6 +50,7 @@ secrets:
 
 # SEC-05 : toute faille connue bloque ; une dérogation est datée et motivée dans osv-scanner.toml.
 vulnerabilites:
+	@python3 -I infra/securite/controler_derogations.py >/dev/null || python3 -I infra/securite/controler_derogations.py
 	@$(OUTILS)/osv-scanner scan source --config osv-scanner.toml --lockfile package-lock.json --format table >/dev/null \
 	  || { $(OUTILS)/osv-scanner scan source --config osv-scanner.toml --lockfile package-lock.json; exit 1; }
 

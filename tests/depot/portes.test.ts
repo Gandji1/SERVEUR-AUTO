@@ -4,7 +4,7 @@
  */
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -196,19 +196,19 @@ describe('ENG-01 et ENG-05 — traçabilité et ADR', () => {
   });
 
   it('ENG-05 : une exigence déclarée faite sans test qui la cite fait échouer la traçabilité', () => {
-    const d = copieDuDepot(['tools', 'plan', 'docs/tdr']);
-    mkdirSync(join(d, 'tests'));
+    const d = copieDuDepot(['tools', 'plan', 'docs/tdr', 'tests']);
     expect(lancer('python3', ['-B', join(d, 'tools/trace.py')]).status).toBe(0);
-    const statut = readFileSync(join(d, 'plan/statut.csv'), 'utf8').replace('ADM-01,a_faire', 'ADM-01,fait');
+    // Identifiant assemblé à l'exécution : écrit en clair, ce fichier le « citerait » lui-même.
+    const exigence = ['SVC', '13'].join('-');
+    const statut = readFileSync(join(d, 'plan/statut.csv'), 'utf8').replace(`${exigence},a_faire`, `${exigence},fait`);
     writeFileSync(join(d, 'plan/statut.csv'), statut);
     const r = lancer('python3', ['-B', join(d, 'tools/trace.py')]);
     expect(r.status).toBe(1);
-    expect(r.stdout).toContain('ADM-01 : déclarée faite sans test qui la cite');
+    expect(r.stdout).toContain(`${exigence} : déclarée faite sans test qui la cite`);
   });
 
   it('ENG-05 : un test ignoré ou exclusif fait échouer la traçabilité', () => {
-    const d = copieDuDepot(['tools', 'plan', 'docs/tdr']);
-    mkdirSync(join(d, 'tests'));
+    const d = copieDuDepot(['tools', 'plan', 'docs/tdr', 'tests']);
     // Assemblée à l'exécution : la source de ce fichier ne doit pas contenir elle-même le motif interdit.
     const ignore = ['it', 'skip'].join('.');
     writeFileSync(join(d, 'tests/x.test.ts'), `${ignore}('ADM-01', () => {});\n`);
@@ -284,5 +284,92 @@ describe('ENG-02, ENG-03, ENG-04 — méthode de travail outillée', () => {
       hooks: { Stop: { hooks: { command: string }[] }[] };
     };
     expect(reglages.hooks.Stop[0]?.hooks[0]?.command).toContain('gate.py');
+  });
+});
+
+describe('ENG-06, ENG-10, SEC-05 — la porte elle-même ne peut pas être affaiblie en silence', () => {
+  it('ENG-06 : verifier-projet enchaîne toutes les portes, et make verifier appelle verifier-projet', () => {
+    const projet = readFileSync(join(RACINE, 'Makefile.projet'), 'utf8');
+    const cibles = /^verifier-projet:(.*)$/m.exec(projet)?.[1]?.trim().split(/\s+/) ?? [];
+    expect(cibles).toEqual([
+      'prerequis',
+      'fmt',
+      'lint',
+      'typecheck',
+      'test',
+      'secrets',
+      'vulnerabilites',
+      'adr-versions',
+    ]);
+    expect(readFileSync(join(RACINE, 'Makefile'), 'utf8')).toContain('verifier-projet');
+  });
+
+  it('ENG-06 : le seuil de couverture effectif est d’au moins 80 % des branches', async () => {
+    const config = (await import('../../vitest.config.js')).default as {
+      test: { coverage: { thresholds: { branches: number } } };
+    };
+    expect(config.test.coverage.thresholds.branches).toBeGreaterThanOrEqual(80);
+  });
+
+  it('ENG-06 : le seuil de mutation bloque sous 80 %', () => {
+    const stryker = JSON.parse(readFileSync(join(RACINE, 'stryker.config.json'), 'utf8')) as {
+      thresholds: { break: number };
+    };
+    expect(stryker.thresholds.break).toBeGreaterThanOrEqual(80);
+  });
+
+  it('ENG-10 : la configuration gitleaks du dépôt refuse un jeton et n’exclut que des sorties générées', () => {
+    const d = dossier();
+    const jeton = 'ghp_' + randomBytes(27).toString('base64url').replace(/[-_]/g, 'a').slice(0, 36);
+    writeFileSync(join(d, 'config.ts'), `export const jeton = '${jeton}';\n`);
+    const r = lancer(join(OUTILS, 'gitleaks'), [
+      'dir',
+      d,
+      '--no-banner',
+      '--redact',
+      '--log-level',
+      'error',
+      '--config',
+      join(RACINE, '.gitleaks.toml'),
+    ]);
+    expect(r.status).toBe(1);
+    const config = readFileSync(join(RACINE, '.gitleaks.toml'), 'utf8');
+    expect(config).not.toMatch(/docs|contracts|infra|apps|tests\//);
+  });
+
+  const derogation = (lignes: string): SpawnSyncReturns<string> => {
+    const d = dossier();
+    writeFileSync(join(d, 'osv-scanner.toml'), lignes);
+    return lancer('python3', [
+      '-I',
+      join(RACINE, 'infra/securite/controler_derogations.py'),
+      join(d, 'osv-scanner.toml'),
+    ]);
+  };
+
+  it('SEC-05 : une dérogation sans date, trop longue ou sans motif est refusée ; une dérogation datée est admise', () => {
+    const fin = new Date(Date.now() + 30 * 86_400_000).toISOString().replace(/\.\d+Z$/, 'Z');
+    const loin = new Date(Date.now() + 400 * 86_400_000).toISOString().replace(/\.\d+Z$/, 'Z');
+    expect(
+      derogation('[[IgnoredVulns]]\nid = "GHSA-x"\nreason = "faux positif vérifié sur la version"\n').stdout,
+    ).toContain('sans date');
+    expect(
+      derogation(`[[IgnoredVulns]]\nid = "GHSA-x"\nignoreUntil = ${loin}\nreason = "faux positif vérifié"\n`).stdout,
+    ).toContain('au-delà de 180 jours');
+    expect(derogation(`[[IgnoredVulns]]\nid = "GHSA-x"\nignoreUntil = ${fin}\n`).stdout).toContain('motif absent');
+    expect(
+      derogation(
+        `[[IgnoredVulns]]\nid = "GHSA-x"\nignoreUntil = ${fin}\nreason = "faux positif vérifié sur la version"\n`,
+      ).status,
+    ).toBe(0);
+    expect(lancer('python3', ['-I', join(RACINE, 'infra/securite/controler_derogations.py')]).status).toBe(0);
+  });
+
+  it('ENG-01 : une section de versions.lock sans ligne adr fait échouer la porte', () => {
+    const d = copieDuDepot(['infra/versions', 'docs/tdr', 'docs/adr', 'versions.lock']);
+    writeFileSync(join(d, 'versions.lock'), '[orphelin]\nversion = 1.0.0\n');
+    const r = lancer('python3', ['-I', join(d, 'infra/versions/controler_adr.py')]);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('orphelin : AUCUN');
   });
 });

@@ -133,7 +133,11 @@
                 "properties": {
                   "name": { "$ref": "#/$defs/etiquette" },
                   "size": { "$ref": "#/$defs/taille" },
-                  "mountPath": { "type": "string", "pattern": "^/(?!proc|sys|dev|etc|run)[A-Za-z0-9._/-]{1,200}$" }
+                  "mountPath": {
+                    "description": "Segments sans « . » ni « .. » initial ; segments système refusés à l'exécution.",
+                    "type": "string",
+                    "pattern": "^(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,63}){1,8}$"
+                  }
                 }
               }
             }
@@ -223,7 +227,7 @@
       "pattern": "^(?:(?=[a-z0-9-]*[a-z])[a-z0-9](?:[a-z0-9]|-(?!-)){0,61}[a-z0-9]\\.)+[a-z](?:[a-z0-9]|-(?!-)){0,61}[a-z0-9]$"
     },
     "imageParEmpreinte": {
-      "description": "SEC-11 et APP-16 : image du registre interne désignée par son empreinte SHA-256.",
+      "description": "SEC-11 et APP-16 : image désignée par son empreinte SHA-256 ; l'appartenance au registre interne est contrôlée à l'exécution (APP-03).",
       "type": "string",
       "maxLength": 512,
       "pattern": "^[a-z0-9.-]+(?::[0-9]{2,5})?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$"

@@ -11,7 +11,6 @@ paths = [
   '''\.cache/''',
   '''coverage/''',
   '''reports/''',
-  '''docs/verifications/''',
   '''package-lock\.json''',
 ]
 # Faux positif vérifié le 2026-11-28 : UUID d'exemple de l'en-tête Idempotency-Key, TDR annexe E (l. 1864).

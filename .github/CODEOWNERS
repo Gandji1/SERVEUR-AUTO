@@ -17,3 +17,16 @@
 /osv-scanner.toml  @Gandji1
 /.gitleaks.toml    @Gandji1
 /CLAUDE.md         @Gandji1
+# Seuils et configuration des contrôles : un seuil ne s'élargit pas sans relecture (CLAUDE.md, interdits).
+/vitest.config.ts       @Gandji1
+/stryker.config.json    @Gandji1
+/eslint.config.mjs      @Gandji1
+/tsconfig.base.json     @Gandji1
+/.prettierrc.json       @Gandji1
+/.prettierignore        @Gandji1
+/package.json           @Gandji1
+/tests/                 @Gandji1
+/contracts/             @Gandji1
+/infra/versions/        @Gandji1
+/infra/securite/        @Gandji1
+/infra/trace/           @Gandji1
