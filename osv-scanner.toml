@@ -1,0 +1,3 @@
+# SEC-05 : dérogations aux failles connues. Chaque entrée est datée, motivée et expire.
+# Format : [[IgnoredVulns]] id = "GHSA-…" ; ignoreUntil = 2027-01-31T00:00:00Z ; reason = "…"
+# Aucune dérogation à ce jour.

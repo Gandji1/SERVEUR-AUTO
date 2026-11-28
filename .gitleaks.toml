@@ -1,0 +1,18 @@
+title = "SouverainNet — recherche de secrets (ENG-10)"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Dépendances et sorties générées, jamais des secrets du projet"
+paths = [
+  '''node_modules/''',
+  '''\.outils/''',
+  '''\.cache/''',
+  '''coverage/''',
+  '''reports/''',
+  '''docs/verifications/''',
+  '''package-lock\.json''',
+]
+# Faux positif vérifié le 2026-11-28 : UUID d'exemple de l'en-tête Idempotency-Key, TDR annexe E (l. 1864).
+regexes = ['''6b1f0c1e-7d0a-4c57-9d0e-3f6d2c8a1b42''']

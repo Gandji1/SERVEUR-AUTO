@@ -1,0 +1,19 @@
+# Plan §4 : les signatures (« Approuvé par », « Validé par ») et les garde-fous ne sont acceptés qu'après
+# relecture du propriétaire. Effectif une fois la protection de branche activée sur main (exiger la revue
+# des propriétaires de code).
+/docs/errata/      @Gandji1
+/docs/decisions/   @Gandji1
+/docs/adr/         @Gandji1
+/docs/tdr/         @Gandji1
+/preuves/          @Gandji1
+/plan/             @Gandji1
+/tools/            @Gandji1
+/.claude/          @Gandji1
+/.github/          @Gandji1
+/.forgejo/         @Gandji1
+/Makefile          @Gandji1
+/Makefile.projet   @Gandji1
+/versions.lock     @Gandji1
+/osv-scanner.toml  @Gandji1
+/.gitleaks.toml    @Gandji1
+/CLAUDE.md         @Gandji1

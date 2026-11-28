@@ -1,0 +1,67 @@
+{
+  "machine": "nom",
+  "version": 1,
+  "source": "TDR §9.3, corrigé par l'erratum E-21 (et E-15 pour la génération)",
+  "initial": "DISPONIBLE",
+  "etats": {
+    "DISPONIBLE": { "resolution": "non", "terminal": false },
+    "RESERVE": { "resolution": "non", "terminal": false, "duree": "P3D" },
+    "ACTIF": { "resolution": "oui", "terminal": false, "duree": "P1Y" },
+    "EXPIRATION_PROCHE": { "resolution": "oui", "terminal": false, "duree": "P30D" },
+    "GRACE": { "resolution": "oui", "terminal": false, "duree": "P30D" },
+    "RETENTION": { "resolution": "non", "terminal": false, "duree": "P30D" },
+    "QUARANTAINE": { "resolution": "non", "terminal": false, "duree": "P30D" },
+    "SUSPENDU": { "resolution": "information", "terminal": false },
+    "GRACE_SUSPENDUE": { "resolution": "information", "terminal": false, "duree": "P30D" },
+    "TRANSFERT_EN_ATTENTE": { "resolution": "oui", "terminal": false, "duree": "P7D" },
+    "BLOQUE": { "resolution": "non", "terminal": false, "duree": "P12M" }
+  },
+  "transitions": [
+    { "de": ["DISPONIBLE"], "evenement": "reserver", "vers": "RESERVE" },
+    { "de": ["RESERVE"], "evenement": "attribuer", "vers": "ACTIF", "effets": ["incrementer_generation"] },
+    { "de": ["RESERVE"], "evenement": "liberer", "vers": "DISPONIBLE" },
+    { "de": ["RESERVE"], "evenement": "expirer_reservation", "vers": "DISPONIBLE", "garde": "aucune_tache_active" },
+    { "de": ["ACTIF"], "evenement": "approcher_echeance", "vers": "EXPIRATION_PROCHE" },
+    {
+      "de": ["TRANSFERT_EN_ATTENTE"],
+      "evenement": "approcher_echeance",
+      "vers": "EXPIRATION_PROCHE",
+      "effets": ["annuler_transfert"]
+    },
+    { "de": ["EXPIRATION_PROCHE", "GRACE", "RETENTION"], "evenement": "renouveler", "vers": "ACTIF" },
+    { "de": ["ACTIF"], "evenement": "renouveler", "vers": "ACTIF" },
+    { "de": ["EXPIRATION_PROCHE"], "evenement": "echoir", "vers": "GRACE" },
+    { "de": ["GRACE"], "evenement": "fin_grace", "vers": "RETENTION" },
+    { "de": ["RETENTION"], "evenement": "fin_retention", "vers": "QUARANTAINE" },
+    { "de": ["QUARANTAINE"], "evenement": "fin_quarantaine", "vers": "DISPONIBLE" },
+    { "de": ["ACTIF", "EXPIRATION_PROCHE", "GRACE"], "evenement": "suspendre", "vers": "SUSPENDU" },
+    { "de": ["SUSPENDU"], "evenement": "reactiver", "vers": "ACTIF" },
+    { "de": ["SUSPENDU"], "evenement": "echoir", "vers": "GRACE_SUSPENDUE" },
+    { "de": ["GRACE_SUSPENDUE"], "evenement": "reactiver", "vers": "GRACE" },
+    { "de": ["GRACE_SUSPENDUE"], "evenement": "renouveler", "vers": "SUSPENDU" },
+    { "de": ["GRACE_SUSPENDUE"], "evenement": "fin_grace", "vers": "RETENTION" },
+    { "de": ["ACTIF", "SUSPENDU", "EXPIRATION_PROCHE", "GRACE"], "evenement": "supprimer", "vers": "RETENTION" },
+    { "de": ["ACTIF"], "evenement": "demander_transfert", "vers": "TRANSFERT_EN_ATTENTE" },
+    {
+      "de": ["TRANSFERT_EN_ATTENTE"],
+      "evenement": "accepter_transfert",
+      "vers": "ACTIF",
+      "effets": ["incrementer_generation", "renouveler_acces"]
+    },
+    { "de": ["TRANSFERT_EN_ATTENTE"], "evenement": "refuser_transfert", "vers": "ACTIF" },
+    { "de": ["TRANSFERT_EN_ATTENTE"], "evenement": "expirer_transfert", "vers": "ACTIF" },
+    {
+      "de": ["ACTIF"],
+      "evenement": "transferer_d_office",
+      "vers": "ACTIF",
+      "effets": ["incrementer_generation", "renouveler_acces"],
+      "role": "super_administrateur"
+    },
+    {
+      "de": ["ACTIF", "SUSPENDU", "EXPIRATION_PROCHE", "GRACE", "GRACE_SUSPENDUE", "TRANSFERT_EN_ATTENTE"],
+      "evenement": "supprimer_pour_abus",
+      "vers": "BLOQUE"
+    },
+    { "de": ["BLOQUE"], "evenement": "fin_blocage", "vers": "QUARANTAINE" }
+  ]
+}

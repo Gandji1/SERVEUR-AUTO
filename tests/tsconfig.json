@@ -1,0 +1,11 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "..",
+    "outDir": "../.cache/tests",
+    "types": ["node"]
+  },
+  "include": ["**/*.ts"],
+  "exclude": ["kit/**"],
+  "references": [{ "path": "../contracts" }]
+}

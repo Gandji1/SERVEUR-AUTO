@@ -11,7 +11,13 @@
 ## Commandes
 - Porte complète : `make verifier`
 - Porte d'un lot : `python3 tools/trace.py --porte L2`
-- Commandes du code : à ajouter ici et dans Makefile.projet au ticket T0-02
+- Installation (Node 26, Go 1.27 requis) : `make -f Makefile.projet setup`
+- Portes séparées : `make -f Makefile.projet fmt|lint|typecheck|test|secrets|vulnerabilites|adr-versions`
+- Mutation (≥ 80 %) : `make -f Makefile.projet mutation` ; SBOM : `make -f Makefile.projet sbom`
+- Matrice exigence → test : `python3 -I infra/trace/publier_matrice.py` (build/matrice.csv)
+- Versions figées : `python3 -I infra/versions/relever.py` ; contrôle ICANN : `infra/dns/verif-icann/`
+- Tests sous `tests/` uniquement (vus par tools/trace.py) ; chaque test cite l'identifiant qu'il vérifie
+- Images Docker : Docker Hub est saturé ici, utiliser `mirror.gcr.io/library/…` ou `public.ecr.aws/docker/library/…`
 
 ## Méthode
 - Un ticket par session : `/ticket T1-05`. Fin de lot : `/porte L1`.

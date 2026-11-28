@@ -1,0 +1,133 @@
+import { Ajv2020 } from 'ajv/dist/2020.js';
+import schema from '../souverain.schema.json' with { type: 'json' };
+
+export interface Ressources {
+  readonly cpu: string;
+  readonly memory: string;
+}
+
+export interface Manifeste {
+  readonly apiVersion: 'souverain/v1';
+  readonly kind: 'Application';
+  readonly metadata: { readonly name: string; readonly organization: string };
+  readonly spec: {
+    readonly domain: string;
+    readonly class: 'statique' | 'bronze' | 'argent' | 'or';
+    readonly port?: number;
+    readonly resources?: { readonly requests?: Ressources; readonly limits: Ressources };
+    readonly services?: {
+      readonly database?: { readonly engine: 'postgresql' | 'mariadb' | 'sqlite'; readonly quota: string };
+      readonly objects?: { readonly quota: string; readonly maxFileSize?: string };
+      readonly cache?: { readonly memory: string };
+      readonly volumes?: readonly { readonly name: string; readonly size: string; readonly mountPath: string }[];
+    };
+    readonly health?: { readonly readiness: string; readonly liveness: string };
+    readonly offline?: { readonly level: 'aucun' | 'L' | 'A' | 'N'; readonly syncSdk?: string };
+    readonly [cle: string]: unknown;
+  };
+}
+
+/** Quotas de l'organisation, en octets et en millicœurs. */
+export interface Quotas {
+  readonly memoireOctets: number;
+  readonly processeurMillicoeurs: number;
+  readonly disqueOctets: number;
+}
+
+export interface Erreur {
+  readonly chemin: string;
+  readonly code: string;
+  readonly message: string;
+}
+
+const ajv = new Ajv2020({ allErrors: true, strict: true });
+const valider = ajv.compile(schema);
+
+const UNITES: Readonly<Record<string, number>> = { Mi: 2 ** 20, Gi: 2 ** 30, Ti: 2 ** 40 };
+
+export function octets(taille: string): number {
+  const m = /^([1-9][0-9]{0,5})(Mi|Gi|Ti)$/.exec(taille);
+  const unite = m?.[2] === undefined ? undefined : UNITES[m[2]];
+  if (m?.[1] === undefined || unite === undefined) throw new RangeError(`taille invalide : ${taille}`);
+  return Number(m[1]) * unite;
+}
+
+export function millicoeurs(cpu: string): number {
+  const m = /^(?:([1-9][0-9]{0,5})m|([1-9][0-9]{0,2}))$/.exec(cpu);
+  if (m?.[1] !== undefined) return Number(m[1]);
+  if (m?.[2] !== undefined) return Number(m[2]) * 1000;
+  throw new RangeError(`processeur invalide : ${cpu}`);
+}
+
+/** Valide un manifeste : schéma (APP-04, APP-16), règles sémantiques (DAT-07, CLU-15, E-23) et quotas (APP-16). */
+export function validerManifeste(document: unknown, quotas?: Quotas): Erreur[] {
+  if (!valider(document)) {
+    return (valider.errors ?? []).map((e) => ({
+      chemin: e.instancePath || '/',
+      code: `SCHEMA_${e.keyword.toUpperCase()}`,
+      message: e.message ?? 'non conforme',
+    }));
+  }
+  // Le schéma vient d'être vérifié : la forme est celle de Manifeste.
+  const m = document as unknown as Manifeste;
+  return [...reglesSemantiques(m), ...(quotas ? reglesQuotas(m, quotas) : [])];
+}
+
+function reglesSemantiques(m: Manifeste): Erreur[] {
+  const erreurs: Erreur[] = [];
+  const s = m.spec;
+  const ajouter = (chemin: string, code: string, message: string): void => {
+    erreurs.push({ chemin, code, message });
+  };
+  if (s.class === 'statique') {
+    for (const champ of ['port', 'resources', 'services', 'health'] as const) {
+      if (s[champ] !== undefined)
+        ajouter(`/spec/${champ}`, 'STATIQUE_INCOMPATIBLE', `${champ} interdit en classe statique`);
+    }
+  } else {
+    if (s.port === undefined) ajouter('/spec/port', 'PORT_REQUIS', 'port requis hors classe statique');
+    if (s.resources === undefined) ajouter('/spec/resources', 'RESSOURCES_REQUISES', 'CLU-10 : limites requises');
+    if (s.health === undefined) ajouter('/spec/health', 'SONDES_REQUISES', 'sondes de santé requises');
+  }
+  const req = s.resources?.requests;
+  const lim = s.resources?.limits;
+  if (req && lim) {
+    if (millicoeurs(req.cpu) > millicoeurs(lim.cpu))
+      ajouter('/spec/resources/requests/cpu', 'RESERVATION_SUPERIEURE', 'réservation > limite');
+    if (octets(req.memory) > octets(lim.memory))
+      ajouter('/spec/resources/requests/memory', 'RESERVATION_SUPERIEURE', 'réservation > limite');
+    if (octets(req.memory) < octets(lim.memory))
+      ajouter('/spec/resources/requests/memory', 'ALPHA_NON_MESURE', 'CLU-15 et E-27 : α < 1 seulement après mesures');
+  }
+  if (s.services?.database?.engine === 'sqlite' && (s.class === 'argent' || s.class === 'or')) {
+    ajouter('/spec/services/database/engine', 'SQLITE_CLASSE', 'DAT-07 : SQLite exclu des classes Argent et Or');
+  }
+  if ((s.class === 'argent' || s.class === 'or') && (s.services?.volumes?.length ?? 0) > 0) {
+    ajouter('/spec/services/volumes', 'ETAT_LOCAL_PARTAGE', 'DAT-16 : pas de volume partagé en Argent et Or');
+  }
+  if (s.offline?.level === 'A' && s.offline.syncSdk === undefined) {
+    ajouter('/spec/offline/syncSdk', 'SDK_REQUIS', 'E-23 : le niveau A exige le SDK de synchronisation');
+  }
+  return erreurs;
+}
+
+function reglesQuotas(m: Manifeste, q: Quotas): Erreur[] {
+  const erreurs: Erreur[] = [];
+  const s = m.spec;
+  const lim = s.resources?.limits;
+  if (lim && octets(lim.memory) > q.memoireOctets)
+    erreurs.push({ chemin: '/spec/resources/limits/memory', code: 'QUOTA_MEMOIRE', message: 'APP-16 : quota mémoire' });
+  if (lim && millicoeurs(lim.cpu) > q.processeurMillicoeurs)
+    erreurs.push({
+      chemin: '/spec/resources/limits/cpu',
+      code: 'QUOTA_PROCESSEUR',
+      message: 'APP-16 : quota processeur',
+    });
+  const disque =
+    (s.services?.database ? octets(s.services.database.quota) : 0) +
+    (s.services?.objects ? octets(s.services.objects.quota) : 0) +
+    (s.services?.volumes ?? []).reduce((total, v) => total + octets(v.size), 0);
+  if (disque > q.disqueOctets)
+    erreurs.push({ chemin: '/spec/services', code: 'QUOTA_DISQUE', message: 'APP-16 : quota disque' });
+  return erreurs;
+}

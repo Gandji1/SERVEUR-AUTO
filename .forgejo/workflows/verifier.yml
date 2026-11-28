@@ -1,0 +1,57 @@
+# Porte qui fait foi (plan §4) : exécutée sur une machine que l'agent ne contrôle pas.
+# Même définition dans .forgejo/workflows/ pour la forge du MOA (ADR-19).
+name: verifier
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: verifier-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  NODE_VERSION: 26.13.1
+  GO_VERSION: 1.27.4
+  GO_SHA256: 7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+jobs:
+  porte:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      # Action de GitHub, épinglée par version ; l'épinglage par empreinte est une dette de L6 (docs/securite/verrouillage.md).
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Node (archive officielle, empreinte vérifiée)
+        run: |
+          f=node-v$NODE_VERSION-linux-x64.tar.xz
+          curl -sSfLO https://nodejs.org/dist/v$NODE_VERSION/$f
+          curl -sSfL https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt | grep " $f\$" | sha256sum -c -
+          sudo mkdir -p /opt/node && sudo tar -xJf $f -C /opt/node --strip-components=1
+          echo /opt/node/bin >> "$GITHUB_PATH"
+      - name: Go (archive officielle, empreinte vérifiée)
+        run: |
+          f=go$GO_VERSION.linux-amd64.tar.gz
+          curl -sSfLO https://go.dev/dl/$f
+          echo "$GO_SHA256  $f" | sha256sum -c -
+          sudo rm -rf /opt/go && sudo mkdir -p /opt/go && sudo tar -xzf $f -C /opt/go --strip-components=1
+          echo /opt/go/bin >> "$GITHUB_PATH"
+      - name: Dépendances et outils figés
+        run: make -f Makefile.projet setup
+      - name: Porte complète (make verifier)
+        run: make verifier
+      - name: Mutation (≥ 80 % de mutants tués)
+        run: make -f Makefile.projet mutation
+      - name: Inventaire logiciel et matrice exigence → test
+        run: |
+          make -f Makefile.projet sbom
+          python3 -I infra/trace/publier_matrice.py
+      - name: Publication des preuves
+        uses: actions/upload-artifact@v4
+        with:
+          name: preuves-${{ github.sha }}
+          path: |
+            build/sbom/
+            build/matrice.csv
+            reports/mutation/mutation.json
+          retention-days: 90

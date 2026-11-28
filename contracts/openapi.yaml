@@ -1,0 +1,701 @@
+openapi: 3.1.0
+info:
+  title: SouverainNet — API du plan de contrôle
+  version: 1.0.0
+  summary: Contrat écrit avant le code (API-01), corrigé par l'erratum E-22.
+  description: |
+    Règles transverses (API-02 à API-06, E-22) :
+    - erreurs au format Problem Details (RFC 9457), code stable et identifiant de corrélation ;
+    - pagination par curseur opaque, signé, lié au filtre, au tri et à l'appelant ; curseur altéré : 400 ;
+    - `Idempotency-Key` obligatoire sur toute opération qui modifie l'état ; portée (organisation, principal,
+      opération, clé), conservée 24 h avec l'empreinte du corps ; même clé et autre corps : 422 ; même clé
+      en cours : 409 ;
+    - opérations longues : 202 et ressource Job ; conflit détectable avant mise en file : 409 synchrone ;
+    - horodatages ISO 8601 en UTC ; identifiants UUID v7 (ADM-11) ;
+    - jetons OIDC de l'émetteur unique (E-31), durée ≤ 5 min ; droits évalués côté serveur (ADM-01).
+servers:
+  - url: /api/v1
+security:
+  - oidc: []
+tags:
+  - name: organisations
+  - name: domaines
+  - name: applications
+  - name: taches
+  - name: infrastructure
+  - name: audit
+paths:
+  /organizations:
+    get:
+      tags: [organisations]
+      operationId: listerOrganisations
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Limite'
+        - name: etat
+          in: query
+          schema: { $ref: '#/components/schemas/EtatOrganisation' }
+      responses:
+        '200':
+          description: Page d'organisations
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    required: [elements]
+                    properties:
+                      elements: { type: array, items: { $ref: '#/components/schemas/Organisation' } }
+        default: { $ref: '#/components/responses/Probleme' }
+    post:
+      tags: [organisations]
+      operationId: creerOrganisation
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NouvelleOrganisation' }
+      responses:
+        '201':
+          description: Organisation créée
+          headers: { Location: { $ref: '#/components/headers/Location' } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Organisation' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /organizations/{organisationId}:
+    parameters: [{ $ref: '#/components/parameters/OrganisationId' }]
+    get:
+      tags: [organisations]
+      operationId: lireOrganisation
+      responses:
+        '200':
+          description: Organisation
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Organisation' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /organizations/{organisationId}/actions/{action}:
+    parameters:
+      - $ref: '#/components/parameters/OrganisationId'
+      - name: action
+        in: path
+        required: true
+        schema: { enum: [suspendre, reactiver, supprimer] }
+    post:
+      tags: [organisations]
+      operationId: agirSurOrganisation
+      description: ADM-08 — la suspension coupe l'accès sans détruire ; la suppression suit APP-02.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Motif' }
+      responses:
+        '202': { $ref: '#/components/responses/TacheAcceptee' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /domains/check:
+    get:
+      tags: [domaines]
+      operationId: verifierDisponibilite
+      parameters:
+        - name: etiquette
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/Etiquette' }
+        - name: extension
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/Etiquette' }
+      responses:
+        '200':
+          description: Disponibilité (DNS-04) ; motif de refus normalisé (E-21)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [disponible]
+                properties:
+                  disponible: { type: boolean }
+                  motif:
+                    enum: [ATTRIBUE, RESERVE, QUARANTAINE, BLOQUE, RESERVE_PLATEFORME, MARQUE_NOTOIRE, GRAMMAIRE]
+        default: { $ref: '#/components/responses/Probleme' }
+  /domains:
+    get:
+      tags: [domaines]
+      operationId: listerDomaines
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Limite'
+        - name: organisationId
+          in: query
+          schema: { $ref: '#/components/schemas/Uuid' }
+        - name: etat
+          in: query
+          schema: { $ref: '#/components/schemas/EtatNom' }
+      responses:
+        '200':
+          description: Page de domaines
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    required: [elements]
+                    properties:
+                      elements: { type: array, items: { $ref: '#/components/schemas/Domaine' } }
+        default: { $ref: '#/components/responses/Probleme' }
+    post:
+      tags: [domaines]
+      operationId: reserverDomaine
+      description: DNS-06 — réservation atomique ; deux demandes simultanées donnent un succès et un 409.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [organisationId, etiquette, extension]
+              properties:
+                organisationId: { $ref: '#/components/schemas/Uuid' }
+                etiquette: { $ref: '#/components/schemas/Etiquette' }
+                extension: { $ref: '#/components/schemas/Etiquette' }
+      responses:
+        '201':
+          description: Nom réservé (état RESERVE)
+          headers: { Location: { $ref: '#/components/headers/Location' } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Domaine' }
+        '409': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /domains/{domaineId}:
+    parameters: [{ $ref: '#/components/parameters/DomaineId' }]
+    get:
+      tags: [domaines]
+      operationId: lireDomaine
+      responses:
+        '200':
+          description: Domaine
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Domaine' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /domains/{domaineId}/actions/{evenement}:
+    parameters:
+      - $ref: '#/components/parameters/DomaineId'
+      - name: evenement
+        in: path
+        required: true
+        description: Événement de la machine `contracts/machines/nom.json` permis à l'appelant (E-21, E-22).
+        schema:
+          enum:
+            - attribuer
+            - liberer
+            - renouveler
+            - suspendre
+            - reactiver
+            - supprimer
+            - demander_transfert
+            - accepter_transfert
+            - refuser_transfert
+            - transferer_d_office
+            - supprimer_pour_abus
+    post:
+      tags: [domaines]
+      operationId: agirSurDomaine
+      parameters:
+        - $ref: '#/components/parameters/CleIdempotence'
+        - $ref: '#/components/parameters/SiVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Motif' }
+      responses:
+        '200':
+          description: Transition appliquée
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Domaine' }
+        '409': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /domains/{domaineId}/records:
+    parameters: [{ $ref: '#/components/parameters/DomaineId' }]
+    get:
+      tags: [domaines]
+      operationId: listerEnregistrements
+      parameters: [{ $ref: '#/components/parameters/Curseur' }, { $ref: '#/components/parameters/Limite' }]
+      responses:
+        '200':
+          description: Page d'enregistrements
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    required: [elements]
+                    properties:
+                      elements: { type: array, items: { $ref: '#/components/schemas/Enregistrement' } }
+        default: { $ref: '#/components/responses/Probleme' }
+    post:
+      tags: [domaines]
+      operationId: creerEnregistrement
+      description: DNS-08, DNS-09, E-14 — contrôles de type, d'adresse (plages du MOA seulement), CNAME, TTL.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NouvelEnregistrement' }
+      responses:
+        '201':
+          description: Enregistrement créé
+          headers: { Location: { $ref: '#/components/headers/Location' } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Enregistrement' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /applications:
+    get:
+      tags: [applications]
+      operationId: listerApplications
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Limite'
+        - name: organisationId
+          in: query
+          schema: { $ref: '#/components/schemas/Uuid' }
+      responses:
+        '200':
+          description: Page d'applications
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    required: [elements]
+                    properties:
+                      elements: { type: array, items: { $ref: '#/components/schemas/Application' } }
+        default: { $ref: '#/components/responses/Probleme' }
+    post:
+      tags: [applications]
+      operationId: creerApplication
+      description: APP-01 — tâche asynchrone à étapes idempotentes ; le manifeste est validé (APP-04, APP-16).
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [organisationId, manifeste]
+              properties:
+                organisationId: { $ref: '#/components/schemas/Uuid' }
+                manifeste:
+                  description: Document conforme à `contracts/souverain.schema.json`.
+                  type: object
+      responses:
+        '202': { $ref: '#/components/responses/TacheAcceptee' }
+        '409': { $ref: '#/components/responses/Probleme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /applications/{applicationId}:
+    parameters: [{ $ref: '#/components/parameters/ApplicationId' }]
+    get:
+      tags: [applications]
+      operationId: lireApplication
+      responses:
+        '200':
+          description: Application
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Application' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /applications/{applicationId}/actions/{evenement}:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+      - name: evenement
+        in: path
+        required: true
+        description: Événement de la machine `contracts/machines/application.json` (APP-02).
+        schema:
+          enum: [demarrer, arreter, redemarrer, activer, desactiver, mettre_a_jour, revenir, supprimer, restaurer]
+    post:
+      tags: [applications]
+      operationId: agirSurApplication
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                confirmationNom:
+                  description: Obligatoire pour `supprimer` (APP-02) — doit égaler le nom de l'application.
+                  type: string
+                motif: { type: string, maxLength: 500 }
+      responses:
+        '202': { $ref: '#/components/responses/TacheAcceptee' }
+        '409': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /jobs/{tacheId}:
+    parameters:
+      - name: tacheId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    get:
+      tags: [taches]
+      operationId: lireTache
+      responses:
+        '200':
+          description: Tâche
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tache' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /nodes/enrollment-tokens:
+    post:
+      tags: [infrastructure]
+      operationId: creerJetonInscription
+      description: §7.2 — usage unique, durée 1 h, rôle et région fixés ; le jeton n'est montré qu'une fois.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [region, roles]
+              properties:
+                region: { $ref: '#/components/schemas/Etiquette' }
+                roles:
+                  type: array
+                  minItems: 1
+                  uniqueItems: true
+                  items: { enum: [ctl, wrk, sto, db, gw] }
+      responses:
+        '201':
+          description: Jeton créé
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jeton, expireLe]
+                properties:
+                  jeton: { type: string, writeOnly: false, minLength: 32 }
+                  expireLe: { $ref: '#/components/schemas/Horodatage' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /nodes/{noeudId}/actions/{evenement}:
+    parameters:
+      - name: noeudId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+      - name: evenement
+        in: path
+        required: true
+        description: Événement de la machine `contracts/machines/noeud.json` (CLU-04 à CLU-08, E-20).
+        schema:
+          enum:
+            [approuver, rejeter, cordonner, decordonner, vidanger, annuler, retirer, mettre_en_quarantaine, reinstaller]
+    post:
+      tags: [infrastructure]
+      operationId: agirSurNoeud
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                empreinteComparee:
+                  description: Obligatoire pour `approuver` — empreinte TPM lue sur la machine (CLU-04, E-20).
+                  type: string
+                  pattern: '^[0-9a-f]{64}$'
+                motif: { type: string, maxLength: 500 }
+      responses:
+        '202': { $ref: '#/components/responses/TacheAcceptee' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /audit:
+    get:
+      tags: [audit]
+      operationId: consulterAudit
+      description: ADM-06 — journal chaîné, non modifiable depuis l'application.
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Limite'
+        - name: depuis
+          in: query
+          schema: { $ref: '#/components/schemas/Horodatage' }
+      responses:
+        '200':
+          description: Page d'entrées d'audit
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    required: [elements]
+                    properties:
+                      elements: { type: array, items: { $ref: '#/components/schemas/EntreeAudit' } }
+        default: { $ref: '#/components/responses/Probleme' }
+components:
+  securitySchemes:
+    oidc:
+      type: openIdConnect
+      openIdConnectUrl: https://id.domaine-identite.example/realms/plateforme/.well-known/openid-configuration
+  headers:
+    Location:
+      schema: { type: string, format: uri-reference }
+    Correlation:
+      description: Identifiant de corrélation (API-02), renvoyé sur toute réponse.
+      schema: { type: string, pattern: '^[0-9a-f]{32}$' }
+  parameters:
+    CleIdempotence:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: API-04, E-22 — UUID choisi par le client.
+      schema: { $ref: '#/components/schemas/Uuid' }
+    SiVersion:
+      name: If-Match
+      in: header
+      required: false
+      description: Concurrence optimiste sur la version de la ressource.
+      schema: { type: string }
+    Curseur:
+      name: curseur
+      in: query
+      description: 'API-03, E-22 — opaque et signé ; altéré ou lié à un autre filtre : 400.'
+      schema: { type: string, maxLength: 1024 }
+    Limite:
+      name: limite
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+    OrganisationId:
+      name: organisationId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Uuid' }
+    DomaineId:
+      name: domaineId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Uuid' }
+    ApplicationId:
+      name: applicationId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Uuid' }
+  responses:
+    Probleme:
+      description: Erreur au format Problem Details (RFC 9457, API-02)
+      headers: { X-Correlation-Id: { $ref: '#/components/headers/Correlation' } }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Probleme' }
+    TacheAcceptee:
+      description: Opération longue acceptée (API-04)
+      headers: { Location: { $ref: '#/components/headers/Location' } }
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [tacheId, etat]
+            properties:
+              tacheId: { $ref: '#/components/schemas/Uuid' }
+              etat: { const: EN_FILE }
+              ressourceId: { $ref: '#/components/schemas/Uuid' }
+  schemas:
+    Uuid:
+      type: string
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+      description: UUID version 7 (ADM-11).
+    Horodatage:
+      type: string
+      format: date-time
+      pattern: 'Z$'
+    Etiquette:
+      type: string
+      minLength: 2
+      maxLength: 63
+      pattern: '^(?=[a-z0-9-]*[a-z])[a-z0-9](?:[a-z0-9]|-(?!-)){0,61}[a-z0-9]$'
+    Page:
+      type: object
+      required: [suivant]
+      properties:
+        suivant:
+          description: Curseur de la page suivante ; null en fin de liste.
+          type: [string, 'null']
+    Probleme:
+      type: object
+      required: [type, title, status, code, traceId]
+      properties:
+        type: { type: string, format: uri }
+        title: '{ type: string }'
+        status: { type: integer, minimum: 400, maximum: 599 }
+        code:
+          type: string
+          pattern: '^[A-Z][A-Z0-9_]+$'
+          description: Code stable (API-02), ex. DOMAIN_TAKEN, IDEMPOTENCY_KEY_REUSED, CURSOR_INVALID.
+        detail: { type: string }
+        instance: { type: string }
+        traceId: { type: string, pattern: '^[0-9a-f]{32}$' }
+        erreurs:
+          type: array
+          items:
+            type: object
+            required: [chemin, code]
+            properties:
+              chemin: { type: string }
+              code: { type: string }
+              message: { type: string }
+    Motif:
+      type: object
+      additionalProperties: false
+      properties:
+        motif: { type: string, maxLength: 500 }
+    EtatOrganisation:
+      enum: [ACTIVE, SUSPENDUE, SUPPRIMEE]
+    NouvelleOrganisation:
+      type: object
+      additionalProperties: false
+      required: [nom, identifiant]
+      properties:
+        nom: { type: string, minLength: 2, maxLength: 200 }
+        identifiant: { $ref: '#/components/schemas/Etiquette' }
+    Organisation:
+      type: object
+      required: [id, nom, identifiant, etat, creeLe]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        nom: { type: string }
+        identifiant: { $ref: '#/components/schemas/Etiquette' }
+        etat: { $ref: '#/components/schemas/EtatOrganisation' }
+        quotas:
+          type: object
+          properties:
+            memoireOctets: { type: integer, minimum: 0 }
+            processeurMillicoeurs: { type: integer, minimum: 0 }
+            disqueOctets: { type: integer, minimum: 0 }
+            applications: { type: integer, minimum: 0 }
+            domaines: { type: integer, minimum: 0 }
+        creeLe: { $ref: '#/components/schemas/Horodatage' }
+    EtatNom:
+      enum:
+        - DISPONIBLE
+        - RESERVE
+        - ACTIF
+        - EXPIRATION_PROCHE
+        - GRACE
+        - RETENTION
+        - QUARANTAINE
+        - SUSPENDU
+        - GRACE_SUSPENDUE
+        - TRANSFERT_EN_ATTENTE
+        - BLOQUE
+    Domaine:
+      type: object
+      required: [id, etiquette, extension, organisationId, etat, generation, version]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        etiquette: { $ref: '#/components/schemas/Etiquette' }
+        extension: { $ref: '#/components/schemas/Etiquette' }
+        organisationId: { $ref: '#/components/schemas/Uuid' }
+        etat: { $ref: '#/components/schemas/EtatNom' }
+        generation: { type: integer, minimum: 1, description: 'E-15 : incrémentée à chaque changement de détenteur.' }
+        echeance: { $ref: '#/components/schemas/Horodatage' }
+        origineN0: { type: string, description: 'E-01 : origine web du relais pour ce nom et cette génération.' }
+        version: { type: string }
+    NouvelEnregistrement:
+      type: object
+      additionalProperties: false
+      required: [nom, type, valeur, ttl]
+      properties:
+        nom:
+          type: string
+          pattern: '^(@|[a-z0-9](?:[a-z0-9]|-(?!-)){0,61}[a-z0-9]|_[a-z0-9-]{1,62})$'
+        type: { enum: [A, AAAA, CNAME, MX, TXT] }
+        valeur: { type: string, minLength: 1, maxLength: 2048 }
+        priorite: { type: integer, minimum: 0, maximum: 65535 }
+        ttl: { type: integer, minimum: 30, maximum: 86400 }
+    Enregistrement:
+      allOf:
+        - $ref: '#/components/schemas/NouvelEnregistrement'
+        - type: object
+          required: [id]
+          properties:
+            id: { $ref: '#/components/schemas/Uuid' }
+    Application:
+      type: object
+      required: [id, organisationId, nom, classe, etat, region]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        organisationId: { $ref: '#/components/schemas/Uuid' }
+        nom: { $ref: '#/components/schemas/Etiquette' }
+        domaine: { type: string }
+        classe: { enum: [statique, bronze, argent, or] }
+        region: { $ref: '#/components/schemas/Etiquette' }
+        etat:
+          enum:
+            - BROUILLON
+            - PROVISIONNEMENT
+            - EN_SERVICE
+            - DEGRADEE
+            - ARRETEE
+            - DESACTIVEE
+            - SUSPENDUE
+            - MISE_A_JOUR
+            - RETOUR_ARRIERE
+            - ECHEC
+            - SUPPRESSION
+            - RETENTION
+            - SUPPRIMEE
+        versionDesiree: { type: string }
+    Tache:
+      type: object
+      required: [id, type, etat, tentatives, creeLe]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        type: { type: string }
+        etat: { enum: [EN_FILE, EN_COURS, COMPENSATION, REUSSIE, COMPENSEE, ANNULEE, ECHOUEE] }
+        etapes:
+          type: array
+          items:
+            type: object
+            required: [nom, etat]
+            properties:
+              nom: { type: string }
+              etat: { enum: [A_FAIRE, EN_COURS, FAITE, COMPENSEE, ECHOUEE] }
+        tentatives: { type: integer, minimum: 0 }
+        erreur: { $ref: '#/components/schemas/Probleme' }
+        creeLe: { $ref: '#/components/schemas/Horodatage' }
+    EntreeAudit:
+      type: object
+      required: [id, auteur, action, ressource, date, empreinte, empreintePrecedente]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        auteur: { type: string }
+        action: { type: string }
+        ressource: { type: string }
+        adresse: { type: string }
+        date: { $ref: '#/components/schemas/Horodatage' }
+        empreinte: { type: string, pattern: '^[0-9a-f]{64}$' }
+        empreintePrecedente: { type: string, pattern: '^[0-9a-f]{64}$' }

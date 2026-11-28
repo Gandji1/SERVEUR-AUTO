@@ -1,0 +1,15 @@
+# Le formatage ne porte que sur le code et les contrats ; la documentation et les fichiers protégés sont exclus.
+*.md
+docs/
+plan/
+preuves/
+.claude/
+tools/
+tests/kit/
+versions.lock
+package-lock.json
+.outils/
+coverage/
+reports/
+**/dist/
+.cache/

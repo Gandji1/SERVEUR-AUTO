@@ -1,0 +1,22 @@
+{
+  "name": "@souverainnet/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Contrats SouverainNet : manifeste, machines à états, API (ENG-02, API-01, APP-04)",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./souverain.schema.json": "./souverain.schema.json",
+    "./openapi.yaml": "./openapi.yaml",
+    "./machines/*": "./machines/*"
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "ajv": "8.20.0"
+  }
+}

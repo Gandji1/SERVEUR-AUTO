@@ -47,7 +47,7 @@ COMPOSANTS = [
     ('kyverno', 'ADR-32', 'ghcr', 'kyverno/kyverno', r'v\d+\.\d+\.\d+'),
     ('falco', 'ADR-33', 'hub', 'falcosecurity/falco', r'\d+\.\d+\.\d+'),
     ('clamav', 'ADR-34', 'hub', 'clamav/clamav', r'\d+\.\d+\.\d+'),
-    ('rclone', 'DAT-19', 'hub', 'rclone/rclone', r'\d+\.\d+\.\d+'),
+    ('rclone', 'ADR-39', 'hub', 'rclone/rclone', r'\d+\.\d+\.\d+'),
 ]
 ACCEPT = ', '.join(['application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json',
                     'application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json'])

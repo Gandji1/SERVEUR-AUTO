@@ -2,3 +2,12 @@
 .env.*
 secrets/
 __pycache__/
+node_modules/
+.outils/
+.cache/
+**/dist/
+coverage/
+reports/
+.stryker-tmp/
+*.tsbuildinfo
+build/

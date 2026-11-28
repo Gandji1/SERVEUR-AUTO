@@ -189,7 +189,7 @@ image = docker.io/clamav/clamav
 empreinte = sha256:64e30c0bf976198024deb3dc6d5cfe2485fb969c0f73549ba0fdb364b9469614
 
 [rclone]
-adr = DAT-19
+adr = ADR-39
 version = 1.76.0
 image = docker.io/rclone/rclone
 empreinte = sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466

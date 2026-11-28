@@ -1,0 +1,84 @@
+{
+  "machine": "noeud",
+  "version": 1,
+  "source": "TDR §7.2, CLU-04 à CLU-08, corrigé par l'erratum E-20",
+  "initial": "EN_ATTENTE",
+  "etats": {
+    "EN_ATTENTE": { "terminal": false, "charge": false, "secrets": false },
+    "INSCRIT": { "terminal": false, "charge": false, "secrets": false },
+    "APPROUVE": { "terminal": false, "charge": false, "secrets": false },
+    "ADMISSION": { "terminal": false, "charge": false, "secrets": false },
+    "ACTIF": { "terminal": false, "charge": true, "secrets": true },
+    "CORDONNE": { "terminal": false, "charge": true, "secrets": true },
+    "VIDANGE": { "terminal": false, "charge": true, "secrets": true },
+    "MAINTENANCE": { "terminal": false, "charge": false, "secrets": true },
+    "INJOIGNABLE": { "terminal": false, "charge": false, "secrets": true },
+    "QUARANTAINE": { "terminal": false, "charge": false, "secrets": false },
+    "RETIRE": { "terminal": true, "charge": false, "secrets": false }
+  },
+  "transitions": [
+    {
+      "de": ["EN_ATTENTE"],
+      "evenement": "inscrire",
+      "vers": "INSCRIT",
+      "garde": "jeton_valide_non_consomme",
+      "effets": ["consommer_jeton"]
+    },
+    {
+      "de": ["INSCRIT"],
+      "evenement": "approuver",
+      "vers": "APPROUVE",
+      "role": "super_administrateur",
+      "garde": "empreinte_tpm_comparee"
+    },
+    { "de": ["INSCRIT"], "evenement": "rejeter", "vers": "RETIRE", "role": "super_administrateur" },
+    {
+      "de": ["APPROUVE"],
+      "evenement": "admettre",
+      "vers": "ADMISSION",
+      "effets": ["emettre_jeton_amorcage_noeud", "teinte_non_admis"]
+    },
+    { "de": ["ADMISSION"], "evenement": "reussir_admission", "vers": "ACTIF", "effets": ["lever_teinte_non_admis"] },
+    { "de": ["ADMISSION"], "evenement": "echouer_admission", "vers": "QUARANTAINE" },
+    { "de": ["ACTIF"], "evenement": "cordonner", "vers": "CORDONNE" },
+    { "de": ["CORDONNE"], "evenement": "decordonner", "vers": "ACTIF" },
+    { "de": ["CORDONNE"], "evenement": "vidanger", "vers": "VIDANGE", "garde": "quorum_et_reserve_preserves" },
+    { "de": ["VIDANGE"], "evenement": "terminer_vidange", "vers": "MAINTENANCE" },
+    { "de": ["VIDANGE"], "evenement": "annuler", "vers": "CORDONNE" },
+    { "de": ["MAINTENANCE"], "evenement": "remettre_en_service", "vers": "ADMISSION" },
+    {
+      "de": ["MAINTENANCE"],
+      "evenement": "retirer",
+      "vers": "RETIRE",
+      "garde": "repliques_reconstruites",
+      "effets": ["revoquer_identites", "effacement_cryptographique"]
+    },
+    { "de": ["ACTIF", "CORDONNE", "VIDANGE"], "evenement": "perdre_signal", "vers": "INJOIGNABLE" },
+    { "de": ["INJOIGNABLE"], "evenement": "retrouver_signal", "vers": "CORDONNE" },
+    {
+      "de": [
+        "EN_ATTENTE",
+        "INSCRIT",
+        "APPROUVE",
+        "ADMISSION",
+        "ACTIF",
+        "CORDONNE",
+        "VIDANGE",
+        "MAINTENANCE",
+        "INJOIGNABLE"
+      ],
+      "evenement": "mettre_en_quarantaine",
+      "vers": "QUARANTAINE",
+      "effets": ["revoquer_identites", "renouveler_secrets_exposes"]
+    },
+    { "de": ["QUARANTAINE"], "evenement": "retirer", "vers": "RETIRE", "effets": ["effacement_cryptographique"] },
+    {
+      "de": ["QUARANTAINE"],
+      "evenement": "reinstaller",
+      "vers": "INSCRIT",
+      "role": "super_administrateur",
+      "garde": "reinstallation_complete_verifiee",
+      "effets": ["nouvelle_cle_et_nouvelle_empreinte"]
+    }
+  ]
+}

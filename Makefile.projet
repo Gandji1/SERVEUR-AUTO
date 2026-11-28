@@ -1,5 +1,69 @@
-# À compléter au ticket T0-02 : formatage, analyse statique, types, tests
-# unitaires et de propriétés, intégration, sécurité, construction (ENG-06).
-.PHONY: verifier-projet
-verifier-projet:
-	@echo "verifier-projet : aucun code à contrôler (à remplacer au ticket T0-02)"
+# Portes du projet (ENG-06, SEC-05). Appelé par `make verifier` (Makefile protégé).
+# Rapide et sans effet de bord : la mutation et l'inventaire logiciel ont leurs propres cibles, exécutées par l'intégration continue.
+SHELL := /bin/bash
+.SHELLFLAGS := -euo pipefail -c
+OUTILS := $(CURDIR)/.outils/bin
+NPX := npx --no-install
+
+GITLEAKS_VERSION := v8.30.1
+OSV_VERSION := v2.7.1
+STATICCHECK_VERSION := v0.8.2
+GOVULNCHECK_VERSION := v1.10.0
+SYFT_VERSION := v1.57.2
+
+.PHONY: verifier-projet setup outils prerequis fmt lint typecheck test secrets vulnerabilites adr-versions mutation sbom construire
+
+verifier-projet: prerequis fmt lint typecheck test secrets vulnerabilites adr-versions
+	@echo "verifier-projet : toutes les portes sont passées"
+
+setup: outils
+	npm ci --no-audit --no-fund
+
+outils:
+	@mkdir -p $(OUTILS)
+	GOBIN=$(OUTILS) GOFLAGS=-trimpath go install github.com/zricethezav/gitleaks/v8@$(GITLEAKS_VERSION)
+	GOBIN=$(OUTILS) GOFLAGS=-trimpath go install github.com/google/osv-scanner/v2/cmd/osv-scanner@$(OSV_VERSION)
+	GOBIN=$(OUTILS) GOFLAGS=-trimpath go install honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION)
+	GOBIN=$(OUTILS) GOFLAGS=-trimpath go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+	GOBIN=$(OUTILS) GOFLAGS=-trimpath go install github.com/anchore/syft/cmd/syft@$(SYFT_VERSION)
+
+# Échoue fermé : un outil absent ou d'une autre version arrête la porte au lieu de la sauter.
+prerequis:
+	@node -e 'const [M]=process.versions.node.split(".").map(Number); if (M!==26) { console.error("Node 26 requis (ADR-12), trouvé " + process.versions.node); process.exit(1) }'
+	@test -d node_modules || { echo "dépendances absentes : make -f Makefile.projet setup"; exit 1; }
+	@for o in gitleaks osv-scanner; do test -x $(OUTILS)/$$o || { echo "outil absent : $$o (make -f Makefile.projet outils)"; exit 1; }; done
+
+fmt:
+	@$(NPX) prettier --check --log-level warn .
+
+lint:
+	@$(NPX) eslint --max-warnings 0 .
+
+typecheck:
+	@$(NPX) tsc -b --pretty false
+
+test:
+	@$(NPX) vitest run --coverage --reporter=dot
+
+secrets:
+	@$(OUTILS)/gitleaks dir . --no-banner --redact --log-level warn --config .gitleaks.toml
+
+# SEC-05 : toute faille connue bloque ; une dérogation est datée et motivée dans osv-scanner.toml.
+vulnerabilites:
+	@$(OUTILS)/osv-scanner scan source --config osv-scanner.toml --lockfile package-lock.json --format table >/dev/null \
+	  || { $(OUTILS)/osv-scanner scan source --config osv-scanner.toml --lockfile package-lock.json; exit 1; }
+
+adr-versions:
+	@python3 -I infra/versions/controler_adr.py
+
+mutation:
+	@$(NPX) stryker run
+
+sbom:
+	@mkdir -p build/sbom
+	@$(OUTILS)/syft scan dir:. --exclude ./node_modules --exclude ./.outils -o spdx-json=build/sbom/depot.spdx.json -q
+	@$(OUTILS)/syft scan file:package-lock.json -o spdx-json=build/sbom/npm.spdx.json -q
+	@echo "inventaire logiciel : build/sbom/"
+
+construire: verifier-projet sbom
+	@$(NPX) tsc -b

@@ -1,0 +1,25 @@
+{
+  "machine": "tache",
+  "version": 1,
+  "source": "TDR APP-01, API-04, INV-07 ; erratum E-22",
+  "initial": "EN_FILE",
+  "etats": {
+    "EN_FILE": { "terminal": false },
+    "EN_COURS": { "terminal": false },
+    "COMPENSATION": { "terminal": false },
+    "REUSSIE": { "terminal": true },
+    "COMPENSEE": { "terminal": true },
+    "ANNULEE": { "terminal": true },
+    "ECHOUEE": { "terminal": false }
+  },
+  "transitions": [
+    { "de": ["EN_FILE"], "evenement": "demarrer", "vers": "EN_COURS" },
+    { "de": ["EN_FILE"], "evenement": "annuler", "vers": "ANNULEE" },
+    { "de": ["EN_COURS"], "evenement": "reussir", "vers": "REUSSIE" },
+    { "de": ["EN_COURS"], "evenement": "reprendre_etape", "vers": "EN_COURS", "garde": "tentatives_restantes" },
+    { "de": ["EN_COURS"], "evenement": "echouer", "vers": "COMPENSATION" },
+    { "de": ["COMPENSATION"], "evenement": "terminer", "vers": "COMPENSEE" },
+    { "de": ["COMPENSATION"], "evenement": "echouer", "vers": "ECHOUEE", "effets": ["alerte_humaine"] },
+    { "de": ["ECHOUEE"], "evenement": "reprendre", "vers": "EN_FILE", "role": "operateur" }
+  ]
+}

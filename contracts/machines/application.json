@@ -1,0 +1,51 @@
+{
+  "machine": "application",
+  "version": 1,
+  "source": "TDR §10.2 et APP-02, corrigé par l'erratum E-22",
+  "initial": "BROUILLON",
+  "etats": {
+    "BROUILLON": { "terminal": false, "publie": false },
+    "PROVISIONNEMENT": { "terminal": false, "publie": false },
+    "EN_SERVICE": { "terminal": false, "publie": true },
+    "DEGRADEE": { "terminal": false, "publie": true },
+    "ARRETEE": { "terminal": false, "publie": false },
+    "DESACTIVEE": { "terminal": false, "publie": false },
+    "SUSPENDUE": { "terminal": false, "publie": false },
+    "MISE_A_JOUR": { "terminal": false, "publie": true },
+    "RETOUR_ARRIERE": { "terminal": false, "publie": true },
+    "ECHEC": { "terminal": false, "publie": false },
+    "SUPPRESSION": { "terminal": false, "publie": false },
+    "RETENTION": { "terminal": false, "publie": false, "duree": "P30D" },
+    "SUPPRIMEE": { "terminal": true, "publie": false }
+  },
+  "transitions": [
+    { "de": ["BROUILLON"], "evenement": "provisionner", "vers": "PROVISIONNEMENT" },
+    { "de": ["PROVISIONNEMENT", "MISE_A_JOUR", "RETOUR_ARRIERE"], "evenement": "terminer", "vers": "EN_SERVICE" },
+    { "de": ["PROVISIONNEMENT"], "evenement": "echouer", "vers": "ECHEC", "effets": ["compenser"] },
+    { "de": ["ECHEC"], "evenement": "reprendre", "vers": "PROVISIONNEMENT" },
+    { "de": ["EN_SERVICE"], "evenement": "degrader", "vers": "DEGRADEE" },
+    { "de": ["DEGRADEE"], "evenement": "retablir", "vers": "EN_SERVICE" },
+    { "de": ["EN_SERVICE", "DEGRADEE"], "evenement": "arreter", "vers": "ARRETEE" },
+    { "de": ["ARRETEE"], "evenement": "demarrer", "vers": "EN_SERVICE" },
+    { "de": ["EN_SERVICE", "DEGRADEE"], "evenement": "redemarrer", "vers": "EN_SERVICE" },
+    { "de": ["EN_SERVICE", "DEGRADEE"], "evenement": "desactiver", "vers": "DESACTIVEE" },
+    { "de": ["DESACTIVEE"], "evenement": "activer", "vers": "EN_SERVICE" },
+    { "de": ["EN_SERVICE", "DEGRADEE", "ARRETEE", "DESACTIVEE"], "evenement": "suspendre", "vers": "SUSPENDUE" },
+    { "de": ["SUSPENDUE"], "evenement": "reactiver", "vers": "EN_SERVICE" },
+    { "de": ["EN_SERVICE", "DEGRADEE"], "evenement": "mettre_a_jour", "vers": "MISE_A_JOUR" },
+    { "de": ["MISE_A_JOUR"], "evenement": "echouer", "vers": "RETOUR_ARRIERE" },
+    { "de": ["EN_SERVICE", "DEGRADEE"], "evenement": "revenir", "vers": "RETOUR_ARRIERE" },
+    { "de": ["RETOUR_ARRIERE"], "evenement": "echouer", "vers": "ECHEC" },
+    {
+      "de": ["EN_SERVICE", "DEGRADEE", "ARRETEE", "DESACTIVEE", "SUSPENDUE", "ECHEC"],
+      "evenement": "supprimer",
+      "vers": "SUPPRESSION",
+      "garde": "nom_saisi",
+      "effets": ["sauvegarde_finale"]
+    },
+    { "de": ["SUPPRESSION"], "evenement": "terminer", "vers": "RETENTION" },
+    { "de": ["SUPPRESSION"], "evenement": "echouer", "vers": "ECHEC" },
+    { "de": ["RETENTION"], "evenement": "restaurer", "vers": "ARRETEE" },
+    { "de": ["RETENTION"], "evenement": "purger", "vers": "SUPPRIMEE", "garde": "retention_echue" }
+  ]
+}

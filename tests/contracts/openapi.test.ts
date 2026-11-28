@@ -1,0 +1,114 @@
+import { Validator } from '@seriousme/openapi-schema-validator';
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
+import { MACHINES } from '../../contracts/src/machines.js';
+
+interface Operation {
+  operationId?: string;
+  parameters?: { $ref?: string; name?: string; in?: string }[];
+  responses: Record<string, { $ref?: string }>;
+  requestBody?: unknown;
+}
+interface Contrat {
+  openapi: string;
+  servers: { url: string }[];
+  security: unknown[];
+  paths: Record<string, Record<string, unknown>>;
+  components: { parameters: Record<string, { name: string; in: string; required?: boolean }> };
+}
+
+const source = readFileSync(new URL('../../contracts/openapi.yaml', import.meta.url), 'utf8');
+const contrat = parse(source) as Contrat;
+const METHODES = ['get', 'post', 'put', 'patch', 'delete'] as const;
+
+function operations(): [string, string, Operation][] {
+  const liste: [string, string, Operation][] = [];
+  for (const [chemin, item] of Object.entries(contrat.paths)) {
+    for (const m of METHODES) {
+      const op = item[m] as Operation | undefined;
+      if (op) liste.push([chemin, m, op]);
+    }
+  }
+  return liste;
+}
+
+function enumDuChemin(chemin: string, nom: string): string[] {
+  const item = contrat.paths[chemin] as { parameters?: { name?: string; schema?: { enum?: string[] } }[] };
+  return item.parameters?.find((p) => p.name === nom)?.schema?.enum ?? [];
+}
+
+describe('API-01 — contrat OpenAPI 3.1 écrit avant le code', () => {
+  it('API-01 : le contrat est un document OpenAPI 3.1 valide', async () => {
+    const validateur = new Validator();
+    const resultat = await validateur.validate(source);
+    expect(resultat.errors ?? []).toEqual([]);
+    expect(resultat.valid).toBe(true);
+    expect(contrat.openapi).toBe('3.1.0');
+  });
+
+  it('API-01 : un contrat mutilé est refusé par le même validateur', async () => {
+    const mutile = source.replace(/^info:\n(?: {2}.*\n)+/m, '');
+    expect(mutile).not.toBe(source);
+    const resultat = await new Validator().validate(mutile);
+    expect(resultat.valid).toBe(false);
+  });
+
+  it('API-01 : toutes les ressources sont servies sous /api/v1 et authentifiées', () => {
+    expect(contrat.servers).toEqual([{ url: '/api/v1' }]);
+    expect(contrat.security).toEqual([{ oidc: [] }]);
+  });
+
+  it('API-01 : chaque opération a un identifiant unique, base de la génération des clients', () => {
+    const ids = operations().map(([, , op]) => op.operationId);
+    expect(ids.every((id) => typeof id === 'string' && /^[a-z][A-Za-z]+$/.test(id))).toBe(true);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+});
+
+describe('API-02 à API-04 — règles transverses', () => {
+  it('API-02 : toute opération renvoie un Problem Details (RFC 9457) par défaut', () => {
+    for (const [chemin, m, op] of operations()) {
+      expect(op.responses['default']?.$ref, `${m} ${chemin}`).toBe('#/components/responses/Probleme');
+    }
+  });
+
+  it('API-04 et E-22 : toute opération qui modifie l’état exige Idempotency-Key', () => {
+    const cle = contrat.components.parameters['CleIdempotence'];
+    expect(cle).toMatchObject({ name: 'Idempotency-Key', in: 'header', required: true });
+    for (const [chemin, m, op] of operations()) {
+      if (m === 'get') continue;
+      const refs = (op.parameters ?? []).map((p) => p.$ref);
+      expect(refs, `${m} ${chemin}`).toContain('#/components/parameters/CleIdempotence');
+    }
+  });
+
+  it('API-04 : les opérations longues répondent 202 avec une tâche suivie', () => {
+    const longues = ['creerApplication', 'agirSurApplication', 'agirSurOrganisation', 'agirSurNoeud'];
+    for (const [, , op] of operations().filter(([, , o]) => longues.includes(o.operationId ?? ''))) {
+      expect(op.responses['202']?.$ref).toBe('#/components/responses/TacheAcceptee');
+    }
+  });
+
+  it('API-03 : toute liste est paginée par curseur', () => {
+    for (const [chemin, m, op] of operations()) {
+      if (m !== 'get' || (!op.operationId?.startsWith('lister') && op.operationId !== 'consulterAudit')) continue;
+      const refs = (op.parameters ?? []).map((p) => p.$ref);
+      expect(refs, chemin).toEqual(
+        expect.arrayContaining(['#/components/parameters/Curseur', '#/components/parameters/Limite']),
+      );
+    }
+  });
+
+  it('E-22 : les actions exposées sont des événements des machines à états du contrat', () => {
+    const couples: [string, keyof typeof MACHINES][] = [
+      ['/domains/{domaineId}/actions/{evenement}', 'nom'],
+      ['/applications/{applicationId}/actions/{evenement}', 'application'],
+      ['/nodes/{noeudId}/actions/{evenement}', 'noeud'],
+    ];
+    for (const [chemin, machine] of couples) {
+      const connus = new Set(MACHINES[machine].transitions.map((t) => t.evenement));
+      for (const e of enumDuChemin(chemin, 'evenement')) expect(connus, `${machine} : ${e}`).toContain(e);
+    }
+  });
+});
