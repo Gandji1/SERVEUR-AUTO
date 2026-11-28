@@ -34,12 +34,12 @@ par délégation** : elle est marquée « En attente du MOA » et la lecture la 
 | D16 | Identité | Keycloak, fournisseur unique, trois realms, émetteur public unique (E-31) | INV-06 | | |
 | D17 | Adresses des noms souverains | Uniquement des adresses du MOA ; aucune adresse hors centrale | E-14, INV-01 | | |
 | D18 | Web Push | ~~Conservé comme transport de repli~~ — renversée le 2026-11-28 après vérification indépendante (contredisait INV-01, qui prime, l. 365) : **Web Push retiré** ; ntfy/UnifiedPush seul transport (ADR-53) | E-19 | | |
-| D18b | Portée d'INV-01 face au §2.5 | **En attente du MOA** ; lecture protectrice appliquée d'ici là (E-19, point 5) | E-19 | H | |
+| D18b | Portée d'INV-01 face au §2.5 | **Décidée par le MOA (message du 2026-11-28 : « miser sur ce qui est bon, extensible et évolutif »)** : lecture protectrice d'E-19 point 5 retenue — un tiers n'intervient que comme transport de trafic chiffré de bout en bout ou pour l'amorçage public listé au §2.5, sans jamais détenir de données en clair ni de clé ; toute nouvelle dépendance exige une décision écrite (l. 286) | E-19 | | |
 | D19 | Disjoncteur | Domaine de panne pour unité ; réarmement manuel | E-05 | | |
 | D20 | Commutateurs (INF-11) | Deux commutateurs par plan physique, réseaux logiques en VLAN | E-08 | H | |
 | D21 | Socle | Déverrouillage par TPM seul dans une baie fermée à détection d'ouverture ; risque résiduel écrit | E-04 | | |
 | D22 | Démarrage à froid | Chronomètre au passage de l'énergie au-dessus du seuil d'INF-10 ; Or et plan de contrôle d'abord | E-06 | | |
-| D23 | Reconstruction en 24 h | **En attente du MOA** (assouplirait la cible l. 325). Appliqué d'ici là : données **comprises**, restaurées depuis la copie déconnectée locale de BAK-05 ; copie déconnectée en 4 générations, deux lieux | E-25 | H | |
+| D23 | Reconstruction en 24 h | **Décidée par le MOA (message du 2026-11-28)** : option la plus robuste — données **comprises** dans les 24 h, restaurées depuis la copie déconnectée locale de BAK-05 (4 générations, deux lieux dont un sur le site), lot de reconstruction et données dimensionnés pour croître région par région | E-25 | | |
 | D24 | Sauvegarde : capacité et liaison | Hypothèse de 85 To bruts pour 10 To ; liaison ≥ 1 Gbit/s ; amorçage par transport physique chiffré | E-25 | H | |
 | D25 | Liaisons Internet | Deux liaisons ≥ 1 Gbit/s chez deux opérateurs par région | E-35 | H | |
 | D26 | Essais longs | Banc réservé ; porte conditionnelle de L4 pour l'îlot (TST-44) | E-10 | H | |

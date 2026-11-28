@@ -11,3 +11,7 @@ reports/
 .stryker-tmp/
 *.tsbuildinfo
 build/
+
+# Sorties de TLC
+lab/modeles/*_TTrace_*
+lab/modeles/states/

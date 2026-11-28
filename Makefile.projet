@@ -10,10 +10,12 @@ OSV_VERSION := v2.7.1
 STATICCHECK_VERSION := v0.8.2
 GOVULNCHECK_VERSION := v1.10.0
 SYFT_VERSION := v1.57.2
+TLA_JAR := $(CURDIR)/.outils/tla2tools-1a92ec7.jar
+TLA_SHA256 := eac3ec94b6a590356871ef23d7e23d0d0c494458bff290f107e6f732fb63be30
 
-.PHONY: verifier-projet setup outils prerequis fmt lint typecheck test secrets vulnerabilites adr-versions mutation sbom construire
+.PHONY: verifier-projet modeles setup outils prerequis fmt lint typecheck test secrets vulnerabilites adr-versions mutation sbom construire
 
-verifier-projet: prerequis fmt lint typecheck test secrets vulnerabilites adr-versions
+verifier-projet: prerequis fmt lint typecheck test secrets vulnerabilites adr-versions modeles
 	@echo "verifier-projet : toutes les portes sont passées"
 
 setup: outils
@@ -26,11 +28,15 @@ outils:
 	GOBIN=$(OUTILS) GOFLAGS=-trimpath go install honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION)
 	GOBIN=$(OUTILS) GOFLAGS=-trimpath go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 	GOBIN=$(OUTILS) GOFLAGS=-trimpath go install github.com/anchore/syft/cmd/syft@$(SYFT_VERSION)
+	test -f $(TLA_JAR) || curl -sSfL -o $(TLA_JAR) https://nightly.tlapl.us/dist/tla2tools-1a92ec7.jar
+	echo "$(TLA_SHA256)  $(TLA_JAR)" | sha256sum -c -
 
 # Échoue fermé : un outil absent ou d'une autre version arrête la porte au lieu de la sauter.
 prerequis:
 	@node -e 'const [M]=process.versions.node.split(".").map(Number); if (M!==26) { console.error("Node 26 requis (ADR-12), trouvé " + process.versions.node); process.exit(1) }'
 	@test -d node_modules || { echo "dépendances absentes : make -f Makefile.projet setup"; exit 1; }
+	@command -v java >/dev/null || { echo "Java requis pour TLC (T0-05)"; exit 1; }
+	@echo "$(TLA_SHA256)  $(TLA_JAR)" | sha256sum -c --quiet - || { echo "TLC absent ou altéré : make -f Makefile.projet outils"; exit 1; }
 	@for o in gitleaks osv-scanner; do test -x $(OUTILS)/$$o || { echo "outil absent : $$o (make -f Makefile.projet outils)"; exit 1; }; done
 
 fmt:
@@ -53,6 +59,10 @@ vulnerabilites:
 	@python3 -I infra/securite/controler_derogations.py >/dev/null || python3 -I infra/securite/controler_derogations.py
 	@$(OUTILS)/osv-scanner scan source --config osv-scanner.toml --lockfile package-lock.json --format table >/dev/null \
 	  || { $(OUTILS)/osv-scanner scan source --config osv-scanner.toml --lockfile package-lock.json; exit 1; }
+
+# T0-05 : M1 à M6 vérifiés par TLC ; chaque sabotage doit produire un contre-exemple.
+modeles:
+	@python3 -I lab/modeles/verifier_modeles.py
 
 adr-versions:
 	@python3 -I infra/versions/controler_adr.py

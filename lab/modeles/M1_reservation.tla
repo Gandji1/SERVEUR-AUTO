@@ -11,7 +11,7 @@
 (***************************************************************************)
 EXTENDS Naturals
 
-CONSTANTS Clients, MaxRejeux, MaxGenerations
+CONSTANTS Clients, MaxRejeux, MaxGenerations, Sabotage
 
 VARIABLES
   detenteur,   \* client détenteur, ou "aucun"
@@ -36,9 +36,11 @@ Reserver(c) ==
   /\ IF conserve[c] # Rien
        THEN /\ recu' = [recu EXCEPT ![c] = conserve[c]]          \* rejeu : même réponse, aucun effet
             /\ UNCHANGED <<detenteur, etat, gen, conserve, rejeux>>
-       ELSE IF etat = "DISPONIBLE" /\ gen < MaxGenerations
-              THEN LET r == <<"succes", gen + 1>> IN
-                   /\ detenteur' = c /\ etat' = "RESERVE" /\ gen' = gen + 1
+       \* Saboté : la contrainte d'unicité est retirée, une réservation en cours peut être reprise.
+       ELSE IF (etat = "DISPONIBLE" /\ gen < MaxGenerations) \/ (Sabotage /\ etat = "RESERVE")
+              THEN LET g == IF etat = "DISPONIBLE" THEN gen + 1 ELSE gen
+                       r == <<"succes", g>> IN
+                   /\ detenteur' = c /\ etat' = "RESERVE" /\ gen' = g
                    /\ conserve' = [conserve EXCEPT ![c] = r]
                    /\ recu' = [recu EXCEPT ![c] = r]
                    /\ UNCHANGED rejeux

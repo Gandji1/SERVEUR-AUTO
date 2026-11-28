@@ -300,6 +300,7 @@ describe('ENG-06, ENG-10, SEC-05 — la porte elle-même ne peut pas être affai
       'secrets',
       'vulnerabilites',
       'adr-versions',
+      'modeles',
     ]);
     expect(readFileSync(join(RACINE, 'Makefile'), 'utf8')).toContain('verifier-projet');
   });

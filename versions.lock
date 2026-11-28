@@ -206,3 +206,9 @@ adr = ADR-15
 version = 1.27.4
 source = https://go.dev/dl/go1.27.4.linux-amd64.tar.gz
 empreinte = sha256:7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+
+[tlaplus]
+adr = ADR-54
+version = nightly 1a92ec7 (2026-11-28)
+source = https://nightly.tlapl.us/dist/tla2tools-1a92ec7.jar
+empreinte = sha256:eac3ec94b6a590356871ef23d7e23d0d0c494458bff290f107e6f732fb63be30
