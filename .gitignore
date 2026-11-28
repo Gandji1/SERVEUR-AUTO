@@ -15,3 +15,6 @@ build/
 # Sorties de TLC
 lab/modeles/*_TTrace_*
 lab/modeles/states/
+
+# Binaires de prototype
+lab/prototypes/pki/verifier/verifier
