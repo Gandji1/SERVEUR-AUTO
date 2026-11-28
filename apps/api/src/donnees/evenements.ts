@@ -1,30 +1,29 @@
 import type pg from 'pg';
 import type { Client } from './base.js';
+import { masquerSecrets } from './json.js';
 
 export interface NouvelEvenement {
   readonly agregatType: string;
   readonly agregatId: string;
+  /** Version de l'agrégat que produit ce changement : la séquence de l'événement (ADM-13). */
+  readonly version: number;
   readonly type: string;
   readonly donnees: Readonly<Record<string, unknown>>;
   readonly correlation: string;
 }
 
 /**
- * ADM-13 : enregistre l'événement dans la transaction de l'appelant, celle qui modifie l'état désiré.
- * La séquence par agrégat est la suivante de la dernière : deux écritures concurrentes d'un même agrégat
- * se heurtent à la contrainte d'unicité, et la transaction sérialisable est reprise.
+ * ADM-13 : enregistre l'événement de la version produite par la transaction de l'appelant. La version vient
+ * de la ligne de l'agrégat, verrouillée par sa mise à jour : deux écritures d'un même agrégat sont sérialisées
+ * à tout niveau d'isolation. Une contrainte différée refuse la validation d'une version sans événement.
  */
-export async function enregistrerEvenement(c: Client, e: NouvelEvenement): Promise<{ id: string; sequence: number }> {
-  const r = await c.query<{ id: string; sequence: string }>(
+export async function enregistrerEvenement(c: Client, e: NouvelEvenement): Promise<string> {
+  const r = await c.query<{ id: string }>(
     `INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation)
-     SELECT $1, $2, coalesce(max(sequence), 0) + 1, $3, $4, $5 FROM evenements_sortants
-      WHERE agregat_type = $1 AND agregat_id = $2
-     RETURNING id, sequence`,
-    [e.agregatType, e.agregatId, e.type, JSON.stringify(e.donnees), e.correlation],
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+    [e.agregatType, e.agregatId, e.version, e.type, JSON.stringify(masquerSecrets(e.donnees)), e.correlation],
   );
-  const ligne = r.rows[0];
-  if (!ligne) throw new Error('événement non enregistré');
-  return { id: ligne.id, sequence: Number(ligne.sequence) };
+  return r.rows[0]?.id ?? '';
 }
 
 export interface EvenementPublie {
@@ -36,9 +35,9 @@ export interface EvenementPublie {
 }
 
 /**
- * Publieur « au moins une fois » (modèle M3) : lit les événements non publiés sans bloquer les autres
- * publieurs (SKIP LOCKED), les remet au puits, puis les marque. Une panne entre la remise et le marquage
- * provoque une nouvelle remise : les consommateurs sont idempotents par identifiant (INV-07).
+ * Publieur « au moins une fois » (modèle M3). Ne prend que la tête non publiée de chaque agrégat : la
+ * séquence n n'est jamais remise avant n−1, même avec plusieurs publieurs (SKIP LOCKED). Une panne entre
+ * la remise et le marquage provoque une nouvelle remise ; les consommateurs sont idempotents (INV-07).
  */
 export async function publier(pool: pg.Pool, puits: (e: EvenementPublie) => Promise<void>, lot = 100): Promise<number> {
   const c = await pool.connect();
@@ -52,8 +51,11 @@ export async function publier(pool: pg.Pool, puits: (e: EvenementPublie) => Prom
       type: string;
       donnees: Record<string, unknown>;
     }>(
-      `SELECT id, agregat_type, agregat_id, sequence, type, donnees FROM evenements_sortants
-        WHERE publie_le IS NULL ORDER BY survenu_le, sequence LIMIT $1 FOR UPDATE SKIP LOCKED`,
+      `SELECT e.id, e.agregat_type, e.agregat_id, e.sequence, e.type, e.donnees FROM evenements_sortants e
+        WHERE e.publie_le IS NULL
+          AND NOT EXISTS (SELECT 1 FROM evenements_sortants p WHERE p.agregat_type = e.agregat_type
+                           AND p.agregat_id = e.agregat_id AND p.sequence < e.sequence AND p.publie_le IS NULL)
+        ORDER BY e.survenu_le LIMIT $1 FOR UPDATE SKIP LOCKED`,
       [lot],
     );
     for (const l of r.rows) {

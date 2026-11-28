@@ -1,52 +1,78 @@
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import { transaction, type Client } from './base.js';
+import { canonique, masquerSecrets } from './json.js';
 
 export class ErreurIdempotence extends Error {
   constructor(
-    readonly code: 'IDEMPOTENCY_KEY_REUSED' | 'IDEMPOTENCY_IN_PROGRESS',
-    readonly statut: 409 | 422,
+    readonly code: 'IDEMPOTENCY_KEY_REUSED' | 'IDEMPOTENCY_IN_PROGRESS' | 'IDEMPOTENCY_KEY_INVALID',
+    readonly statut: 400 | 409 | 422,
   ) {
     super(code);
   }
 }
 
+export interface Portee {
+  readonly organisation: string;
+  readonly principal: string;
+  readonly operation: string;
+}
+
+const empreinte = (v: unknown): Buffer => createHash('sha256').update(canonique(v)).digest();
+
 /**
- * INV-07 et E-22 : exécute une opération au plus une fois par (portée, clé). Même clé et même corps : la
- * réponse conservée est rendue ; même clé et autre corps : 422 ; même clé encore en cours : 409.
- * La portée est « organisation|principal|opération ». L'effet et la réponse sont validés dans la même
- * transaction que la réservation de la clé : une panne ne laisse ni effet sans réponse ni l'inverse.
+ * INV-07 et E-22 — en deux temps :
+ *  1. réservation de la clé, validée aussitôt : une requête concurrente reçoit 409 sans attendre ;
+ *  2. l'opération et sa réponse sont validées ensemble ; en cas d'échec, la réservation est retirée.
+ * Même clé et même corps (forme canonique) : réponse conservée ; autre corps : 422. Une réservation dont le
+ * serveur est tombé expire et peut être reprise. La réponse conservée est purgée de tout secret (ADM-12).
  */
 export async function executerUneFois<T>(
   pool: pg.Pool,
-  portee: string,
+  portee: Portee,
   cle: string,
   corps: unknown,
   operation: (c: Client) => Promise<{ statut: number; reponse: T }>,
+  reservationS = 300,
 ): Promise<{ statut: number; reponse: T; rejoue: boolean }> {
-  const empreinte = createHash('sha256').update(JSON.stringify(corps)).digest();
-  return transaction(pool, async (c) => {
-    const insere = await c.query(
-      `INSERT INTO idempotence (portee, cle, corps_empreinte, etat) VALUES ($1, $2, $3, 'EN_COURS')
-       ON CONFLICT (portee, cle) DO NOTHING RETURNING cle`,
-      [portee, cle, empreinte],
+  if (!/^[\x21-\x7e]{8,200}$/.test(cle)) throw new ErreurIdempotence('IDEMPOTENCY_KEY_INVALID', 400);
+  const p = empreinte([portee.organisation, portee.principal, portee.operation]);
+  const corpsE = empreinte(corps);
+  const deja = await transaction(pool, async (c) => {
+    const ins = await c.query(
+      `INSERT INTO idempotence (portee_empreinte, cle, corps_empreinte, etat, reserve_jusqu_a)
+       VALUES ($1, $2, $3, 'EN_COURS', now() + make_interval(secs => $4))
+       ON CONFLICT (portee_empreinte, cle) DO UPDATE SET corps_empreinte = EXCLUDED.corps_empreinte,
+         reserve_jusqu_a = EXCLUDED.reserve_jusqu_a
+       WHERE idempotence.etat = 'EN_COURS' AND idempotence.reserve_jusqu_a < now()
+       RETURNING cle`,
+      [p, cle, corpsE, reservationS],
     );
-    if (insere.rowCount === 0) {
-      const r = await c.query<{ corps_empreinte: Buffer; etat: string; statut: number; reponse: T }>(
-        'SELECT corps_empreinte, etat, statut, reponse FROM idempotence WHERE portee = $1 AND cle = $2',
-        [portee, cle],
-      );
-      const l = r.rows[0];
-      if (!l) throw new Error('clé disparue');
-      if (!l.corps_empreinte.equals(empreinte)) throw new ErreurIdempotence('IDEMPOTENCY_KEY_REUSED', 422);
-      if (l.etat !== 'TERMINEE') throw new ErreurIdempotence('IDEMPOTENCY_IN_PROGRESS', 409);
-      return { statut: l.statut, reponse: l.reponse, rejoue: true };
-    }
-    const resultat = await operation(c);
-    await c.query(
-      `UPDATE idempotence SET etat = 'TERMINEE', statut = $3, reponse = $4 WHERE portee = $1 AND cle = $2`,
-      [portee, cle, resultat.statut, JSON.stringify(resultat.reponse)],
+    if (ins.rowCount === 1) return undefined;
+    const r = await c.query<{ corps_empreinte: Buffer; etat: string; statut: number; reponse: T }>(
+      'SELECT corps_empreinte, etat, statut, reponse FROM idempotence WHERE portee_empreinte = $1 AND cle = $2',
+      [p, cle],
     );
-    return { ...resultat, rejoue: false };
+    return r.rows[0];
   });
+  if (deja !== undefined) {
+    if (!deja.corps_empreinte.equals(corpsE)) throw new ErreurIdempotence('IDEMPOTENCY_KEY_REUSED', 422);
+    if (deja.etat !== 'TERMINEE') throw new ErreurIdempotence('IDEMPOTENCY_IN_PROGRESS', 409);
+    return { statut: deja.statut, reponse: deja.reponse, rejoue: true };
+  }
+  try {
+    return await transaction(pool, async (c) => {
+      const resultat = await operation(c);
+      await c.query(
+        `UPDATE idempotence SET etat = 'TERMINEE', statut = $3, reponse = $4 WHERE portee_empreinte = $1 AND cle = $2`,
+        [p, cle, resultat.statut, JSON.stringify(masquerSecrets(resultat.reponse))],
+      );
+      return { ...resultat, rejoue: false };
+    });
+  } catch (e) {
+    await pool
+      .query(`DELETE FROM idempotence WHERE portee_empreinte = $1 AND cle = $2 AND etat = 'EN_COURS'`, [p, cle])
+      .catch(() => undefined);
+    throw e;
+  }
 }

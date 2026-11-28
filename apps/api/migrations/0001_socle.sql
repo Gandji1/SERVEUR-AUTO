@@ -1,6 +1,6 @@
--- 0001 — socle du plan de contrôle (TDR §12 ; ADM-11, ADM-12, ADM-13, ADM-06 ; E-15, E-21, E-22).
--- Identifiants UUID v7 natifs (PostgreSQL 18), dates timestamptz en UTC, suppression logique.
--- Aucun secret en clair : seules des références (*_ref) ou des empreintes (*_empreinte) (ADM-12).
+-- 0001 — socle du plan de contrôle (TDR §12 ; ADM-06, ADM-11, ADM-12, ADM-13 ; E-15, E-21, E-22).
+-- Identifiants UUID v7 natifs, dates timestamptz en UTC, suppression logique. Aucun secret en clair :
+-- seules des références (*_ref) ou des empreintes (*_empreinte) (ADM-12).
 
 CREATE TABLE organisations (
   id uuid PRIMARY KEY DEFAULT uuidv7(),
@@ -20,6 +20,7 @@ CREATE TABLE utilisateurs (
   sujet_oidc text NOT NULL UNIQUE,
   realm text NOT NULL CHECK (realm IN ('plateforme', 'locataires')),
   etat text NOT NULL DEFAULT 'ACTIF' CHECK (etat IN ('ACTIF', 'SUSPENDU')),
+  version bigint NOT NULL DEFAULT 1,
   cree_le timestamptz NOT NULL DEFAULT now(),
   supprime_le timestamptz
 );
@@ -29,7 +30,6 @@ CREATE TABLE appartenances (
   organisation_id uuid REFERENCES organisations (id),
   role text NOT NULL CHECK (role IN ('super_administrateur', 'operateur', 'support', 'auditeur', 'proprietaire', 'developpeur')),
   cree_le timestamptz NOT NULL DEFAULT now(),
-  -- Rôles plateforme sans organisation, rôles locataires avec.
   CHECK ((role IN ('proprietaire', 'developpeur')) = (organisation_id IS NOT NULL))
 );
 CREATE UNIQUE INDEX appartenances_couple ON appartenances (utilisateur_id, coalesce(organisation_id, '00000000-0000-0000-0000-000000000000'::uuid), role);
@@ -60,24 +60,26 @@ CREATE TABLE jetons_inscription (
   cree_le timestamptz NOT NULL DEFAULT now()
 );
 
--- E-22 : idempotence avec portée (organisation, principal, opération, clé), empreinte du corps, 24 h.
+-- E-22 : idempotence. La réservation (EN_COURS) est validée avant l'opération : une requête concurrente
+-- reçoit 409 ; une réservation expirée (serveur tombé) peut être reprise.
 CREATE TABLE idempotence (
-  portee text NOT NULL,
-  cle text NOT NULL,
+  portee_empreinte bytea NOT NULL,
+  cle text NOT NULL CHECK (length(cle) BETWEEN 8 AND 200),
   corps_empreinte bytea NOT NULL,
   etat text NOT NULL CHECK (etat IN ('EN_COURS', 'TERMINEE')),
   statut integer,
   reponse jsonb,
+  reserve_jusqu_a timestamptz NOT NULL,
   cree_le timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (portee, cle)
+  PRIMARY KEY (portee_empreinte, cle)
 );
 
--- ADM-13 : l'événement est écrit dans la même transaction que l'état (modèle M3).
+-- ADM-13 : un événement par version d'agrégat, écrit dans la transaction qui modifie l'état (modèle M3).
 CREATE TABLE evenements_sortants (
   id uuid PRIMARY KEY DEFAULT uuidv7(),
   agregat_type text NOT NULL,
   agregat_id uuid NOT NULL,
-  sequence bigint NOT NULL,
+  sequence bigint NOT NULL CHECK (sequence >= 1),
   type text NOT NULL CHECK (type ~ '^[a-z]+\.[a-z_]+$'),
   version integer NOT NULL DEFAULT 1,
   donnees jsonb NOT NULL,
@@ -86,9 +88,37 @@ CREATE TABLE evenements_sortants (
   publie_le timestamptz,
   UNIQUE (agregat_type, agregat_id, sequence)
 );
-CREATE INDEX evenements_a_publier ON evenements_sortants (survenu_le) WHERE publie_le IS NULL;
+CREATE INDEX evenements_a_publier ON evenements_sortants (agregat_type, agregat_id, sequence) WHERE publie_le IS NULL;
 
--- ADM-06 : journal d'audit chaîné par empreintes, non modifiable depuis l'application.
+-- ADM-13 : toute version d'un agrégat (insertion ou modification) doit avoir son événement dans la même
+-- transaction ; contrôle différé à la validation.
+CREATE FUNCTION exiger_evenement() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM evenements_sortants
+                  WHERE agregat_type = TG_ARGV[0] AND agregat_id = NEW.id AND sequence = NEW.version) THEN
+    RAISE EXCEPTION 'ADM-13 : % % version % modifié sans événement', TG_ARGV[0], NEW.id, NEW.version USING ERRCODE = '23514';
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER organisations_evenement AFTER INSERT OR UPDATE ON organisations
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION exiger_evenement('organisation');
+CREATE CONSTRAINT TRIGGER domaines_evenement AFTER INSERT OR UPDATE ON domaines
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION exiger_evenement('nom');
+CREATE CONSTRAINT TRIGGER utilisateurs_evenement AFTER INSERT OR UPDATE ON utilisateurs
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION exiger_evenement('utilisateur');
+
+-- ADM-11 : les objets référencés par l'audit ne sont jamais supprimés physiquement.
+CREATE FUNCTION interdire_suppression() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'ADM-11 : suppression logique seulement (%)', TG_TABLE_NAME USING ERRCODE = '42501';
+END $$;
+CREATE TRIGGER organisations_logique BEFORE DELETE ON organisations FOR EACH STATEMENT EXECUTE FUNCTION interdire_suppression();
+CREATE TRIGGER domaines_logique BEFORE DELETE ON domaines FOR EACH STATEMENT EXECUTE FUNCTION interdire_suppression();
+CREATE TRIGGER utilisateurs_logique BEFORE DELETE ON utilisateurs FOR EACH STATEMENT EXECUTE FUNCTION interdire_suppression();
+
+-- ADM-06 : journal d'audit en ajout seul. Les entrées sont scellées après validation par un scelleur unique
+-- (verrou consultatif) qui attribue le rang dans l'ordre réel de validation et chaîne les empreintes sur le
+-- contenu canonique (jsonb) : ni interblocage entre écrivains, ni fourche sous isolation sérialisable.
 CREATE TABLE journal_audit (
   numero bigserial PRIMARY KEY,
   id uuid NOT NULL DEFAULT uuidv7() UNIQUE,
@@ -99,27 +129,63 @@ CREATE TABLE journal_audit (
   apres jsonb,
   adresse inet,
   date timestamptz NOT NULL DEFAULT now(),
-  empreinte_precedente bytea NOT NULL,
-  empreinte bytea NOT NULL
+  rang bigint UNIQUE,
+  contenu_scelle text,
+  empreinte_precedente bytea,
+  empreinte bytea,
+  CHECK ((rang IS NULL) = (empreinte IS NULL) AND (rang IS NULL) = (contenu_scelle IS NULL))
 );
-
-CREATE FUNCTION journal_audit_chainer() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE precedente bytea;
-BEGIN
-  -- Verrou de table : une seule insertion à la fois, la chaîne reste totale même sous concurrence.
-  LOCK TABLE journal_audit IN SHARE ROW EXCLUSIVE MODE;
-  SELECT empreinte INTO precedente FROM journal_audit ORDER BY numero DESC LIMIT 1;
-  NEW.empreinte_precedente := coalesce(precedente, '\x00'::bytea);
-  NEW.empreinte := sha256(NEW.empreinte_precedente || convert_to(
-    concat_ws('|', NEW.id, NEW.auteur, NEW.action, NEW.ressource, NEW.avant::text, NEW.apres::text,
-              NEW.adresse::text, to_char(NEW.date AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')), 'UTF8'));
-  RETURN NEW;
-END $$;
-CREATE TRIGGER journal_audit_chainage BEFORE INSERT ON journal_audit FOR EACH ROW EXECUTE FUNCTION journal_audit_chainer();
+CREATE INDEX journal_audit_a_sceller ON journal_audit (numero) WHERE rang IS NULL;
 
 CREATE FUNCTION journal_audit_immuable() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  RAISE EXCEPTION 'journal_audit est en ajout seul (ADM-06)';
+  IF TG_OP = 'UPDATE' AND OLD.rang IS NULL AND NEW.rang IS NOT NULL
+     AND (OLD.id, OLD.auteur, OLD.action, OLD.ressource, OLD.avant::text, OLD.apres::text, OLD.adresse, OLD.date)
+         IS NOT DISTINCT FROM (NEW.id, NEW.auteur, NEW.action, NEW.ressource, NEW.avant::text, NEW.apres::text, NEW.adresse, NEW.date)
+     AND current_setting('souverain.scellement', true) = 'oui' THEN
+    RETURN NEW;  -- scellement unique d'une entrée non encore scellée
+  END IF;
+  RAISE EXCEPTION 'journal_audit est en ajout seul (ADM-06)' USING ERRCODE = '42501';
 END $$;
-CREATE TRIGGER journal_audit_ajout_seul BEFORE UPDATE OR DELETE OR TRUNCATE ON journal_audit
+CREATE TRIGGER journal_audit_ajout_seul BEFORE UPDATE OR DELETE ON journal_audit
+  FOR EACH ROW EXECUTE FUNCTION journal_audit_immuable();
+CREATE TRIGGER journal_audit_sans_vidage BEFORE TRUNCATE ON journal_audit
   FOR EACH STATEMENT EXECUTE FUNCTION journal_audit_immuable();
+
+CREATE FUNCTION sceller_audit() RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE
+  l record; contenu text; precedente bytea; dernier bigint; n integer := 0;
+BEGIN
+  PERFORM pg_advisory_xact_lock(7260002);
+  SELECT rang, empreinte INTO dernier, precedente FROM journal_audit WHERE rang IS NOT NULL ORDER BY rang DESC LIMIT 1;
+  dernier := coalesce(dernier, 0); precedente := coalesce(precedente, '\x00'::bytea);
+  PERFORM set_config('souverain.scellement', 'oui', true);
+  FOR l IN SELECT * FROM journal_audit WHERE rang IS NULL ORDER BY numero FOR UPDATE LOOP
+    contenu := jsonb_build_object('id', l.id, 'auteur', l.auteur, 'action', l.action, 'ressource', l.ressource,
+      'avant', l.avant, 'apres', l.apres, 'adresse', host(l.adresse),
+      'date', to_char(l.date AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))::text;
+    dernier := dernier + 1;
+    UPDATE journal_audit SET rang = dernier, contenu_scelle = contenu, empreinte_precedente = precedente,
+           empreinte = sha256(precedente || convert_to(contenu, 'UTF8')) WHERE numero = l.numero
+     RETURNING empreinte INTO precedente;
+    n := n + 1;
+  END LOOP;
+  PERFORM set_config('souverain.scellement', '', true);
+  RETURN n;
+END $$;
+
+-- Rôle applicatif : jamais superutilisateur ni propriétaire des tables ; aucun droit de modifier ou supprimer
+-- l'audit ni les objets audités ; le scellement passe par la fonction SECURITY DEFINER.
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'souverain_app') THEN
+    CREATE ROLE souverain_app NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+END $$;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM souverain_app;
+GRANT SELECT, INSERT, UPDATE ON organisations, utilisateurs, domaines, evenements_sortants, jetons_inscription TO souverain_app;
+GRANT SELECT, INSERT ON appartenances TO souverain_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON idempotence TO souverain_app;
+GRANT SELECT, INSERT ON journal_audit TO souverain_app;
+GRANT USAGE ON SEQUENCE journal_audit_numero_seq TO souverain_app;
+REVOKE ALL ON FUNCTION sceller_audit() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION sceller_audit() TO souverain_app;

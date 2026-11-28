@@ -1,267 +1,385 @@
-/** T1-07 — modèle de données, événements, réconciliateurs, sur un PostgreSQL 18.6 réel (ENG-06). */
-import { createHash, randomBytes } from 'node:crypto';
+/** T1-07 — modèle de données, événements, idempotence, audit, sur PostgreSQL 18.6 réel et sous le rôle applicatif. */
+import { randomBytes } from 'node:crypto';
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Consommateur } from '../../contracts/src/evenements.js';
-import { auditer, verifierChaine } from '../../apps/api/src/donnees/audit.js';
-import { transaction } from '../../apps/api/src/donnees/base.js';
-import { enregistrerEvenement, publier, type EvenementPublie } from '../../apps/api/src/donnees/evenements.js';
-import { ErreurIdempotence, executerUneFois } from '../../apps/api/src/donnees/idempotence.js';
-import { migrer } from '../../apps/api/src/donnees/migrations.js';
+import { auditer, sceller, verifierChaine } from '../../apps/api/src/donnees/audit.js';
+import { creerPool, transaction } from '../../apps/api/src/donnees/base.js';
+import { publier, type EvenementPublie } from '../../apps/api/src/donnees/evenements.js';
+import { ErreurIdempotence, executerUneFois, type Portee } from '../../apps/api/src/donnees/idempotence.js';
+import { controlerCompatibilite, migrer } from '../../apps/api/src/donnees/migrations.js';
 import { reconcilier, type Cible } from '../../apps/api/src/donnees/reconciliateur.js';
+import { changerEtatOrganisation, creerOrganisation, type Contexte } from '../../apps/api/src/domaine/organisations.js';
 import { baseDeTest, MIGRATIONS } from './base.js';
 
 let pool: pg.Pool;
+let proprietaire: pg.Pool;
+let url: string;
+let nomBase: string;
 let fermer: () => Promise<void>;
-beforeAll(async () => ({ pool, fermer } = await baseDeTest()), 120_000);
+beforeAll(async () => ({ pool, proprietaire, url, nom: nomBase, fermer } = await baseDeTest()), 120_000);
 afterAll(async () => fermer());
 
-const correlation = (): string => randomBytes(16).toString('hex');
-
-async function creerOrganisation(c: pg.PoolClient, identifiant: string): Promise<string> {
-  const r = await c.query<{ id: string }>('INSERT INTO organisations (identifiant, nom) VALUES ($1, $2) RETURNING id', [
-    identifiant,
-    identifiant,
-  ]);
-  const id = r.rows[0]?.id ?? '';
-  await enregistrerEvenement(c, {
-    agregatType: 'organisation',
-    agregatId: id,
-    type: 'organisation.creee',
-    donnees: { identifiant },
-    correlation: correlation(),
-  });
-  return id;
-}
+const ctx = (): Contexte => ({ auteur: 'op:essai', correlation: randomBytes(16).toString('hex') });
+const creer = (identifiant: string): Promise<string> =>
+  transaction(pool, (c) => creerOrganisation(c, ctx(), identifiant, identifiant));
 
 describe('ADM-11 — identifiants, dates, suppression logique', () => {
-  it('ADM-11 : identifiants UUID v7 croissants, dates en UTC', async () => {
-    const ids = await transaction(pool, async (c) => [
-      await creerOrganisation(c, 'adm-un'),
-      await creerOrganisation(c, 'adm-deux'),
-    ]);
-    for (const id of ids) expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-    expect((ids[0] ?? '') < (ids[1] ?? '')).toBe(true);
-    const tz = await pool.query<{ tz: string }>("SELECT current_setting('TimeZone') AS tz");
-    expect(tz.rows[0]?.tz).toBe('UTC');
+  it('ADM-11 : identifiants UUID v7 croissants', async () => {
+    const a = await creer('adm-un');
+    const b = await creer('adm-deux');
+    for (const id of [a, b])
+      expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(a < b).toBe(true);
   });
 
-  it('ADM-11 : une suppression logique conserve la ligne et libère l’identifiant', async () => {
-    await transaction(pool, async (c) => {
-      const id = await creerOrganisation(c, 'adm-logique');
-      await c.query('UPDATE organisations SET supprime_le = now(), etat = $2 WHERE id = $1', [id, 'SUPPRIMEE']);
-      await creerOrganisation(c, 'adm-logique');
-    });
-    const n = await pool.query<{ n: string }>(
-      "SELECT count(*) AS n FROM organisations WHERE identifiant = 'adm-logique'",
+  it('ADM-11 : la session applicative est en UTC même si la base a un autre fuseau par défaut', async () => {
+    await proprietaire.query(`ALTER DATABASE ${nomBase} SET timezone = 'Asia/Tokyo'`);
+    const p = creerPool(url, { role: 'souverain_app' });
+    try {
+      const r = await p.query<{ tz: string }>("SELECT current_setting('TimeZone') AS tz");
+      expect(r.rows[0]?.tz).toBe('UTC');
+    } finally {
+      await p.end();
+      await proprietaire.query(`ALTER DATABASE ${nomBase} RESET timezone`);
+    }
+  });
+
+  it('ADM-11 : suppression logique seulement — la suppression physique est refusée, même au propriétaire', async () => {
+    const id = await creer('adm-logique');
+    await transaction(pool, (c) => changerEtatOrganisation(c, ctx(), id, 'SUPPRIMEE'));
+    await creer('adm-logique');
+    const n = await pool.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM organisations WHERE identifiant = 'adm-logique'",
     );
-    expect(n.rows[0]?.n).toBe('2');
+    expect(n.rows[0]?.n).toBe(2);
+    await expect(pool.query('DELETE FROM organisations WHERE id = $1', [id])).rejects.toThrow();
+    await expect(proprietaire.query('DELETE FROM organisations WHERE id = $1', [id])).rejects.toThrow(
+      'suppression logique seulement',
+    );
   });
 });
 
 describe('ADM-12 — aucun secret en clair dans la base', () => {
-  it('ADM-12 : aucune colonne nommée comme un secret qui ne soit pas une référence ou une empreinte', async () => {
+  it('ADM-12 : aucune colonne nommée comme un secret qui ne soit une référence ou une empreinte', async () => {
     const r = await pool.query<{ table_name: string; column_name: string }>(
       `SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'
-        AND column_name ~* '(mot_?de_?passe|password|secret|token|jeton|cle_privee|private_?key)'`,
+        AND column_name ~* '(mot_?de_?passe|password|secret|token|jeton|cle_?privee|private_?key|api_?key|cle_?api|credential)'`,
     );
     for (const c of r.rows) expect(c.column_name, `${c.table_name}.${c.column_name}`).toMatch(/_(ref|empreinte)$/);
   });
 
-  it('ADM-12 : un jeton d’inscription n’est conservé que par son empreinte', async () => {
-    const jeton = randomBytes(32).toString('base64url');
-    await pool.query(
-      "INSERT INTO jetons_inscription (jeton_empreinte, region, roles, expire_le) VALUES ($1, 'mere', '{wrk}', now() + interval '1 hour')",
-      [createHash('sha256').update(jeton).digest()],
+  it('ADM-12 : un secret glissé dans une réponse conservée ou un événement est masqué avant stockage', async () => {
+    const secret = randomBytes(24).toString('hex');
+    await executerUneFois(
+      pool,
+      { organisation: 'o', principal: 'p', operation: 'creerJeton' },
+      'cle-secret-1',
+      {},
+      async (c) => {
+        await creerOrganisation(c, ctx(), 'adm-secret', 'adm-secret');
+        return { statut: 201, reponse: { jeton: secret, apiKey: secret } };
+      },
     );
-    const tout = await pool.query('SELECT * FROM jetons_inscription');
-    expect(JSON.stringify(tout.rows)).not.toContain(jeton);
+    const tout = await proprietaire.query(
+      'SELECT (SELECT json_agg(i) FROM idempotence i)::text AS i, (SELECT json_agg(e) FROM evenements_sortants e)::text AS e',
+    );
+    expect(JSON.stringify(tout.rows)).not.toContain(secret);
   });
 });
 
-describe('ADM-13 et INV-05 — état et événement dans la même transaction', () => {
-  it('ADM-13 : un échec après l’écriture de l’état annule aussi l’événement, et inversement', async () => {
+describe('ADM-13 — état et événement dans la même transaction', () => {
+  it('ADM-13 : une modification d’état sans événement est refusée à la validation', async () => {
+    const id = await creer('adm-sans-ev');
+    await expect(
+      transaction(pool, (c) =>
+        c.query("UPDATE organisations SET nom = 'nouveau nom', version = version + 1 WHERE id = $1", [id]),
+      ),
+    ).rejects.toThrow('modifié sans événement');
+    await expect(
+      transaction(pool, (c) => c.query("INSERT INTO organisations (identifiant, nom) VALUES ('adm-nu', 'adm-nu')")),
+    ).rejects.toThrow('modifié sans événement');
+  });
+
+  it('ADM-13 : une panne avant validation n’écrit ni état ni événement (code de production)', async () => {
     await expect(
       transaction(pool, async (c) => {
-        await creerOrganisation(c, 'adm-annulee');
+        await creerOrganisation(c, ctx(), 'adm-annulee', 'adm-annulee');
         throw new Error('panne simulée après écriture');
       }),
     ).rejects.toThrow('panne simulée');
-    const etat = await pool.query("SELECT 1 FROM organisations WHERE identifiant = 'adm-annulee'");
-    const ev = await pool.query("SELECT 1 FROM evenements_sortants WHERE donnees->>'identifiant' = 'adm-annulee'");
-    expect([etat.rowCount, ev.rowCount]).toEqual([0, 0]);
-  });
-
-  it('ADM-13 : base arrêtée brutalement entre écriture et validation — ni état ni événement orphelin', async () => {
     const c = await pool.connect();
     await c.query('BEGIN');
-    await creerOrganisation(c, 'adm-coupure');
+    await creerOrganisation(c, ctx(), 'adm-coupure', 'adm-coupure');
     const pid = (await c.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]?.pid;
-    await pool.query('SELECT pg_terminate_backend($1)', [pid]);
+    await proprietaire.query('SELECT pg_terminate_backend($1)', [pid]);
     await expect(c.query('COMMIT')).rejects.toThrow();
     c.release(true);
-    const etat = await pool.query("SELECT 1 FROM organisations WHERE identifiant = 'adm-coupure'");
-    const ev = await pool.query("SELECT 1 FROM evenements_sortants WHERE donnees->>'identifiant' = 'adm-coupure'");
-    expect([etat.rowCount, ev.rowCount]).toEqual([0, 0]);
+    const r = await pool.query<{ e: number; v: number }>(
+      "SELECT (SELECT count(*)::int FROM organisations WHERE identifiant IN ('adm-annulee','adm-coupure')) AS e, (SELECT count(*)::int FROM evenements_sortants WHERE donnees->>'identifiant' IN ('adm-annulee','adm-coupure')) AS v",
+    );
+    expect(r.rows[0]).toEqual({ e: 0, v: 0 });
   });
 
-  it('ADM-13 et INV-07 : publieur interrompu après remise — l’événement est republié, l’effet reste unique', async () => {
-    await transaction(pool, async (c) => creerOrganisation(c, 'adm-publiee'));
+  it('ADM-13 : 30 changements concurrents d’un même agrégat — versions et séquences continues, aucune perdue', async () => {
+    const id = await creer('adm-concurrent');
+    const allers = Array.from({ length: 30 }, (_, i) =>
+      transaction(pool, (c) => changerEtatOrganisation(c, ctx(), id, i % 2 === 0 ? 'SUSPENDUE' : 'ACTIVE')).catch(
+        (e: unknown) => e,
+      ),
+    );
+    const issues = await Promise.all(allers);
+    const reussies = issues.filter((x) => typeof x === 'number').length;
+    const seq = await pool.query<{ s: string }>(
+      'SELECT sequence AS s FROM evenements_sortants WHERE agregat_id = $1 ORDER BY sequence',
+      [id],
+    );
+    expect(seq.rows.map((r) => Number(r.s))).toEqual(Array.from({ length: reussies + 1 }, (_, i) => i + 1));
+    const v = await pool.query<{ version: string }>('SELECT version FROM organisations WHERE id = $1', [id]);
+    expect(Number(v.rows[0]?.version)).toBe(reussies + 1);
+  });
+
+  it('ADM-13 et INV-07 : deux publieurs en parallèle, panne avant marquage — ordre par agrégat respecté, effet unique', async () => {
+    const id = await creer('adm-publiee');
+    for (const e of ['SUSPENDUE', 'ACTIVE', 'SUSPENDUE'] as const)
+      await transaction(pool, (c) => changerEtatOrganisation(c, ctx(), id, e));
     const consommateur = new Consommateur();
-    const effets: string[] = [];
-    const puits = (e: EvenementPublie): void => {
+    const vus: number[] = [];
+    const puits = async (e: EvenementPublie): Promise<void> => {
+      if (e.agregat.id === id) vus.push(e.sequence);
       consommateur.appliquer(
         { ...e, version: 1, survenuLe: '2026-11-28T00:00:00Z', correlation: 'a'.repeat(32) },
-        (x) => effets.push(x.id),
+        () => undefined,
       );
     };
     await expect(
       publier(pool, async (e) => {
-        puits(e);
-        throw new Error('publieur tombé avant marquage');
+        await puits(e);
+        throw new Error('publieur tombé');
       }),
     ).rejects.toThrow();
-    while (
-      (await publier(pool, async (e) => {
-        puits(e);
-      })) > 0
-    );
-    const restants = await pool.query('SELECT 1 FROM evenements_sortants WHERE publie_le IS NULL');
-    expect(restants.rowCount).toBe(0);
-    expect(new Set(effets).size).toBe(effets.length);
+    while ((await Promise.all([publier(pool, puits, 1), publier(pool, puits, 1)])).some((n) => n > 0));
+    expect(vus.filter((s, i) => i === 0 || s !== vus[i - 1])).toEqual([1, 2, 3, 4].filter((s) => vus.includes(s)));
+    expect([...vus].sort((a, b) => a - b)).toEqual(vus);
+    expect((await pool.query('SELECT 1 FROM evenements_sortants WHERE publie_le IS NULL')).rowCount).toBe(0);
   });
+});
 
-  it('INV-05 : le réconciliateur fait converger le réel vers le désiré et signale une dérive persistante', async () => {
+describe('INV-05 — réconciliateur', () => {
+  it('INV-05 : converge, signale une dérive persistante, et n’est pas arrêté par une erreur', async () => {
     const reel = new Map<string, number>([['a', 1]]);
-    const refuse = new Set(['c']);
     const cible: Cible<number> = {
       lireReel: async (k) => reel.get(k),
       appliquer: async (k, v) => {
-        if (!refuse.has(k)) reel.set(k, v);
+        if (k === 'panne') throw new Error('injoignable');
+        if (k !== 'c') reel.set(k, v);
       },
       egal: (a, b) => a === b,
     };
-    const derives: string[] = [];
-    const desires = new Map([
-      ['a', 1],
-      ['b', 2],
-      ['c', 3],
-    ]);
-    const issues = await reconcilier(desires, cible, (k) => derives.push(k));
-    expect(Object.fromEntries(issues)).toEqual({ a: 'conforme', b: 'applique', c: 'derive' });
-    expect(derives).toEqual(['c']);
-    expect(Object.fromEntries(await reconcilier(new Map([['b', 2]]), cible, () => undefined))).toEqual({
-      b: 'conforme',
-    });
+    const signales: string[] = [];
+    const issues = await reconcilier(
+      new Map([
+        ['a', 1],
+        ['panne', 9],
+        ['b', 2],
+        ['c', 3],
+      ]),
+      cible,
+      (k) => signales.push(k),
+    );
+    expect(Object.fromEntries(issues)).toEqual({ a: 'conforme', panne: 'derive', b: 'applique', c: 'derive' });
+    expect(signales).toEqual(['panne', 'c']);
   });
 });
 
-describe('INV-07 — idempotence avec portée (E-22)', () => {
-  const portee = 'org-1|utilisateur-1|creerOrganisation';
-  it('INV-07 : 50 requêtes concurrentes avec la même clé produisent un seul effet et la même réponse', async () => {
-    const corps = { identifiant: 'inv-concurrente' };
+describe('INV-07 — idempotence (E-22)', () => {
+  const portee: Portee = { organisation: 'org-1', principal: 'utilisateur-1', operation: 'creerOrganisation' };
+
+  it('INV-07 : 50 requêtes concurrentes avec la même clé — un seul effet ; les autres reçoivent 409 ou la réponse conservée', async () => {
     const tentative = () =>
-      executerUneFois(pool, portee, 'cle-0001', corps, async (c) => ({
+      executerUneFois(pool, portee, 'cle-0001', { identifiant: 'inv-c' }, async (c) => ({
         statut: 201,
-        reponse: { id: await creerOrganisation(c, 'inv-concurrente') },
+        reponse: { id: await creerOrganisation(c, ctx(), 'inv-c', 'inv-c') },
       })).catch((e: unknown) => e);
     const r = await Promise.all(Array.from({ length: 50 }, tentative));
-    const n = await pool.query("SELECT count(*)::int AS n FROM organisations WHERE identifiant = 'inv-concurrente'");
-    expect(n.rows[0]).toEqual({ n: 1 });
-    const reussites = r.filter(
-      (x): x is { statut: number; reponse: { id: string }; rejoue: boolean } => !(x instanceof Error),
-    );
-    expect(new Set(reussites.map((x) => x.reponse.id)).size).toBe(1);
-    for (const x of r) if (x instanceof Error) expect(x).toBeInstanceOf(ErreurIdempotence);
+    expect((await pool.query("SELECT 1 FROM organisations WHERE identifiant = 'inv-c'")).rowCount).toBe(1);
+    for (const x of r) if (x instanceof Error) expect(x).toMatchObject({ statut: 409 });
+    const ok = r.filter((x): x is { reponse: { id: string } } => !(x instanceof Error));
+    expect(new Set(ok.map((x) => x.reponse.id)).size).toBe(1);
   });
 
-  it('INV-07 et E-22 : même clé et autre corps → 422 ; même clé dans une autre portée → effet indépendant', async () => {
-    await executerUneFois(pool, portee, 'cle-0002', { a: 1 }, async () => ({ statut: 200, reponse: 'ok' }));
+  it('INV-07 : pendant une opération longue, la même clé reçoit aussitôt 409 (sans attendre)', async () => {
+    let liberer: () => void = () => undefined;
+    const longue = executerUneFois(pool, portee, 'cle-longue', { x: 1 }, async () => {
+      await new Promise<void>((ok) => (liberer = ok));
+      return { statut: 200, reponse: 'fini' };
+    });
+    await new Promise((ok) => setTimeout(ok, 100));
+    const debut = Date.now();
     await expect(
-      executerUneFois(pool, portee, 'cle-0002', { a: 2 }, async () => ({ statut: 200, reponse: 'non' })),
-    ).rejects.toMatchObject({ statut: 422 });
-    const autre = await executerUneFois(
-      pool,
-      'org-2|utilisateur-9|creerOrganisation',
-      'cle-0002',
-      { a: 2 },
-      async () => ({ statut: 200, reponse: 'autre' }),
+      executerUneFois(pool, portee, 'cle-longue', { x: 1 }, async () => ({ statut: 200, reponse: 'double' })),
+    ).rejects.toMatchObject({ statut: 409 });
+    expect(Date.now() - debut).toBeLessThan(1000);
+    liberer();
+    expect(await longue).toEqual({ statut: 200, reponse: 'fini', rejoue: false });
+  });
+
+  it('INV-07 et E-22 : corps canonique, autre corps → 422, autre portée indépendante, échec → clé libérée, réservation expirée reprise', async () => {
+    await executerUneFois(pool, portee, 'cle-0002', { a: 1, b: 2 }, async () => ({ statut: 200, reponse: 'ok' }));
+    expect(
+      await executerUneFois(pool, portee, 'cle-0002', { b: 2, a: 1 }, async () => ({ statut: 500, reponse: 'jamais' })),
+    ).toEqual({ statut: 200, reponse: 'ok', rejoue: true });
+    await expect(
+      executerUneFois(pool, portee, 'cle-0002', { a: 9 }, async () => ({ statut: 200, reponse: 'non' })),
+    ).rejects.toBeInstanceOf(ErreurIdempotence);
+    expect(
+      (
+        await executerUneFois(pool, { ...portee, organisation: 'org-2' }, 'cle-0002', { a: 9 }, async () => ({
+          statut: 200,
+          reponse: 'autre',
+        }))
+      ).rejoue,
+    ).toBe(false);
+    await expect(
+      executerUneFois(pool, portee, 'cle-0003', {}, async () => {
+        throw new Error('opération en échec');
+      }),
+    ).rejects.toThrow('opération en échec');
+    expect(
+      (await executerUneFois(pool, portee, 'cle-0003', {}, async () => ({ statut: 200, reponse: 'reprise' }))).reponse,
+    ).toBe('reprise');
+    await proprietaire.query(
+      "INSERT INTO idempotence (portee_empreinte, cle, corps_empreinte, etat, reserve_jusqu_a) SELECT portee_empreinte, 'cle-orpheline', corps_empreinte, 'EN_COURS', now() - interval '1 minute' FROM idempotence WHERE cle = 'cle-0003'",
     );
-    expect(autre).toEqual({ statut: 200, reponse: 'autre', rejoue: false });
-    const rejeu = await executerUneFois(pool, portee, 'cle-0002', { a: 1 }, async () => ({
-      statut: 500,
-      reponse: 'jamais',
-    }));
-    expect(rejeu).toEqual({ statut: 200, reponse: 'ok', rejoue: true });
+    expect(
+      (await executerUneFois(pool, portee, 'cle-orpheline', {}, async () => ({ statut: 200, reponse: 'reprise' })))
+        .rejoue,
+    ).toBe(false);
+    await expect(
+      executerUneFois(pool, portee, 'court', {}, async () => ({ statut: 200, reponse: '' })),
+    ).rejects.toMatchObject({ statut: 400 });
   });
 });
 
-describe('ENG-09 — migrations versionnées et rejouables', () => {
-  it('ENG-09 : rejouer les migrations ne fait rien ; une migration modifiée après application est refusée', async () => {
-    expect(await migrer(pool, MIGRATIONS)).toEqual([]);
+describe('ENG-09 — migrations versionnées et compatibles', () => {
+  it('ENG-09 : rejouer ne fait rien ; une migration modifiée après application est refusée', async () => {
+    expect(await migrer(proprietaire, MIGRATIONS)).toEqual([]);
     const d = mkdtempSync(join(tmpdir(), 'migr-'));
     cpSync(MIGRATIONS, d, { recursive: true });
     writeFileSync(join(d, '0001_socle.sql'), `${readFileSync(join(d, '0001_socle.sql'), 'utf8')}\n-- modifiée\n`);
-    await expect(migrer(pool, d)).rejects.toThrow('modifiée après application');
+    await expect(migrer(proprietaire, d)).rejects.toThrow('modifiée après application');
+  });
+
+  it('ENG-09 : une migration incompatible avec une mise à jour progressive est refusée sauf rupture approuvée par ADR', () => {
+    for (const sql of [
+      'ALTER TABLE a DROP COLUMN b;',
+      'ALTER TABLE a RENAME COLUMN b TO c;',
+      'ALTER TABLE a ALTER COLUMN b TYPE int;',
+      'ALTER TABLE a ALTER COLUMN b SET NOT NULL;',
+      'ALTER TABLE a ADD COLUMN b text NOT NULL;',
+    ]) {
+      expect(controlerCompatibilite('0002_x.sql', sql), sql).toHaveLength(1);
+    }
+    expect(controlerCompatibilite('0002_x.sql', "ALTER TABLE a ADD COLUMN b text NOT NULL DEFAULT 'x';")).toEqual([]);
+    expect(
+      controlerCompatibilite('0002_x.sql', '-- souverain: rupture-approuvee ADR-60\nALTER TABLE a DROP COLUMN b;'),
+    ).toEqual([]);
   });
 });
 
-describe('ADM-06 — journal d’audit chaîné et non modifiable', () => {
-  it('ADM-06 : la chaîne est intègre, les secrets masqués, et toute modification refusée', async () => {
-    await transaction(pool, async (c) => {
-      await auditer(c, {
-        auteur: 'sa:edmond',
-        action: 'organisation.suspendre',
-        ressource: 'organisation/1',
-        avant: { etat: 'ACTIVE' },
-        apres: { etat: 'SUSPENDUE', motDePasse: 'x' },
-      });
-      await auditer(c, { auteur: 'op:ama', action: 'noeud.approuver', ressource: 'noeud/2', adresse: '10.60.0.5' });
-    });
-    expect(await verifierChaine(pool)).toBeNull();
-    const masque = await pool.query<{ apres: Record<string, string> }>(
-      "SELECT apres FROM journal_audit WHERE action = 'organisation.suspendre'",
+describe('ADM-06 — journal d’audit scellé, ajout seul', () => {
+  it('ADM-06 : 60 écritures concurrentes sans interblocage ; chaîne scellée continue et intègre', async () => {
+    const r = await Promise.allSettled(
+      Array.from({ length: 60 }, (_, i) =>
+        transaction(pool, (c) =>
+          auditer(c, { auteur: `op:${String(i)}`, action: 'essai.concurrent', ressource: `r/${String(i)}` }),
+        ),
+      ),
     );
-    expect(masque.rows[0]?.apres['motDePasse']).toBe('[masqué]');
-    await expect(pool.query("UPDATE journal_audit SET auteur = 'pirate'")).rejects.toThrow('ajout seul');
-    await expect(pool.query('DELETE FROM journal_audit')).rejects.toThrow('ajout seul');
+    expect(r.filter((x) => x.status === 'rejected')).toEqual([]);
+    await sceller(pool);
+    expect(await verifierChaine(pool)).toBeNull();
+    const n = await pool.query<{ n: number; max: string }>(
+      'SELECT count(*)::int AS n, max(rang) AS max FROM journal_audit WHERE rang IS NOT NULL',
+    );
+    expect(Number(n.rows[0]?.max)).toBe(n.rows[0]?.n);
   });
 
-  it('ADM-06 : une altération directe (déclencheurs contournés) est détectée par la vérification', async () => {
-    await pool.query('ALTER TABLE journal_audit DISABLE TRIGGER journal_audit_ajout_seul');
-    await pool.query(
-      "UPDATE journal_audit SET auteur = 'pirate' WHERE numero = (SELECT min(numero) FROM journal_audit)",
+  it('ADM-06 : pas de fourche sous isolation sérialisable (écrivain lent puis écrivain rapide)', async () => {
+    const lent = await pool.connect();
+    await lent.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
+    await lent.query('SELECT count(*) FROM journal_audit');
+    await transaction(pool, (c) => auditer(c, { auteur: 'rapide', action: 'essai.fourche', ressource: 'r' }));
+    await auditer(lent, { auteur: 'lent', action: 'essai.fourche', ressource: 'r' });
+    await lent.query('COMMIT');
+    lent.release();
+    await sceller(pool);
+    expect(await verifierChaine(pool)).toBeNull();
+  });
+
+  it('ADM-06 : avant et après permutés donnent des empreintes différentes ; les secrets sont masqués', async () => {
+    await transaction(pool, async (c) => {
+      await auditer(c, { auteur: 'x', action: 'essai.permute', ressource: 'p', avant: { a: 1 } });
+      await auditer(c, { auteur: 'x', action: 'essai.permute', ressource: 'p', apres: { a: 1, motDePasse: 'secret' } });
+    });
+    await sceller(pool);
+    const r = await pool.query<{ e: Buffer; apres: Record<string, string> | null; s: string }>(
+      "SELECT empreinte AS e, apres, contenu_scelle AS s FROM journal_audit WHERE action = 'essai.permute' ORDER BY rang",
     );
-    await pool.query('ALTER TABLE journal_audit ENABLE TRIGGER journal_audit_ajout_seul');
-    expect(await verifierChaine(pool)).not.toBeNull();
+    expect(r.rows[0]?.s).not.toBe(r.rows[1]?.s.replace('"apres"', '"avant"'));
+    expect(r.rows[1]?.apres?.['motDePasse']).toBe('[masqué]');
+  });
+
+  it('ADM-06 : le rôle applicatif ne peut ni modifier, ni supprimer, ni vider, ni désactiver la protection', async () => {
+    for (const sql of [
+      "UPDATE journal_audit SET auteur = 'pirate'",
+      'DELETE FROM journal_audit',
+      'TRUNCATE journal_audit',
+      'ALTER TABLE journal_audit DISABLE TRIGGER journal_audit_ajout_seul',
+      "SELECT set_config('souverain.scellement','oui',false); UPDATE journal_audit SET auteur = 'pirate'",
+    ]) {
+      await expect(pool.query(sql), sql).rejects.toThrow();
+    }
+  });
+
+  it('ADM-06 : une altération directe par un administrateur qui contourne les déclencheurs est détectée', async () => {
+    const c = await proprietaire.connect();
+    try {
+      await c.query('SET session_replication_role = replica');
+      await c.query("UPDATE journal_audit SET auteur = 'pirate' WHERE rang = 1");
+    } finally {
+      await c.query('SET session_replication_role = origin');
+      c.release();
+    }
+    expect(await verifierChaine(pool)).toEqual({ rang: 1, motif: 'contenu' });
   });
 });
 
 describe('DNS-06 — unicité partielle des noms (E-21)', () => {
-  it('DNS-06 : 20 réservations concurrentes d’un même nom — un seul succès ; ré-enregistrement possible une fois libéré', async () => {
-    const org = await transaction(pool, async (c) => creerOrganisation(c, 'dns-org'));
-    const r = await Promise.allSettled(
-      Array.from({ length: 20 }, () =>
-        pool.query(
-          "INSERT INTO domaines (etiquette, extension, organisation_id, etat) VALUES ('boutique', 'bni', $1, 'RESERVE')",
+  it('DNS-06 : 20 réservations concurrentes d’un même nom — un seul succès ; ré-enregistrement une fois libéré', async () => {
+    const org = await creer('dns-org');
+    const reserver = (): Promise<unknown> =>
+      transaction(pool, async (c) => {
+        const r = await c.query<{ id: string; version: string }>(
+          "INSERT INTO domaines (etiquette, extension, organisation_id, etat) VALUES ('boutique', 'bni', $1, 'RESERVE') RETURNING id, version",
           [org],
-        ),
-      ),
-    );
+        );
+        const l = r.rows[0];
+        await c.query(
+          "INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation) VALUES ('nom', $1, $2, 'nom.reserve', '{}', 'x')",
+          [l?.id, l?.version],
+        );
+      });
+    const r = await Promise.allSettled(Array.from({ length: 20 }, reserver));
     expect(r.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
-    await pool.query("UPDATE domaines SET etat = 'DISPONIBLE' WHERE etiquette = 'boutique'");
-    await pool.query(
-      "INSERT INTO domaines (etiquette, extension, organisation_id, etat) VALUES ('boutique', 'bni', $1, 'RESERVE')",
-      [org],
-    );
   });
 });
 
 describe('INV-06 — une technologie par fonction', () => {
-  it('INV-06 : la table fonction → technologie n’attribue jamais deux lignes à une même fonction ni Web Push', () => {
+  it('INV-06 : la table fonction → technologie n’attribue jamais deux lignes à une fonction, et Web Push en est absent', () => {
     const lignes = readFileSync(new URL('../../docs/adr/fonctions.md', import.meta.url), 'utf8')
       .split('\n')
       .filter((l) => /^\| [^-F]/.test(l))

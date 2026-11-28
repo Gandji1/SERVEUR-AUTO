@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import type { Client } from './base.js';
+import { masquerSecrets } from './json.js';
 
 export interface EntreeAudit {
   readonly auteur: string;
@@ -11,15 +12,7 @@ export interface EntreeAudit {
   readonly adresse?: string;
 }
 
-const MOTS_SECRETS = /(mot_?de_?passe|password|secret|token|jeton|cle_privee|private_?key)/i;
-
-function sansSecret(v: unknown): unknown {
-  if (v === null || typeof v !== 'object') return v;
-  if (Array.isArray(v)) return v.map(sansSecret);
-  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, MOTS_SECRETS.test(k) ? '[masqué]' : sansSecret(x)]));
-}
-
-/** ADM-06 : ajoute une entrée « avant et après sans secrets » au journal chaîné. */
+/** ADM-06 : ajoute une entrée « avant et après sans secrets » (scellée ensuite par sceller()). */
 export async function auditer(c: Client, e: EntreeAudit): Promise<void> {
   await c.query(
     'INSERT INTO journal_audit (auteur, action, ressource, avant, apres, adresse) VALUES ($1, $2, $3, $4, $5, $6)',
@@ -27,40 +20,66 @@ export async function auditer(c: Client, e: EntreeAudit): Promise<void> {
       e.auteur,
       e.action,
       e.ressource,
-      e.avant === undefined ? null : JSON.stringify(sansSecret(e.avant)),
-      e.apres === undefined ? null : JSON.stringify(sansSecret(e.apres)),
+      e.avant === undefined ? null : JSON.stringify(masquerSecrets(e.avant)),
+      e.apres === undefined ? null : JSON.stringify(masquerSecrets(e.apres)),
       e.adresse ?? null,
     ],
   );
 }
 
-/** ADM-06 : recalcule la chaîne ; renvoie le numéro de la première entrée altérée, ou null. */
-export async function verifierChaine(pool: pg.Pool): Promise<number | null> {
+/** Scelle les entrées validées, dans l'ordre réel de validation (scelleur unique, verrou consultatif). */
+export async function sceller(pool: pg.Pool): Promise<number> {
+  const r = await pool.query<{ n: number }>('SELECT sceller_audit() AS n');
+  return r.rows[0]?.n ?? 0;
+}
+
+export type Anomalie = { readonly rang: number; readonly motif: 'chaine' | 'contenu' };
+
+/**
+ * ADM-06 : vérification indépendante de la base. Pour chaque entrée scellée, dans l'ordre du rang : le contenu
+ * scellé doit correspondre exactement aux colonnes, et l'empreinte à SHA-256(précédente ‖ contenu).
+ */
+export async function verifierChaine(pool: pg.Pool): Promise<Anomalie | null> {
   const r = await pool.query<{
-    numero: string;
+    rang: string;
+    contenu_scelle: string;
+    empreinte_precedente: Buffer;
+    empreinte: Buffer;
     id: string;
     auteur: string;
     action: string;
     ressource: string;
-    avant: string | null;
-    apres: string | null;
+    avant: unknown;
+    apres: unknown;
     adresse: string | null;
     date_utc: string;
-    empreinte_precedente: Buffer;
-    empreinte: Buffer;
-  }>(`SELECT numero, id, auteur, action, ressource, avant::text AS avant, apres::text AS apres, adresse::text AS adresse,
-            to_char(date AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS date_utc, empreinte_precedente, empreinte
-       FROM journal_audit ORDER BY numero`);
+  }>(`SELECT rang, contenu_scelle, empreinte_precedente, empreinte, id, auteur, action, ressource, avant, apres,
+             host(adresse) AS adresse, to_char(date AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS date_utc
+        FROM journal_audit WHERE rang IS NOT NULL ORDER BY rang`);
   let precedente: Buffer = Buffer.from([0]);
+  let attenduRang = 1;
   for (const l of r.rows) {
-    const champs = [l.id, l.auteur, l.action, l.ressource, l.avant, l.apres, l.adresse, l.date_utc].filter(
-      (x) => x !== null,
-    );
-    const attendu = createHash('sha256')
-      .update(Buffer.concat([precedente, Buffer.from(champs.join('|'), 'utf8')]))
+    const rang = Number(l.rang);
+    if (rang !== attenduRang || !l.empreinte_precedente.equals(precedente)) return { rang, motif: 'chaine' };
+    const calcule = createHash('sha256')
+      .update(Buffer.concat([precedente, Buffer.from(l.contenu_scelle, 'utf8')]))
       .digest();
-    if (!l.empreinte_precedente.equals(precedente) || !l.empreinte.equals(attendu)) return Number(l.numero);
+    if (!l.empreinte.equals(calcule)) return { rang, motif: 'chaine' };
+    const scelle = JSON.parse(l.contenu_scelle) as Record<string, unknown>;
+    const colonnes = {
+      id: l.id,
+      auteur: l.auteur,
+      action: l.action,
+      ressource: l.ressource,
+      avant: l.avant,
+      apres: l.apres,
+      adresse: l.adresse,
+      date: l.date_utc,
+    };
+    if (JSON.stringify(Object.entries(scelle).sort()) !== JSON.stringify(Object.entries(colonnes).sort()))
+      return { rang, motif: 'contenu' };
     precedente = l.empreinte;
+    attenduRang += 1;
   }
   return null;
 }

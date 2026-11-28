@@ -4,10 +4,41 @@ import { join } from 'node:path';
 import type pg from 'pg';
 
 /**
- * ENG-09 : migrations versionnées, appliquées dans l'ordre, une seule fois, chacune dans sa transaction.
- * Une migration déjà appliquée dont le contenu a changé est refusée (empreinte SHA-256).
+ * ENG-09 : une migration doit rester compatible avec la version précédente pendant une mise à jour
+ * progressive (ancien et nouveau code en même temps). Les opérations qui cassent l'ancien code sont refusées,
+ * sauf rupture approuvée par un ADR (en-tête « -- souverain: rupture-approuvee ADR-NN »), faite en deux temps.
+ */
+const RUPTURES: readonly [RegExp, string][] = [
+  [/\bDROP\s+(TABLE|COLUMN|VIEW|INDEX(?!\s+CONCURRENTLY))\b/i, 'suppression'],
+  [/\bRENAME\b/i, 'renommage'],
+  [/\bALTER\s+COLUMN\s+\S+\s+(SET\s+DATA\s+)?TYPE\b/i, 'changement de type'],
+  [/\bALTER\s+COLUMN\s+\S+\s+SET\s+NOT\s+NULL\b/i, 'contrainte NOT NULL sur colonne existante'],
+  [
+    /\bADD\s+COLUMN\s+(IF\s+NOT\s+EXISTS\s+)?\S+\s+[^,;]*\bNOT\s+NULL\b(?![^,;]*\bDEFAULT\b)/i,
+    'colonne NOT NULL sans valeur par défaut',
+  ],
+];
+
+export function controlerCompatibilite(nom: string, sql: string): string[] {
+  const sansCommentaires = sql.replace(/--[^\n]*/g, '');
+  if (/^--\s*souverain:\s*rupture-approuvee\s+ADR-\d{2}\b/m.test(sql)) return [];
+  return RUPTURES.filter(([motif]) => motif.test(sansCommentaires)).map(
+    ([, quoi]) => `${nom} : ${quoi} incompatible avec une mise à jour progressive (ENG-09)`,
+  );
+}
+
+/**
+ * Migrations versionnées, appliquées dans l'ordre, une seule fois, chacune dans sa transaction (sauf en-tête
+ * « -- souverain: hors-transaction », requis par CREATE INDEX CONCURRENTLY). Une migration déjà appliquée
+ * dont le contenu a changé est refusée (empreinte SHA-256). Verrou consultatif : un seul migrateur à la fois.
  */
 export async function migrer(pool: pg.Pool, dossier: string): Promise<string[]> {
+  const fichiers = readdirSync(dossier)
+    .filter((f) => /^\d{4}_[a-z0-9_]+\.sql$/.test(f))
+    .sort();
+  const lus = fichiers.map((nom) => ({ nom, sql: readFileSync(join(dossier, nom), 'utf8') }));
+  const refus = lus.flatMap(({ nom, sql }) => (nom === '0001_socle.sql' ? [] : controlerCompatibilite(nom, sql)));
+  if (refus.length > 0) throw new Error(refus.join('\n'));
   const c = await pool.connect();
   try {
     await c.query('SELECT pg_advisory_lock(7260001)');
@@ -19,23 +50,21 @@ export async function migrer(pool: pg.Pool, dossier: string): Promise<string[]> 
       ),
     );
     const appliquees: string[] = [];
-    for (const nom of readdirSync(dossier)
-      .filter((f) => /^\d{4}_[a-z0-9_]+\.sql$/.test(f))
-      .sort()) {
-      const sql = readFileSync(join(dossier, nom), 'utf8');
+    for (const { nom, sql } of lus) {
       const empreinte = createHash('sha256').update(sql).digest('hex');
       const connue = faites.get(nom);
       if (connue !== undefined) {
         if (connue !== empreinte) throw new Error(`migration ${nom} modifiée après application (ENG-09)`);
         continue;
       }
-      await c.query('BEGIN');
+      const horsTransaction = /^--\s*souverain:\s*hors-transaction\b/m.test(sql);
+      if (!horsTransaction) await c.query('BEGIN');
       try {
         await c.query(sql);
         await c.query('INSERT INTO schema_migrations (nom, empreinte) VALUES ($1, $2)', [nom, empreinte]);
-        await c.query('COMMIT');
+        if (!horsTransaction) await c.query('COMMIT');
       } catch (e) {
-        await c.query('ROLLBACK');
+        if (!horsTransaction) await c.query('ROLLBACK');
         throw e;
       }
       appliquees.push(nom);
