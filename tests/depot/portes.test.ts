@@ -232,6 +232,7 @@ describe('ENG-02, ENG-03, ENG-04 — méthode de travail outillée', () => {
     for (const f of [
       'openapi.yaml',
       'souverain.schema.json',
+      'evenements.schema.json',
       'machines/nom.json',
       'machines/application.json',
       'machines/noeud.json',
