@@ -1,0 +1,5 @@
+# À compléter au ticket T0-02 : formatage, analyse statique, types, tests
+# unitaires et de propriétés, intégration, sécurité, construction (ENG-06).
+.PHONY: verifier-projet
+verifier-projet:
+	@echo "verifier-projet : aucun code à contrôler (à remplacer au ticket T0-02)"

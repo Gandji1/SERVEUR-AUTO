@@ -1,0 +1,46 @@
+{
+  "permissions": {
+    "allow": ["Bash(make verifier)", "Bash(python3 tools/trace.py *)"],
+    "ask": ["Bash(git push *)", "Bash(kubectl *)", "Bash(ssh *)"],
+    "deny": [
+      "Edit(/docs/tdr/**)",
+      "Edit(/.claude/**)",
+      "Edit(/tools/trace.py)",
+      "Edit(/tools/reqlib.py)",
+      "Edit(/plan/exigences.csv)",
+      "Edit(/plan/tdr.sha256)",
+      "Edit(/Makefile)",
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./secrets/**)",
+      "Bash(git push --force *)",
+      "Bash(git commit --no-verify *)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Edit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/hooks/guard.py\"",
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/hooks/gate.py\"",
+            "timeout": 600
+          }
+        ]
+      }
+    ]
+  }
+}

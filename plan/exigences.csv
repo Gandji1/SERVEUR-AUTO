@@ -1,0 +1,288 @@
+id,lot,ticket,methode,criticite,tests_tdr,resume
+ADM-01,L1,T1-09,T,haute,TST-01,"Les droits DOIVENT être refusés par défaut, évalués côté serveur à chaque requête et cloisonnés par locataire."
+ADM-02,L1,T1-09,T,normale,TST-19,"Connexion par identifiant et mot de passe (haché en Argon2id), second facteur obligatoire pour les comptes plateforme (clé de sécurité ou co"
+ADM-03,L1,T1-09,T,normale,TST-19,"Récupération par lien à usage unique de 30 min, ou procédure hors ligne par codes de secours ; aucune divulgation de l'existence d'un compte"
+ADM-04,L1,T1-09,T,normale,TST-19,"Après 5 échecs, temporisation croissante puis verrouillage de 15 min, avec limitation par compte et par adresse."
+ADM-05,L1,T1-09,T,normale,TST-19,"Sessions en témoins HttpOnly, Secure, SameSite strict ; expiration après 15 min d'inactivité (administrateurs) et 12 h au maximum ; liste et"
+ADM-06,L1,T1-09,T,normale,TST-19,"Journal des connexions et des actions sensibles, horodaté, exportable, non modifiable depuis l'application (copie vers le site de sauvegarde"
+ADM-07,L1,T1-10,T,normale,,"Interface en français, adaptative, accessible au clavier, prête à la traduction ; confirmation explicite des actions destructives."
+ADM-08,L2,T2-15,T,normale,TST-01,La suspension d'un locataire coupe l'accès à ses sites (page d'information) sans détruire ses données ; la suppression suit APP-02.
+ADM-09,L2,T2-15,T,normale,,"La consommation (mémoire, processeur, stockage, trafic) est mesurée par locataire et exportable ; elle alimente la facturation (FIN-02)."
+ADM-10,L1,T1-10,T,normale,,Les notifications d'état et de tâches arrivent en temps réel par WebSocket.
+ADM-11,L1,T1-07,T,normale,,Identifiants UUID version 7 ; dates en UTC ; suppression logique pour les objets référencés par l'audit.
+ADM-12,L1,T1-07,T,normale,,Les secrets ne figurent jamais en clair dans la base : seules des références ou des valeurs chiffrées.
+ADM-13,L1,T1-07,T,normale,,Toute modification de l'état désiré écrit la donnée et son événement dans la même transaction ; les réconciliateurs appliquent puis vérifien
+API-01,L0,T0-04,T,normale,,"REST sous /api/v1, contrat OpenAPI 3.1 écrit avant le code, clients générés depuis le contrat."
+API-02,L1,T1-08,T,normale,,Erreurs au format « Problem Details » (RFC 9457) avec code stable et identifiant de corrélation.
+API-03,L1,T1-08,T,normale,,Pagination par curseur ; filtres explicites ; horodatages ISO 8601.
+API-04,L1,T1-08,T,normale,,En-tête Idempotency-Key obligatoire sur les créations ; opérations longues : réponse 202 et tâche suivie.
+API-05,L1,T1-08,T,normale,,"Jetons d'API à portée limitée, expirables et révocables ; limitation de débit ; versions antérieures maintenues 12 mois après annonce."
+API-06,L1,T1-08,T,normale,,"Événements en temps réel et crochets sortants signés, avec reprises bornées."
+APP-01,L2,T2-11,T,normale,TST-02,"La création est une tâche asynchrone à étapes idempotentes (INV-07). En cas d'échec, les ressources créées sont reprises ou compensées ; auc"
+APP-02,L2,T2-11,T,normale,,"Actions : créer, choisir un modèle, attribuer un domaine et une base, définir les ressources, démarrer, arrêter, redémarrer, activer ou désa"
+APP-03,L2,T2-11,T,normale,,Entrées acceptées : image OCI poussée dans le registre interne ; dépôt Git interne avec fichier de construction ; archive ZIP d'un site stat
+APP-04,L0,T0-04,T,normale,,Chaque application est décrite par un manifeste souverain.yaml versionné et validé par schéma (annexe A).
+APP-05,L2,T2-11,T,normale,,"Construction dans un environnement isolé, sans accès aux secrets de production ; analyse de vulnérabilités ; image désignée par son empreint"
+APP-06,L2,T2-11,T,normale,,Mise à jour progressive avec sonde de disponibilité ; retour arrière automatique si la nouvelle version échoue. Les migrations de base sont 
+APP-07,L2,T2-13,T,normale,,"Chaque service possède des quotas, une documentation et un exemple exécutable. Le transcodage est limité par une file à concurrence bornée p"
+APP-08,L2,T2-13,T,normale,,"Quatre modèles de sites livrés, simples, rapides et personnalisables : vitrine, portfolio, boutique simple, présentation d'entreprise."
+APP-09,L2,T2-13,T,normale,,"Modèles techniques pour les types du §2.2, définissant classe, ressources, services et sondes : statique, web avec base, PHP avec MariaDB, A"
+APP-10,L2,T2-13,T,normale,,"Chaque modèle est livré avec une application d'exemple qui passe les tests de déploiement, sauvegarde et restauration."
+APP-11,L2,T2-10,T,normale,TST-05,"Un espace de noms par application, avec compte de service, secrets, variables, volumes et journaux propres."
+APP-12,L2,T2-10,T,haute,TST-05,"Réseau fermé par défaut ; seules les connexions déclarées sont ouvertes. Aucun accès aux réseaux de gestion, de grappe ou d'autres locataire"
+APP-13,L2,T2-10,T,haute,TST-05,"Profil de sécurité restreint : utilisateur non privilégié, aucune élévation, aucun montage de l'hôte, capacités système retirées, système de"
+APP-14,L2,T2-10,T,normale,TST-05,Le code non vérifié s'exécute avec une isolation renforcée (classe d'exécution gVisor).
+APP-15,L2,T2-10,T,normale,TST-05,"Limites de processeur, mémoire, disque, débit, requêtes et processus par application ; une application saturée ne dégrade pas les autres."
+APP-16,L0,T0-04,T,normale,,"Le schéma refuse tout champ inconnu, les images sans empreinte et les ressources dépassant les quotas."
+APP-17,L4,T4-07,T,normale,,"Le manifeste porte un bloc offline : un niveau (aucun, L, A ou N, CLI-30), une liste des routes et ressources à mettre en cache et un quota "
+APP-18,L2,T2-13,T,normale,,"Un site DOIT fonctionner sans ressource chargée depuis un domaine extérieur à l'écosystème (polices, scripts, bibliothèques, mesures d'audie"
+AUT-01,L1,T1-04,T,haute,TST-31,"Chaque site DOIT compter deux machines de socle (rôle bas, §7.1), hors grappe, sur des alimentations distinctes, portant : source de temps ("
+AUT-02,L1,T1-04,T,haute,TST-31,"Le socle NE DOIT dépendre d'aucun service de la grappe. Le graphe de dépendances de démarrage est documenté, sans cycle, et vérifié par un t"
+AUT-03,L1,T1-04,D,haute,TST-31,"Une console de secours hors bande (écran, clavier et accès série ou IPMI isolé) DOIT permettre de piloter les nœuds lorsque le réseau de ges"
+AUT-04,L3,T3-08,T,haute,TST-32,Les disques (SEC-03) se déverrouillent automatiquement sans mot de passe saisi : clé liée au module de plateforme de confiance (TPM 2.0) et 
+AUT-05,L3,T3-08,T,haute,TST-32 TST-48,"Repli : si le socle est perdu, une passphrase fractionnée par partage de Shamir (3 parts sur 5, CNT-02) déverrouille manuellement un nœud. L"
+AUT-06,L3,T3-07,T,haute,TST-32,"Le démarrage est étalé (délai par nœud) pour éviter l'appel de courant simultané, et conditionné à l'état de l'énergie : aucune charge non p"
+AUT-07,L3,T3-08,T,haute,TST-32,"Cibles : 95 % des applications en service ≤ 30 min après le retour de l'énergie, toutes ≤ 60 min, sans action manuelle au-delà de la mise so"
+AUT-08,L3,T3-10,T,haute,TST-34,"Une boucle de remédiation exécute des actions autorisées par liste fermée : redémarrer une instance, replacer sur un autre nœud, cordonner u"
+AUT-09,L3,T3-10,T,haute,TST-34,Garde-fous : au plus 3 tentatives par ressource puis pause de 10 min ; aucune suppression de données ni de volume n'est jamais automatique ;
+AUT-10,L3,T3-10,T,haute,TST-35,Mise à l'échelle automatique des applications (nombre d'instances) dans les limites de leurs quotas et de la capacité de réserve (CLU-17) ; 
+AUT-11,L3,T3-10,T,haute,,"Le remplacement préventif d'un composant usé (INF-15) ouvre automatiquement un ticket de maintenance avec la date limite, la pièce de rechan"
+AUT-12,L3,T3-10,T,haute,TST-34,Toute action automatique est journalisée (ADM-06) et visible dans le panneau (§11.2).
+AUT-13,L3,T3-11,T,haute,TST-33,"Lot de reconstruction signé : image système, images de conteneurs, miroirs de paquets, versions.lock, outils d'installation et procédure, te"
+AUT-14,L3,T3-11,T,haute,TST-37,"Mise à jour hors ligne : un lot signé est importé par le bastion ; ses signatures sont vérifiées ; l'application est progressive, un domaine"
+AUT-15,L3,T3-12,T,haute,TST-38,"Horloge : en cas de perte simultanée du GNSS et du temps de la grappe, la dérive est bornée, une alerte est émise et les certificats à court"
+AUT-16,L4,T4-01,T,haute,,"Domaines d'amorçage multiples : au moins deux domaines publics, chez deux bureaux d'enregistrement et sous deux extensions différentes, reno"
+AUT-17,L3,T3-12,T,haute,TST-38,"La centrale DOIT fonctionner 72 h au moins sans intervention humaine en l'absence de pannes multiples (§3.2, TST-38) ; au-delà, l'escalade v"
+BAK-01,L3,T3-03,T,haute,TST-10,Toute application active est sauvegardée automatiquement chaque jour ; une sauvegarde complète de référence est produite ou vérifiée chaque 
+BAK-02,L3,T3-03,T,haute,TST-11,"Fonctions : sauvegarde manuelle et automatique, restauration complète, restauration d'une seule base, restauration à un instant donné (Postg"
+BAK-03,L3,T3-04,T,haute,TST-11,"Une restauration d'application recrée de manière cohérente base, objets, volumes, secrets, configuration et noms, vers l'emplacement d'origi"
+BAK-04,L3,T3-03,T,haute,,Chiffrement avant sortie du site ; sommes de contrôle ; vérification d'intégrité hebdomadaire.
+BAK-05,L3,T3-04,T,haute,TST-21,Le site de sauvegarde maintient des instantanés ZFS qu'aucune identité de la grappe ne peut détruire ; dépôts restic en ajout seul ; purge e
+BAK-06,L3,T3-04,T,haute,TST-22,Restauration automatique d'un échantillon chaque semaine ; de chaque classe chaque mois ; exercice de perte d'un site chaque semestre. Une s
+BAK-07,L3,T3-03,T,haute,,"Alerte si une sauvegarde échoue, est absente depuis 26 h ou si l'archivage des journaux accuse plus de 15 min de retard."
+BAK-08,L3,T3-03,T,haute,,"La configuration de la supervision (règles d'alerte, tableaux de bord, inventaire) et le registre d'images sont sauvegardés avec la même rig"
+BAK-09,L5,T5-05,T,haute,,"Les bases de la messagerie, de l'identité et de la facturation (§18, §20.3) sont sauvegardées comme les données de classe Or ; les factures "
+BAK-10,L3,T3-11,T,haute,,"Le lot de reconstruction (AUT-13) et les parts de Shamir (CNT-02) sont conservés hors ligne en deux lieux, vérifiés chaque trimestre."
+CLI-01,L4,T4-02,T,normale,TST-07,"La page affiche exactement : « Pour accéder à ce site, veuillez cliquer sur Oui. » et le bouton [ Oui ], avec un lien discret « Ce que cela "
+CLI-02,L4,T4-01,T,normale,TST-07,"Le domaine d'amorçage utilise un certificat public ; sa zone est servie par les serveurs de noms du MOA ; il ne sert que l'activation, les t"
+CLI-03,L4,T4-01,T,normale,TST-07,"Amorçages de repli : QR code, portail du réseau local, fichier distribué avec empreinte vérifiable."
+CLI-04,L4,T4-02,T,normale,TST-07 TST-08,"Après activation, tout site de l'écosystème s'ouvre sans nouveau message ni installation."
+CLI-05,L4,T4-01,T,normale,TST-07,La redirection n'accepte qu'un nom valide appartenant aux extensions déclarées (aucune redirection ouverte).
+CLI-06,L4,T4-03,T,haute,TST-09,Résoudre uniquement les extensions de la configuration signée (INV-02) ; ne recevoir aucune autre requête.
+CLI-07,L4,T4-03,T,normale,TST-09,"Ne pas acheminer le trafic des services classiques, ni bloquer ou ralentir Google, WhatsApp, Facebook, YouTube, les banques ou tout autre se"
+CLI-08,L4,T4-03,T,normale,,"Occuper au plus 20 Mo installés (bureau) et 40 Mo (mobile), au plus 30 Mo de mémoire au repos (bureau), sans activité périodique plus d'une "
+CLI-09,L4,T4-03,T,normale,,N'afficher aucune icône VPN permanente.
+CLI-10,L4,T4-03,T,normale,TST-14,"Offrir « Désactiver » en deux actions et une désinstallation qui restaure l'état antérieur, certificat compris."
+CLI-11,L4,T4-04,T,normale,TST-24,"Se mettre à jour par paquets signés, avec retour arrière et refus des versions révoquées ou plus anciennes."
+CLI-12,L4,T4-04,T,normale,TST-24,"Obtenir la liste des points de résolution par un fichier signé, mis en cache, renouvelable et testé en rotation de clé."
+CLI-13,L4,T4-03,T,normale,,"Ne collecter aucune télémétrie par défaut ni historique de navigation. Les journaux de résolution, côté serveur, ont des adresses tronquées "
+CLI-14,L4,T4-03,T,normale,,"L'agent écoute uniquement sur une adresse de bouclage, avec les privilèges minimaux, et rejette tout nom hors configuration."
+CLI-15,L4,T4-03,T,normale,,"Sans réseau mondial, il utilise les résolveurs du réseau local (INV-08, DNS-14)."
+CLI-16,L4,T4-03,T,normale,TST-14,"Avant toute modification, il sauvegarde la configuration concernée ; un test compare l'état avant installation et après suppression."
+CLI-17,L4,T4-04,T,normale,,"La sonde d'activité concerne les clients système ; elle est testée face aux restrictions d'accès au réseau local des navigateurs, avec un li"
+CLI-18,L4,T4-02,T,haute,TST-40,L'accès par défaut à un site NE DOIT PAS exiger d'installation : le relais de la passerelle sert le contenu immédiatement. Le client complém
+CLI-19,L4,T4-06,T,normale,TST-40,Une installation totalement silencieuse — sans aucune confirmation visible à l'utilisateur — est refusée par conception sur chaque plateform
+CLI-20,L4,T4-05,I,normale,TST-42,Le MOA s'enregistre comme développeur vérifié auprès des programmes qui l'exigent (ADR-23) afin de limiter les frictions de chargement latér
+CLI-21,L4,T4-06,T,normale,TST-41,"Résilience face à un blocage réseau : au moins deux domaines d'amorçage indépendants, plusieurs adresses de passerelle, et chiffrement du no"
+CLI-22,L4,T4-07,T,normale,TST-43,"Le quota par défaut est de 100 Mo par site, ajustable dans le manifeste et dans les réglages du client ; au-delà, les ressources les plus an"
+CLI-23,L4,T4-07,T,normale,TST-43,La mise en cache hors connexion ne s'applique qu'au contenu que le locataire a explicitement déclaré ; elle ne contourne ni les droits d'acc
+CLI-24,L4,T4-07,T,normale,TST-43,"L'état « hors connexion, données non synchronisées » est visible à l'utilisateur ; une synchronisation échouée ne doit jamais faire disparaî"
+CLI-25,L4,T4-02,T,normale,TST-40,"Le lien d'activation ouvre le site au niveau N0 sans attendre ; la proposition d'un niveau supérieur s'affiche après l'ouverture, une seule "
+CLI-26,L4,T4-06,T,normale,TST-40,"Le paquet N3 (MSI ou PKG signé, application Android pour gestion de parc) est destiné aux seules organisations qui administrent leurs appare"
+CLI-27,L4,T4-05,T,normale,TST-42,"Android : le MOA s'inscrit au programme de vérification des développeurs (ADR-23). D'après les annonces de Google, les applications installé"
+CLI-28,L4,T4-06,T,normale,TST-41,"Blocage local des noms : lorsqu'un résolveur local refuse les noms hors de la racine de l'ICANN, le client emploie dans l'ordre : (1) le rel"
+CLI-29,L4,T4-02,T,normale,TST-40,"Lorsqu'un blocage majeur impose le niveau N2, le « Oui » du visiteur vaut consentement à toute la procédure : le client enchaîne sans nouvel"
+CLI-30,L4,T4-07,T,normale,TST-43,"Niveaux d'accès hors Internet, choisis par le locataire au déploiement dans le manifeste (APP-17) : L lecture (pages et ressources déclarées"
+CLI-31,L4,T4-08,T,normale,TST-44,"L'îlot appartient au MOA (INV-01), est inscrit comme un nœud (CLU-04) et ne détient jamais la source de vérité : ses données sont une copie "
+CLI-32,L4,T4-08,T,normale,TST-44,Les écritures faites sur l'îlot sont mises en file et transmises à la région principale au retour du réseau ; les conflits sont tranchés à l
+CLI-33,L4,T4-08,T,normale,TST-44,Les appareils du réseau local de l'îlot reçoivent ses adresses par la vue différenciée (DNS-14) ; un site non répliqué affiche un message cl
+CLI-34,L4,T4-08,T,normale,TST-44,"L'îlot est surveillé comme tout nœud, sa capacité de stockage est plafonnée par site répliqué, et son retrait suit CLU-05."
+CLU-01,L1,T1-05,T,normale,,Une grappe NE DOIT PAS être étirée sur un réseau étendu : le consensus d'etcd est sensible à la latence. Chaque région est une grappe autono
+CLU-02,L2,T2-01,T,normale,TST-27,La région mère porte l'unique instance en écriture du registre. Les autres régions en conservent une copie asynchrone qui leur permet de ser
+CLU-03,L4,T4-09,T,normale,TST-27,"En isolement, une région sert les applications et noms connus ; les créations de noms sont refusées tant que le registre n'est pas joignable"
+CLU-04,L1,T1-06,T,normale,TST-15,Une machine non approuvée par le super-administrateur ne reçoit ni charge ni secret (INV-01).
+CLU-05,L3,T3-01,T,normale,TST-15,"Le retrait suit : cordon, vidange, reconstruction vérifiée des répliques, révocation, effacement cryptographique. La vidange est refusée si "
+CLU-06,L3,T3-01,T,normale,TST-15 TST-37,"Les mises à jour des nœuds sont progressives, un domaine de panne à la fois, avec retour arrière et arrêt automatique en cas de dégradation."
+CLU-07,L1,T1-06,T,normale,,L'agent émet un signal de vie toutes les 10 s ; l'inventaire est actualisé chaque heure.
+CLU-08,L1,T1-06,T,normale,,"Un nœud perdu ou volé est mis en quarantaine, ses identités révoquées et les secrets exposés renouvelés."
+CLU-09,L2,T2-12,T,normale,,"Les instances d'une même application, d'une même base et les répliques d'une même donnée DOIVENT occuper des nœuds distincts, et des zones p"
+CLU-10,L2,T2-12,T,normale,,Chaque application déclare des réservations et des limites de processeur et de mémoire ; un quota s'applique par espace de noms.
+CLU-11,L2,T2-12,T,normale,,"Priorités, de la plus haute à la plus basse : plan de contrôle et données ; classe Or ; Argent ; Bronze ; tâches différables."
+CLU-12,L3,T3-02,T,normale,TST-16,La détection de panne et l'éviction DOIVENT être réglées pour tenir les RTO : tolérance « nœud injoignable » abaissée à 60 s au maximum (le 
+CLU-13,L1,T1-05,T,normale,,L'API Kubernetes est jointe par une adresse virtuelle ou un équilibreur interne redondant.
+CLU-14,L1,T1-05,T,normale,,La limite de pods par nœud DOIT être configurée à 200 avec une plage d'adresses de pods suffisante (masque /23 par nœud ; une plage de grapp
+CLU-15,L2,T2-12,A,normale,,La réservation inférieure au plafond (α < 1) n'est admise que sur mesures observées ; α = 1 pour la classe Or.
+CLU-16,L2,T2-12,T,normale,,La classe Argent compte double et la classe Or triple dans la somme. Les bases et services système s'ajoutent à ce calcul.
+CLU-17,L2,T2-12,T,normale,,"Le panneau DOIT afficher la capacité restante après perte du plus grand domaine de panne, et alerter avant qu'elle ne soit négative."
+CLU-18,L1,T1-05,T,normale,,Le plan de contrôle s'exécute en au moins deux instances et dispose de sa propre grappe PostgreSQL dédiée.
+CLU-19,L7,T7-01,T,normale,,Chaque application et ses données ont une seule région principale en écriture. Son nom pointe vers les passerelles de cette région ; d'autre
+CLU-20,L3,T3-08,T,normale,TST-32,"Après une coupure générale, le redémarrage est automatique et ordonné (déverrouillage des disques, horloge, etcd, bases, stockage objet, pui"
+CLU-21,L3,T3-02,T,normale,,Auto-cicatrisation : un nœud défaillant est écarté du service par les sondes de santé et ses instances replacées dans la capacité de réserve
+CLU-22,L3,T3-09,T,normale,TST-36,"Perte du quorum du plan de contrôle (etcd ou base du registre) : procédure écrite et testée de reconstruction depuis la dernière sauvegarde,"
+CNT-01,L6,T6-04,D,normale,TST-48,"Au moins deux administrateurs formés aux procédures critiques (démarrage à froid, restauration, remplacement de nœud, rotation de clé, répon"
+CNT-02,L6,T6-04,D,haute,TST-48,"Les secrets maîtres (racine de certification, mots de passe de sauvegarde, passphrase du AUT-05) sont répartis par partage de Shamir 3 sur 5"
+CNT-03,L6,T6-04,D,normale,TST-48,"Une procédure d'indisponibilité du MOA nomme un dépositaire, décrit l'accès d'urgence aux parts et les décisions autorisées pendant l'absenc"
+CNT-04,L6,T6-04,D,normale,TST-48,Un exercice annuel simule l'absence du MOA et de l'administrateur principal ; ses constats alimentent le registre des risques (RSK-06).
+DAT-01,L2,T2-06,T,haute,TST-04,Les applications Bronze et Argent reçoivent une base et un rôle dédiés dans des grappes PostgreSQL mutualisées de trois instances ; aucun rô
+DAT-02,L2,T2-06,T,haute,,"Les applications Or, et les données de santé, reçoivent une grappe dédiée."
+DAT-03,L2,T2-06,T,haute,TST-16 TST-20,"Réplication synchrone par quorum : une réplique confirmée parmi deux (method: any, number: 1, dataDurability: required). Un nœud perdu : les"
+DAT-04,L2,T2-06,T,haute,,"Un mutualiseur de connexions (PgBouncer) précède chaque grappe mutualisée ; chaque base a des limites de connexions, de durée de requête et "
+DAT-05,L2,T2-06,T,haute,,"Une grappe mutualisée est scindée dès qu'elle atteint 100 bases, 70 % de son disque ou ses objectifs de latence. Le seuil de 100 sera ajusté"
+DAT-06,L2,T2-07,T,haute,,MariaDB suit les mêmes règles d'isolement avec trois membres Galera ; activée seulement si un modèle le demande.
+DAT-07,L2,T2-07,T,haute,,"SQLite : une seule instance, mode de reprise sur journal, volume Longhorn, sauvegarde cohérente avant copie. Non éligible aux classes Argent"
+DAT-08,L2,T2-06,T,haute,,Les montées de version majeure sont répétées sur une copie restaurée avant production.
+DAT-09,L2,T2-08,T,haute,,"Garage : replication_factor = 3, mode cohérent (quorums de lecture et d'écriture), trois zones physiques au minimum, clés d'accès distinctes"
+DAT-10,L2,T2-08,T,haute,,"Envoi d'images, vidéos et documents par envois fractionnés et reprenables, au moyen d'URL présignées de courte durée."
+DAT-11,L2,T2-08,T,haute,,"Contrôle du type réel, de la taille, du quota ; analyse antivirus des documents ; les fichiers reçus ne sont jamais exécutés."
+DAT-12,L2,T2-08,T,haute,,"Limites de taille par locataire, application et fichier ; nettoyage automatique des envois inachevés et des préfixes temporaires par règles "
+DAT-13,L2,T2-08,T,haute,,Garage n'offre ni versionnage ni verrou d'objet : la protection contre l'effacement relève exclusivement des sauvegardes (§16). Aucune appli
+DAT-14,L2,T2-08,T,haute,,Le chiffrement au repos est assuré par les disques chiffrés ; les données sensibles sont en plus chiffrées par l'application ou le client S3
+DAT-15,L2,T2-09,T,haute,,Longhorn est réservé aux volumes applicatifs ; les bases utilisent du disque local (§6.4).
+DAT-16,L2,T2-09,T,haute,,"Les applications Argent et Or DOIVENT être sans état local partagé en écriture : fichiers dans l'objet, sessions dans la base ou Valkey. Sin"
+DAT-17,L2,T2-09,T,haute,,Valkey ne contient aucune donnée dont la perte soit inacceptable ; isolation par instance pour la classe Or et par préfixe avec droits disti
+DAT-18,L2,T2-12,T,haute,,"Alerte à 70 %, blocage des nouvelles allocations à 80 %, procédure d'urgence à 85 %."
+DAT-19,L7,T7-01,T,haute,,La copie entre régions est asynchrone et soumise à JUR-05 : grappe PostgreSQL répliquée (classe Or) et copie planifiée des objets avec rclon
+DNS-01,L2,T2-01,T,normale,,La liste des extensions est une donnée de configuration signée ; aucune n'est codée en dur.
+DNS-02,L0,T0-06,A,normale,TST-26 TST-45,Porte bloquante du lot 0 : vérifier chaque extension dans les candidatures publiées par l'ICANN pour le cycle 2026 (annonce mise à jour le 1
+DNS-03,L2,T2-01,T,normale,TST-03,"Chaque nom est unique dans l'écosystème ; l'unicité est garantie par une contrainte de base de données sur (étiquette, extension)."
+DNS-04,L2,T2-01,T,normale,TST-17,"Fonctions obligatoires : vérification de disponibilité, réservation temporaire, enregistrement, attribution, renouvellement, expiration, sus"
+DNS-05,L2,T2-01,T,normale,TST-17,"Les durées sont paramétrables ; chaque transition est horodatée, attribuée à un auteur et journalisée."
+DNS-06,L2,T2-01,T,normale,TST-03 TST-17,La réservation est atomique : deux demandes simultanées d'un même nom produisent un succès et un conflit.
+DNS-07,L2,T2-01,T,normale,TST-17,Un transfert exige l'accord des deux parties ou un acte motivé du super-administrateur ; certificats et accès sont renouvelés.
+DNS-08,L2,T2-01,T,normale,TST-17,"Sous-domaines illimités dans la limite d'un quota ; types A, AAAA, CNAME, MX, TXT. SOA et NS sont gérés par la plateforme."
+DNS-09,L2,T2-01,T,normale,TST-17,Contrôles : adresses valides ; CNAME exclusif sur son nom et interdit à l'apex ; MX pointant vers un nom ; aucune boucle ; durée de vie entr
+DNS-10,L2,T2-01,T,normale,,La présence d'un MX ne fournit pas de messagerie : l'hébergement de boîtes est hors périmètre (§2.3).
+DNS-11,L2,T2-02,T,normale,,"Les serveurs répondent uniquement pour les zones SouverainNet et la zone publique d'amorçage (CLI-02) : aucune récursion, toute autre demand"
+DNS-12,L2,T2-02,T,normale,,"Au moins deux points de résolution par région, sur des passerelles distinctes."
+DNS-13,L2,T2-02,T,normale,TST-25,Les enregistrements de passerelle utilisent des contrôles de santé et une durée de vie de 60 s pour écarter une passerelle ou une région déf
+DNS-14,L2,T2-02,T,normale,,"Vue différenciée : les appareils du réseau local reçoivent les adresses locales ; les autres, les adresses publiques (INV-08)."
+DNS-15,L2,T2-02,T,normale,,Propagation d'une modification vers tous les secondaires en moins de 60 s ; alerte si les numéros de série divergent plus de 5 min. Le délai
+DNS-16,L2,T2-02,A,normale,,DNSSEC n'est pas requis en V2.0 : l'intégrité entre client et service repose sur le DNS chiffré authentifié. Un ADR réexaminera ce choix ava
+DNS-17,L0,T0-06,T,normale,TST-45,"Extensions complémentaires proches des extensions mondiales (.come, .nete, .orga, et toute variante future) sont permises pour faciliter le "
+DNS-18,L2,T2-03,T,normale,TST-45,Garde-fous contre l'hameçonnage pour les extensions alignées : (a) refus de toute étiquette identique à une marque ou à un domaine mondial n
+DNS-19,L2,T2-03,T,normale,TST-45,Affichage de l'extension : le site d'une extension alignée affiche en permanence un bandeau fixe « Site SouverainNet » et son favicon est re
+ENG-01,L0,T0-01,I,normale,,"Remplacer, ajouter ou changer de version majeure d'un composant exige un nouvel ADR versionné dans le dépôt, approuvé par le MOA."
+ENG-02,L0,T0-02,T,normale,,"Contrats avant code : API, schémas, événements, machines à états."
+ENG-03,L0,T0-02,T,normale,,"Un lot est découpé en tickets autonomes : objectif, exigences citées, fichiers concernés, tests attendus, critère de fin. Une session de tra"
+ENG-04,L0,T0-02,T,normale,,"Cycle imposé : lire, proposer un plan, écrire le test, coder, exécuter les vérifications, montrer la preuve, soumettre à relecture."
+ENG-05,L0,T0-02,T,normale,,Une exigence est « faite » seulement si le test qui la cite passe en intégration continue. La matrice exigence → test est générée et publiée
+ENG-06,L0,T0-02,T,normale,,"Portes obligatoires : formatage, analyse statique, types, tests unitaires (≥ 80 % de branches sur les règles métier), tests d'intégration av"
+ENG-07,L0,T0-03,T,normale,,"Aucune simulation à la place d'une preuve de résilience : quorum, bascule, restauration et non-perturbation se testent sur machines virtuell"
+ENG-08,L0,T0-03,T,normale,TST-22,Infrastructure entièrement décrite en code ; installation d'une région depuis des machines vierges par une procédure rejouable.
+ENG-09,L3,T3-14,T,normale,,"Migrations de base versionnées, rejouables sur copie, compatibles pendant une mise à jour progressive."
+ENG-10,L0,T0-02,T,normale,,"Aucun secret réel dans le dépôt, les consignes ou les sessions ; Claude Code n'a aucun accès direct à la production, qui n'est modifiée que "
+ENG-11,L0,T0-01,I,normale,,Toute ambiguïté ou contradiction est signalée au MOA et tranchée par écrit ; elle n'est pas résolue silencieusement.
+ENG-12,L0,T0-02,I,normale,,Documentation livrée avec le code de chaque lot.
+ENG-13,L3,T3-11,T,normale,,Le lot de reconstruction (AUT-13) est produit par la chaîne de construction à chaque version et testé sur banc vierge avant publication.
+ENG-14,L3,T3-10,T,normale,,Les actions de remédiation (AUT-08) sont déclarées dans une liste fermée versionnée ; toute nouvelle action exige un ADR (ENG-01) et un test
+ENG-15,L0,T0-07,T,normale,,Les composants nouveaux du §6.3 (ADR-25 à ADR-36) sont validés par un prototype au lot 0 avant d'être retenus ; un échec entraîne un ADR de 
+EXP-01,L5,T5-05,T,normale,,"Canal de support pour les locataires (portail et messagerie interne) avec niveaux et délais : accusé sous 4 h ouvrées, prise en charge d'un "
+EXP-02,L5,T5-05,T,normale,TST-49,"Signalement d'abus accessible publiquement : formulaire sans compte, accusé sous 24 h, qualification, retrait provisoire motivé, avertisseme"
+EXP-03,L5,T5-05,T,normale,TST-49,"Contenu manifestement illicite et grave : retrait immédiat, conservation sécurisée des preuves et transmission aux autorités selon le droit "
+EXP-04,L2,T2-13,T,normale,TST-49,Les fichiers téléversés sont analysés par un antivirus (SEC-13) ; les envois et la messagerie ont des limites de débit contre le spam et l'a
+EXP-05,L2,T2-14,T,normale,TST-39,"Pré-production : une mini-grappe de trois machines, ou à défaut trois machines virtuelles, reproduit la production ; tout changement y passe"
+EXP-06,L2,T2-14,T,normale,TST-39,"Gestion des changements : demande, évaluation du risque, plan de retour arrière, fenêtre, approbation humaine (ENG-10) et journal. Aucun cha"
+EXP-07,L6,T6-04,A,normale,,Gestion de capacité : revue trimestrielle ; achat déclenché lorsque l'occupation dépasse 70 % de la capacité après perte du plus grand domai
+EXP-08,L3,T3-01,D,normale,,"Fin de vie du matériel : effacement cryptographique, mise à jour de l'inventaire et du registre de propriété (INF-03, JUR-09)."
+EXP-09,L6,T6-04,D,normale,,Les guides d'intervention (OBS-06) sont testés lors de chaque exercice ; un guide non testé depuis 12 mois est déclaré obsolète.
+FIN-01,L5,T5-06,T,normale,TST-47,"Plans tarifaires par classe de service (§8.5) et par ressource (processeur, mémoire, stockage, trafic, sauvegardes), modifiables et versionn"
+FIN-02,L5,T5-06,T,normale,TST-47,"La mesure (ADM-09) produit chaque mois, par locataire, un relevé d'usage puis une facture numérotée sans trou, avec taxes configurables (à v"
+FIN-03,L5,T5-06,T,normale,TST-47,"Suspension graduée en cas d'impayé : rappels, préavis, limitation, suspension (ADM-08), jamais de suppression avant le délai contractuel (JU"
+FIN-04,L5,T5-06,T,normale,TST-47,"Les paiements sont enregistrés manuellement (virement, paiement mobile) ; un connecteur vers un prestataire est optionnel et passe par le pr"
+FIN-05,L5,T5-07,A,normale,TST-47,"Un modèle de coûts publié (énergie, amortissement du matériel, liaisons, personnel, pièces, audits) calcule le coût par locataire et le seui"
+FIN-06,L5,T5-06,T,normale,TST-47,Export comptable (CSV) et rapport mensuel de rentabilité pour le MOA.
+INF-01,L1,T1-02,I,normale,,La mise en production exige au minimum le profil P1. Un serveur unique n'est admis que pour le laboratoire ; un îlot P4 n'est qu'une répliqu
+INF-02,L1,T1-02,I,normale,,"Les machines DOIVENT disposer de mémoire ECC, de disques à protection d'alimentation pour les bases et d'une interface de gestion à distance"
+INF-03,L1,T1-02,I,normale,,"L'inventaire DOIT enregistrer numéro de série, propriétaire, emplacement physique, disques, garantie et date de mise en service."
+INF-04,L1,T1-02,D,normale,,"Une pièce de rechange critique (disque, alimentation, interface réseau) DEVRAIT être disponible sur chaque site."
+INF-05,L1,T1-01,T,normale,,Tout autre flux entrant public est refusé ; les zones souveraines ne sont servies sur le port 53 qu'au réseau local et dans les tunnels chif
+INF-06,L1,T1-01,T,normale,,Le trafic entre nœuds DOIT être chiffré ; l'administration à distance passe par WireGuard puis par SSH avec clés matérielles.
+INF-07,L1,T1-03,I,normale,,"Chaque site DOIT avoir un contrôle d'accès physique, un registre des entrées, une détection incendie et des supports chiffrés contre le vol."
+INF-08,L1,T1-04,T,normale,,"Chaque site DOIT posséder une source de temps locale (récepteur GNSS ou serveur NTP interne secouru), les certificats et les codes à usage u"
+INF-09,L1,T1-03,T,normale,,Les onduleurs DOIVENT signaler leur état à la supervision.
+INF-10,L3,T3-07,T,normale,TST-23,"Sous un seuil configurable, la plateforme DOIT réduire les charges non prioritaires (transcodage), puis arrêter proprement les services dans"
+INF-11,L1,T1-01,D,normale,,"Au moins deux routeurs ou pare-feu de bordure et deux commutateurs par réseau logique (§5.4), en redondance active-passive ou active-active."
+INF-12,L1,T1-01,T,normale,,Un DNS et un DHCP internes (hors zones souveraines) résolvent les machines et distribuent les adresses de gestion ; le plan d'adressage est 
+INF-13,L1,T1-03,D,normale,TST-23,"Climatisation ou ventilation dimensionnée pour la charge thermique, avec alerte et arrêt gracieux en cas de défaillance ; mise à la terre et"
+INF-14,L1,T1-03,D,normale,,Un groupe électrogène de secours DEVRAIT compléter l'alimentation solaire à partir du profil P2.
+INF-15,L1,T1-03,D,normale,,"L'usure (cycles d'écriture des disques, erreurs mémoire corrigées, régime et température des ventilateurs, état des alimentations) est surve"
+INF-16,L0,T0-08,I,normale,,"Une nomenclature d'achat et un budget indicatif (machines, réseau, pièces de rechange, outillage, bastion, support de clés) accompagnent cha"
+INF-17,L1,T1-01,I,normale,,"Un plan d'adressage documenté DOIT exister : une plage privée par réseau logique (§5.4), des adresses locales uniques en IPv6 interne, des a"
+INF-18,L1,T1-03,D,normale,,"Chaque local technique DOIT être équipé de capteurs de température, d'humidité, d'eau, de fumée et d'ouverture de porte, reliés à la supervi"
+INV-01,L1,T1-02,A,haute,TST-30,"Propriété : toute machine qui exécute, stocke, route ou sauvegarde des données de l'écosystème appartient au MOA et reste sous son contrôle "
+INV-02,L4,T4-03,T,haute,TST-09,Non-perturbation : le client ne modifie jamais la résolution ni le routage des noms hors écosystème.
+INV-03,L4,T4-03,T,haute,TST-40,Consentement et réversibilité : aucune modification d'un appareil sans action explicite de son utilisateur ou de l'organisation qui le gère 
+INV-04,L3,T3-02,T,haute,TST-16,Durabilité : la perte d'une seule machine ne fait perdre aucune écriture confirmée sur les données persistantes.
+INV-05,L1,T1-07,T,haute,,Source de vérité unique : l'état désiré réside dans la base du plan de contrôle (infrastructure d'amorçage : dépôt Git interne). Tout le res
+INV-06,L1,T1-07,T,haute,,Non-redondance technique : une seule technologie par fonction et une seule couche de réplication par donnée.
+INV-07,L1,T1-07,T,haute,,Idempotence : rejouer une opération ne crée ni doublon ni dégât.
+INV-08,L4,T4-09,T,haute,TST-13 TST-44,"Autonomie régionale : coupée du reste du monde, une région continue de servir ses sites à son réseau local."
+INV-09,L4,T4-02,T,haute,,"Accès de repli : l'écosystème reste accessible par une méthode sans installation de logiciel (passerelle HTTPS proxifiante), sur toute plate"
+JUR-01,L2,T2-03,I,normale,,"Publier une charte de nommage : attribution, durée, noms réservés, litiges de marques, voies de recours et délais."
+JUR-02,L5,T5-05,I,normale,,"Publier des conditions d'usage : contenus interdits, protection des mineurs, signalement d'abus, retrait motivé, suspension et conservation "
+JUR-03,L0,T0-08,I,normale,,"Avant toute donnée personnelle réelle, faire qualifier par un juriste les obligations découlant du Code du numérique béninois (loi n° 2017-2"
+JUR-04,L6,T6-03,I,normale,,"Les données de santé et autres données sensibles ne sont admises qu'après ces formalités, avec grappe dédiée, journalisation des accès et ch"
+JUR-05,L6,T6-03,I,normale,,Chaque région déclare son pays ; les règles de localisation et de transfert sont appliquées par locataire avant toute copie inter-régions ou
+JUR-06,L0,T0-08,I,normale,,"Faire vérifier les autorisations éventuellement requises pour l'activité d'hébergement et l'exploitation de liaisons, dans chaque pays."
+JUR-07,L5,T5-07,I,normale,,"Fournir contrat d'hébergement, engagement de service cohérent avec §8.5, politique de confidentialité, export des données et procédure de fi"
+JUR-08,L0,T0-08,I,normale,,Vérifier les licences : plusieurs composants sont sous AGPL ou autres licences à obligations ; tenir le registre et publier les sources lors
+JUR-09,L1,T1-02,I,normale,,"Tenir un registre de propriété des machines et supports, preuve de INV-01."
+JUR-10,L5,T5-05,I,normale,,Définir avec un juriste la procédure de transmission aux autorités et de conservation des preuves pour les contenus illicites graves (EXP-03
+JUR-11,L0,T0-08,I,normale,,"Faire vérifier dans chaque pays visé la licéité des transports chiffrés de repli (CLI-28), de l'installation administrée (CLI-26) et des lia"
+JUR-12,L5,T5-03,I,normale,,"Qualifier juridiquement la facturation (taxes, mentions, conservation, émission de documents numérotés) et le courriel interne avant leur ou"
+OBS-01,L3,T3-05,T,normale,TST-23,"Toute anomalie crée une alerte dans le tableau de bord, avec cause probable, ressource et procédure."
+OBS-02,L3,T3-05,T,normale,TST-23,"Les alertes hautes et critiques sont aussi envoyées hors bande (modem SMS possédé, courriel, signal local)."
+OBS-03,L3,T3-05,T,normale,TST-23,"Un observateur extérieur à la région, sur une machine du MOA reliée par une autre liaison, surveille la supervision elle-même."
+OBS-04,L3,T3-05,T,normale,,"Journaux structurés, cloisonnés par locataire, sans secrets ni données de santé ; conservation 30 j (applications) et 1 an (audit)."
+OBS-05,L3,T3-05,T,normale,,Mesure des objectifs de service et du budget d'erreur par classe ; rapport mensuel.
+OBS-06,L3,T3-05,T,normale,,"Un guide d'intervention par alerte critique, testé ; compte rendu après incident sous 5 jours ouvrés."
+OBS-07,L1,T1-04,T,normale,TST-13,"Miroirs internes des paquets système, images et dépendances permettant d'installer, réparer et redéployer sans Internet."
+OBS-08,L3,T3-11,T,normale,TST-33,"Une reconstruction complète d'une région depuis des machines vierges, sans recours à Internet au-delà des miroirs internes (OBS-07), est dém"
+OBS-09,L3,T3-06,T,normale,TST-23,"Les capteurs d'environnement (INF-18), l'énergie produite et consommée, l'état des batteries, du groupe électrogène et des onduleurs (INF-09"
+OBS-10,L3,T3-06,T,normale,,"L'état de chaque liaison d'opérateur (latence, perte, débit) est mesuré en continu depuis l'intérieur et depuis l'observateur extérieur (OBS"
+OBS-11,L3,T3-06,T,normale,,Les indicateurs d'autonomie du §3.2 sont calculés automatiquement et publiés dans le rapport mensuel (OBS-05).
+OBS-12,L3,T3-06,T,normale,,Les actions automatiques (AUT-12) et les changements (EXP-06) apparaissent dans le journal d'audit et dans le tableau de bord.
+PKI-01,L2,T2-04,T,haute,TST-18,La racine et les intermédiaires publics à l'écosystème portent une contrainte de noms critique limitée aux extensions déclarées : ils ne doi
+PKI-02,L2,T2-04,T,haute,TST-18,Test bloquant sur chaque plateforme et navigateur : un certificat signé pour un nom hors écosystème est refusé. Une combinaison qui l'accept
+PKI-03,L2,T2-05,T,haute,TST-06,"HTTPS obligatoire, redirection HTTP, TLS 1.2 au minimum et 1.3 préféré ; chaque passerelle obtient ses certificats par ACME avec validation "
+PKI-04,L2,T2-04,D,haute,,"Cérémonie des clés écrite, avec témoin ; procédures répétées de renouvellement d'intermédiaire, de remplacement de racine et de compromissio"
+PKI-05,L2,T2-04,T,haute,,Alerte si un certificat de site expire sous 10 jours ou un intermédiaire sous 180 jours.
+PKI-06,L2,T2-04,T,haute,,"Ajouter une extension impose de vérifier la contrainte de noms et, si nécessaire, de publier une nouvelle chaîne avant d'activer l'extension"
+PKI-07,L2,T2-05,T,haute,,"La configuration est générée depuis le registre, validée puis appliquée de façon atomique par une API d'administration non exposée ; la dern"
+PKI-08,L2,T2-05,T,haute,,"Limitation de débit, bornes de taille et de durée, en-têtes de sécurité, WebSockets, journaux d'accès à conservation limitée."
+PKI-09,L2,T2-05,T,haute,TST-25,"Deux passerelles actives par région. Lorsque le réseau et l'opérateur le permettent, leurs adresses sont flottantes (VRRP) et basculent en q"
+PKI-10,L2,T2-04,T,haute,TST-27,Une région isolée DOIT pouvoir renouveler ses certificats : la validation ACME ne doit pas dépendre du DNS primaire de la région mère (zone 
+PKI-11,L4,T4-01,T,haute,,La page d'amorçage et ses domaines (AUT-16) emploient deux émetteurs publics distincts configurés à l'avance ; l'expiration d'un certificat 
+PRF-01,L6,T6-01,T,normale,,"Socle | 20 applications actives, 100 utilisateurs simultanés par application légère, 1 000 comptes par application, 50 Go de médias, sauvega"
+PRF-02,L6,T6-01,T,normale,,"Grappe | 200 applications, perte d'un nœud en charge | Objectifs et RTO respectés"
+PRF-03,L7,T7-02,T,normale,,"Parc | 1 000 sites (mélange réel de classes) sur matériel dimensionné ou simulation documentée | Capacité, DNS, passerelles et plan de contr"
+PRF-04,L2,T2-12,T,normale,,"La capacité montante réelle de chaque région est mesurée, affichée et prise en compte à la création d'une application. La mémoire ne dimensi"
+PRF-05,L6,T6-01,T,normale,,"Les services de l'écosystème (§18) sont validés sous charge avec leur capacité cible : 1 000 comptes actifs, 50 conversations simultanées, 1"
+PRF-06,L6,T6-01,T,normale,TST-35,La mise à l'échelle automatique (AUT-10) réagit en moins de 2 minutes à une hausse de charge de l'application de référence ; le démarrage à 
+SEC-01,L1,T1-01,T,haute,,Pare-feu à refus par défaut sur chaque nœud et en bordure ; aucune base exposée ; aucun SSH public ; aucun panneau accessible sans authentif
+SEC-02,L1,T1-05,T,haute,,"Secrets chiffrés au repos dans la grappe et dans Git (SOPS avec clés age), injectés à l'exécution, renouvelables, jamais journalisés."
+SEC-03,L1,T1-05,T,haute,,Chiffrement des disques de tous les nœuds ; déverrouillage lié au matériel ou par procédure documentée compatible avec le redémarrage après 
+SEC-04,L3,T3-13,T,haute,,"Correctifs : faille critique exploitée sous 72 h, critique sous 7 j, élevée sous 30 j ; fenêtre mensuelle pour le reste."
+SEC-05,L0,T0-02,T,haute,,"Inventaire logiciel (SBOM), analyse des dépendances et images à chaque construction ; blocage des failles critiques sans dérogation datée."
+SEC-06,L6,T6-02,T,haute,,"Protection contre les attaques courantes du web (injection, scripts intersites, falsification de requêtes, contrôle d'accès) vérifiée selon "
+SEC-07,L1,T1-09,T,haute,,"Comptes d'administration nominatifs, moindre privilège, procédure de secours scellée et alerte à son emploi."
+SEC-08,L6,T6-02,I,haute,TST-30,"Audit de sécurité par un tiers qualifié avant l'ouverture aux données réelles, puis chaque année ; aucune faille critique ou élevée ouverte "
+SEC-09,L6,T6-02,T,haute,,"Plan de réponse aux incidents : qualification, confinement, preuve, information des personnes et autorités concernées, retour d'expérience."
+SEC-10,L2,T2-05,T,haute,TST-49,"Pare-feu applicatif (Coraza, règles OWASP CRS) sur chaque passerelle : mode détection pendant deux semaines par site, puis blocage ; liste d"
+SEC-11,L2,T2-10,T,haute,TST-49,"Admission : toute image est signée (cosign) et déployée par empreinte ; Kyverno refuse les images non signées, les conteneurs privilégiés, l"
+SEC-12,L3,T3-13,T,haute,TST-49,"Détection à l'exécution (Falco) : alerte sur l'ouverture d'un interpréteur de commandes dans un conteneur, la lecture de secrets, l'écriture"
+SEC-13,L2,T2-13,T,haute,TST-49,Les fichiers téléversés dans les applications des locataires sont analysés par ClamAV avant publication ; les signatures proviennent du miro
+SEC-14,L6,T6-04,T,haute,TST-48,Le partage de Shamir 3 sur 5 (CNT-02) protège les secrets maîtres ; la reconstitution exige trois détenteurs présents et est journalisée.
+SVC-01,L5,T5-02,T,normale,TST-46,"Annuaire et moteur de recherche interne des sites actifs, par nom, catégorie et mots-clés déclarés ; aucune indexation sans le consentement "
+SVC-02,L5,T5-02,T,normale,TST-46,"Identité unique de visiteur (« compte souverain »), fournie selon le protocole OpenID Connect (ADR-27) ; une application l'adopte si elle le"
+SVC-03,L5,T5-02,T,normale,TST-46,"Le compte souverain accepte un second facteur facultatif pour les visiteurs, obligatoire pour les comptes de locataires (ADM-02). La récupér"
+SVC-04,L5,T5-05,T,normale,TST-46,"Portail public d'état des services (disponibilité par région, incidents en cours et passés), hébergé hors de la région qu'il décrit (OBS-03)"
+SVC-05,L5,T5-04,T,normale,TST-46,"Notifications : canal SMS via les modems du MOA (SVC-10) pour les alertes d'exploitation, canal Web Push (ADR-22) et canal UnifiedPush (SVC-"
+SVC-06,L5,T5-03,T,normale,TST-46,"Messagerie instantanée interne (texte, fichiers, groupes) entre comptes de l'écosystème, hébergée par la centrale (ADR-28). Aucune passerell"
+SVC-07,L5,T5-03,T,normale,TST-46,Courriel interne entre comptes de l'écosystème (ADR-28) : aucune boîte n'est ouverte sur l'Internet public tant que la décision D7 n'est pas
+SVC-08,L5,T5-04,T,normale,TST-46,"Appels audio et vidéo entre comptes, par WebRTC ; les relais STUN et TURN (ADR-29) tournent sur des nœuds de la centrale ; leurs ports figur"
+SVC-09,L5,T5-04,T,normale,TST-46,Notifications mobiles sans service de l'éditeur du système : serveur ntfy compatible UnifiedPush (ADR-30) pour les appareils Android qui le 
+SVC-10,L5,T5-04,T,normale,TST-46,"Passerelle SMS : deux modems GSM possédés, avec cartes SIM d'opérateurs distincts, sur le socle de site (AUT-01). Usage limité aux alertes d"
+SVC-11,L5,T5-01,T,normale,TST-46,"Proxy de sortie : une application qui déclare un domaine extérieur dans son manifeste (webhooks, paiement, courriel externe) l'atteint uniqu"
+SVC-12,L5,T5-01,T,normale,TST-46,"Chaque service du présent chapitre est une application de l'écosystème : classe de service Argent au minimum, sauvegarde quotidienne (BAK-01"
+SVC-13,L5,T5-01,T,normale,TST-46,Un service transverse n'est activé dans une région qu'après réussite de ses tests (§26.1) ; il peut être désactivé sans effet sur les sites 
