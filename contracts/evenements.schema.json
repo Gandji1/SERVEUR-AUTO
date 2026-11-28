@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contrats.souverainnet/evenements.schema.json",
+  "title": "Enveloppe des événements du plan de contrôle",
+  "description": "ENG-02, ADM-13 (écrit dans la même transaction que l'état, table outbox_events), INV-07 (consommateurs idempotents par id), API-06 (crochets sortants signés). Modèle M3.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "type", "version", "agregat", "sequence", "survenuLe", "correlation", "donnees"],
+  "properties": {
+    "id": {
+      "description": "UUID v7 : clé d'idempotence du consommateur.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "type": {
+      "description": "<agrégat>.<fait au passé>, ex. nom.reserve, application.provisionnee, noeud.approuve.",
+      "type": "string",
+      "pattern": "^[a-z]+\\.[a-z_]+$"
+    },
+    "version": { "type": "integer", "minimum": 1 },
+    "agregat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id"],
+      "properties": {
+        "type": {
+          "enum": ["organisation", "nom", "enregistrement", "application", "noeud", "tache", "sauvegarde", "facture"]
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        }
+      }
+    },
+    "sequence": {
+      "description": "Numéro croissant par agrégat : un consommateur ignore un événement de séquence déjà appliquée.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "survenuLe": { "type": "string", "format": "date-time", "pattern": "Z$" },
+    "correlation": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "auteur": { "type": "string", "maxLength": 200 },
+    "donnees": {
+      "description": "Charge propre au type ; jamais de secret en clair (ADM-12).",
+      "type": "object"
+    }
+  }
+}

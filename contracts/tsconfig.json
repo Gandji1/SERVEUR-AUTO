@@ -5,5 +5,5 @@
     "outDir": "dist",
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "machines/*.json", "souverain.schema.json"]
+  "include": ["src/**/*.ts", "machines/*.json", "souverain.schema.json", "evenements.schema.json"]
 }

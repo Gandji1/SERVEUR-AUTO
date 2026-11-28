@@ -1,4 +1,5 @@
 import { Ajv2020 } from 'ajv/dist/2020.js';
+import { parseAllDocuments } from 'yaml';
 import schema from '../souverain.schema.json' with { type: 'json' };
 
 export interface Ressources {
@@ -165,4 +166,33 @@ function reglesQuotas(m: Manifeste, q: Quotas): Erreur[] {
   if (disque > q.disqueOctets)
     erreurs.push({ chemin: '/spec/services', code: 'QUOTA_DISQUE', message: 'APP-16 : quota disque' });
   return erreurs;
+}
+
+/**
+ * APP-04 : lecture stricte d'un fichier souverain.yaml. Refuse les clés en double, les alias et ancres (pas
+ * d'expansion abusive), les étiquettes YAML et les documents multiples, puis valide le manifeste.
+ */
+export function chargerManifeste(texte: string, contexte: Contexte): { manifeste?: Manifeste; erreurs: Erreur[] } {
+  if (texte.length > 256 * 1024)
+    return { erreurs: [{ chemin: '/', code: 'YAML_TROP_GRAND', message: 'APP-04 : 256 Kio au plus' }] };
+  const docs = parseAllDocuments(texte, { uniqueKeys: true, strict: true, prettyErrors: false });
+  if (!Array.isArray(docs) || docs.length !== 1) {
+    return { erreurs: [{ chemin: '/', code: 'YAML_MULTIPLE', message: 'APP-04 : un seul document' }] };
+  }
+  const doc = docs[0];
+  if (doc === undefined) return { erreurs: [{ chemin: '/', code: 'YAML_VIDE', message: 'APP-04 : document vide' }] };
+  const erreurs: Erreur[] = [...doc.errors, ...doc.warnings].map((e) => ({
+    chemin: '/',
+    code: `YAML_${e.code}`,
+    message: e.message,
+  }));
+  if (erreurs.length > 0) return { erreurs };
+  let valeur: unknown;
+  try {
+    valeur = doc.toJS({ maxAliasCount: 0 });
+  } catch {
+    return { erreurs: [{ chemin: '/', code: 'YAML_ALIAS', message: 'APP-04 : ancres et alias interdits' }] };
+  }
+  const e = validerManifeste(valeur, contexte);
+  return e.length === 0 ? { manifeste: valeur as Manifeste, erreurs: [] } : { erreurs: e };
 }
