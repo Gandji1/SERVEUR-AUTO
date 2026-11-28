@@ -1,0 +1,30 @@
+# Grappe PostgreSQL mutualisée de référence (annexe B.2, DAT-01, DAT-03, DAT-04, E-30, E-34).
+# Une seule couche de réplication : PostgreSQL sur disque local (INV-06, §6.4).
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: pg-mutualisee-1
+  namespace: donnees
+spec:
+  instances: 3
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.6
+  primaryUpdateStrategy: unsupervised
+  # DAT-03 : une réplique confirmée parmi deux ; sans elle, les écritures s'interrompent (INV-04).
+  postgresql:
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: required
+    parameters:
+      password_encryption: scram-sha-256
+      log_min_duration_statement: '1000'
+      track_activity_query_size: '1024'
+  affinity:
+    enablePodAntiAffinity: true
+    podAntiAffinityType: required
+    topologyKey: kubernetes.io/hostname
+  storage:
+    size: 2Gi
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { cpu: '1', memory: 512Mi }

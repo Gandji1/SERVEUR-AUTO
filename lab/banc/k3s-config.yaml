@@ -1,0 +1,20 @@
+# Configuration de référence des serveurs k3s (annexe B.1 corrigée par E-34, E-20, CLU-12, CLU-14).
+# Le jeton de serveur ne quitte jamais les serveurs ; les agents rejoignent par jeton d'amorçage par nœud (E-20).
+token-file: /etc/rancher/k3s/token
+tls-san: [10.60.0.10] # adresse virtuelle keepalived (ADR-45, CLU-13)
+disable: [traefik, servicelb]
+flannel-backend: wireguard-native # chiffrement des pods entre nœuds (E-26)
+secrets-encryption: true # SEC-02
+cluster-cidr: 10.42.0.0/16,fd42::/56 # plan d'adressage, double pile (INF-17, E-34)
+service-cidr: 10.43.0.0/16,fd43::/112
+node-cidr-mask-size-ipv4: 23 # 200 pods par nœud (CLU-14)
+kube-controller-manager-arg: [node-monitor-grace-period=20s]
+kube-apiserver-arg:
+  [
+    enable-admission-plugins=NodeRestriction,
+    default-not-ready-toleration-seconds=60,
+    default-unreachable-toleration-seconds=60,
+  ]
+kubelet-arg: [max-pods=200]
+etcd-snapshot-schedule-cron: '0 */6 * * *'
+etcd-snapshot-retention: 56

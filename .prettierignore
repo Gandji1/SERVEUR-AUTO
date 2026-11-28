@@ -13,3 +13,4 @@ coverage/
 reports/
 **/dist/
 .cache/
+cnpg-1.30.2.yaml

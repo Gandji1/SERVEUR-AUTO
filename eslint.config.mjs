@@ -12,6 +12,8 @@ export default tseslint.config(
       'reports/**',
       '.stryker-tmp/**',
       'tests/kit/**',
+      // Scénarios k6 : exécutés par k6, pas par Node.
+      'lab/mesure/**',
     ],
   },
   js.configs.recommended,

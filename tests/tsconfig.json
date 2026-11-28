@@ -6,7 +6,7 @@
     "types": ["node"],
     "lib": ["ES2024", "DOM"]
   },
-  "include": ["**/*.ts", "../vitest.config.ts", "../lab/**/*.ts"],
+  "include": ["**/*.ts", "../vitest.config.ts", "../lab/**/*.ts", "../templates/**/*.ts"],
   "exclude": ["kit/**"],
   "references": [{ "path": "../contracts" }]
 }
