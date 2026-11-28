@@ -12,6 +12,9 @@ Le 28 novembre 2026, le MOA a délégué à Claude Code la conduite du projet sa
   errata approuvés (CLAUDE.md, priorité 1), tant que le MOA ne l'a pas renversé ;
 - la ligne « Approuvé par : » reste **vide** : seule la signature du MOA la remplit. Aucune ligne ne doit
   être signée à sa place ;
+- **exception** : un point qui toucherait un invariant, assouplirait un seuil ou une cible chiffrée, ou
+  ajouterait une dépendance externe n'est **pas** appliqué par délégation ; il est marqué « en attente du
+  MOA » et la lecture la plus protectrice s'applique (ENG-11) ;
 - un erratum renversé par le MOA est marqué « Renversé le … » et ses effets sont repris par un nouvel
   erratum ; il n'est jamais effacé.
 
