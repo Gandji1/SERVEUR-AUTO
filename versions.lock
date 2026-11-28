@@ -1,0 +1,208 @@
+# versions.lock — correctifs figés (§6.3, ENG-01). Produit par infra/versions/relever.py,
+# relevé le 2026-11-28 15:57 UTC. Toute ligne majeure/mineure vient d’un ADR.
+# Image référencée par empreinte uniquement (SEC-11). Ne pas éditer à la main.
+
+[k3s]
+adr = ADR-02
+version = v1.36.6+k3s1
+image = docker.io/rancher/k3s:v1.36.6-k3s1
+empreinte = binaire vérifié par sha256sum-amd64.txt de la publication
+
+[ubuntu]
+adr = ADR-01
+version = 26.04
+image = docker.io/library/ubuntu
+empreinte = sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
+
+[caddy]
+adr = ADR-03
+version = 2.11.9
+image = docker.io/library/caddy
+empreinte = sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+
+[postgresql]
+adr = ADR-04
+version = 18.6
+image = ghcr.io/cloudnative-pg/postgresql
+empreinte = sha256:899d3ed526b659d77935dde0e6bf2d69dbbf17d3d8c6486ca8cfd04bd3c18533
+
+[cloudnative-pg]
+adr = ADR-04
+version = 1.30.2
+image = ghcr.io/cloudnative-pg/cloudnative-pg
+empreinte = sha256:f96f6be3d81ec93819b443c665c575c609342fca840df90d4d87dae314a5b913
+
+[pgbouncer]
+adr = ADR-04
+version = 1.26.1
+image = ghcr.io/cloudnative-pg/pgbouncer
+empreinte = sha256:9f648625e11f67f5171f1edd31648c7d02a1a4a5e1b8adf7d4a9db30dce8c22b
+
+[plugin-barman-cloud]
+adr = ADR-17
+version = v0.16.0
+image = ghcr.io/cloudnative-pg/plugin-barman-cloud
+empreinte = sha256:6404a416718bd7aad943c67a25a7bb20d0558b43edfeab0bf167f013ca435882
+
+[mariadb-11.8]
+adr = ADR-05
+version = 11.8.10
+image = docker.io/library/mariadb
+empreinte = sha256:73c35e8483b56390cc98f8d6d9840244bd03c929aea7109490641b9389a18088
+
+[mariadb-operator]
+adr = ADR-05
+version = 26.10.2
+image = ghcr.io/mariadb-operator/mariadb-operator
+empreinte = sha256:f4b1f260a85f52ba54e537eb18ec9f7502aaa5d3234ce84f07cc43481d6a3076
+
+[garage]
+adr = ADR-07
+version = v2.6.0
+image = docker.io/dxflrs/garage
+empreinte = sha256:4b5a318fc9fe2fbec5d3af590eeafe05d83492e6411266fa0b9e215c20264013
+
+[longhorn]
+adr = ADR-08
+version = v1.12.2
+image = docker.io/longhornio/longhorn-manager
+empreinte = sha256:ce35c73a601d4fd73f9ed14f2abb33d34ca6c8ff7296e3aca4f90f1f3568b0e2
+
+[valkey]
+adr = ADR-09
+version = 9.2.1
+image = docker.io/valkey/valkey
+empreinte = sha256:169567d6288e5f08aa141847c0c3e0864a32e727682ca6f052a20567c7103ef8
+
+[pdns-auth]
+adr = ADR-10
+version = 5.1.7
+image = docker.io/powerdns/pdns-auth-51
+empreinte = sha256:a8e7fafd960caec0253d63cb0bac5ee0620d5e8ea34e942b023240f19fcdc556
+
+[dnsdist]
+adr = ADR-10
+version = 2.0.12
+image = docker.io/powerdns/dnsdist-20
+empreinte = sha256:f77615179b015637b8736d550343c99235c01539ac60dcfa4a6e02f4ffc46d05
+
+[step-ca]
+adr = ADR-11
+version = 0.30.2
+image = docker.io/smallstep/step-ca
+empreinte = sha256:a2b17872915c193259b75a5474c398326f41bd199f0842093e52cf4182bc8270
+
+[restic]
+adr = ADR-17
+version = 0.20.0
+image = docker.io/restic/restic
+empreinte = sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a
+
+[prometheus]
+adr = ADR-18
+version = v3.16.0
+image = docker.io/prom/prometheus
+empreinte = sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+
+[alertmanager]
+adr = ADR-18
+version = v0.35.1
+image = docker.io/prom/alertmanager
+empreinte = sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+
+[grafana]
+adr = ADR-18
+version = 13.3.2
+image = docker.io/grafana/grafana
+empreinte = sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+
+[loki]
+adr = ADR-18
+version = 3.7.11
+image = docker.io/grafana/loki
+empreinte = sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
+
+[alloy]
+adr = ADR-18
+version = v1.22.0
+image = docker.io/grafana/alloy
+empreinte = sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
+
+[forgejo]
+adr = ADR-19
+version = 17.0.2
+image = codeberg.org/forgejo/forgejo
+empreinte = sha256:879f4f10a98e3e167b32cde5f7ae3af0163d50bfacf567559a27a0e95a95670c
+
+[zot]
+adr = ADR-19
+version = v2.1.23
+image = ghcr.io/project-zot/zot-linux-amd64
+empreinte = sha256:b68f727fe35c1eb45b2ae91519dfb0e33192d69b5104882c3e7809b7146c4a02
+
+[keycloak]
+adr = ADR-27
+version = 26.8.2
+image = quay.io/keycloak/keycloak
+empreinte = sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
+
+[synapse]
+adr = ADR-28
+version = v1.166.0
+image = docker.io/matrixdotorg/synapse
+empreinte = sha256:2cdc84f1de4687af89e4b7b1fe7b5f93e0ee7913243b63f79b05319cb6a8f525
+
+[stalwart]
+adr = ADR-28
+version = v1.2.1
+image = docker.io/stalwartlabs/stalwart
+empreinte = sha256:ed3153af935f0125ed0424b2a6d7d5891915a9249189dda76860a27f906b64ea
+
+[coturn]
+adr = ADR-29
+version = 4.19.2
+image = docker.io/coturn/coturn
+empreinte = sha256:ccdbc51e6f072130b0fc9eebda21f8d026d0a25581746c52557e887818011a3f
+
+[ntfy]
+adr = ADR-30
+version = v2.38.3
+image = docker.io/binwiederhier/ntfy
+empreinte = sha256:874299b207a9815e7a0cf551b3a094241db7604fa2d274bbd86f569154b6ea51
+
+[kyverno]
+adr = ADR-32
+version = v1.20.0
+image = ghcr.io/kyverno/kyverno
+empreinte = sha256:9de49c5416ea536f00a205527197ac048abdf32c5a75d633cd9afff8928f359d
+
+[falco]
+adr = ADR-33
+version = 0.45.2
+image = docker.io/falcosecurity/falco
+empreinte = sha256:1562a643953f938e02f47319b5214d93a235f11f646d60e9b8a516fd5a64698e
+
+[clamav]
+adr = ADR-34
+version = 1.5.5
+image = docker.io/clamav/clamav
+empreinte = sha256:64e30c0bf976198024deb3dc6d5cfe2485fb969c0f73549ba0fdb364b9469614
+
+[rclone]
+adr = DAT-19
+version = 1.76.0
+image = docker.io/rclone/rclone
+empreinte = sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466
+
+# Chaîne de construction (ADR-12, ADR-15, ADR-37) — empreintes des archives officielles vérifiées à l'installation
+[node]
+adr = ADR-12
+version = 26.13.1
+source = https://nodejs.org/dist/v26.13.1/node-v26.13.1-linux-x64.tar.xz
+empreinte = vérifiée contre https://nodejs.org/dist/v26.13.1/SHASUMS256.txt
+
+[go]
+adr = ADR-15
+version = 1.27.4
+source = https://go.dev/dl/go1.27.4.linux-amd64.tar.gz
+empreinte = sha256:7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840

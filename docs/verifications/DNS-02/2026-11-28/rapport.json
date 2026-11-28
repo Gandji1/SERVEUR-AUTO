@@ -1,0 +1,121 @@
+{
+  "date_utc": "2026-11-28T15:55:23+00:00",
+  "iana_version": "# Version 2026112800, Last Updated Sat Nov 28 07:07:01 2026 UTC",
+  "iana_sha256": "e3dacf3e69ce20b14f23414f100e2160ffae6fd343ef52d5a3e8f1aac4e96be5",
+  "iana_nombre": 1435,
+  "icann_candidatures": 2783,
+  "icann_sha256": "cb1841cd39f29a8d6591f00d10ca98b60b04a7c733cd728d8afde8c7c4e3c2da",
+  "resultats": [
+    {
+      "extension": "bni",
+      "deleguee": false,
+      "candidatures_actives": [],
+      "candidatures_closes": [],
+      "voisines_a_une_lettre": [
+        "bci",
+        "bi",
+        "bn",
+        "bnb",
+        "ni",
+        "uni"
+      ],
+      "collision": false
+    },
+    {
+      "extension": "afriq",
+      "deleguee": false,
+      "candidatures_actives": [],
+      "candidatures_closes": [],
+      "voisines_a_une_lettre": [],
+      "collision": false
+    },
+    {
+      "extension": "zeta",
+      "deleguee": false,
+      "candidatures_actives": [],
+      "candidatures_closes": [],
+      "voisines_a_une_lettre": [
+        "beta",
+        "meta"
+      ],
+      "collision": false
+    },
+    {
+      "extension": "souverain",
+      "deleguee": false,
+      "candidatures_actives": [],
+      "candidatures_closes": [],
+      "voisines_a_une_lettre": [],
+      "collision": false
+    },
+    {
+      "extension": "come",
+      "deleguee": false,
+      "candidatures_actives": [
+        {
+          "id": "HKZI2636T-T87691",
+          "organisation": "Hong Kong Zhongze International Limited",
+          "statut": "Active"
+        }
+      ],
+      "candidatures_closes": [],
+      "voisines_a_une_lettre": [
+        "com",
+        "core"
+      ],
+      "collision": true
+    },
+    {
+      "extension": "nete",
+      "deleguee": false,
+      "candidatures_actives": [],
+      "candidatures_closes": [],
+      "voisines_a_une_lettre": [
+        "net",
+        "note"
+      ],
+      "collision": false
+    },
+    {
+      "extension": "orga",
+      "deleguee": false,
+      "candidatures_actives": [],
+      "candidatures_closes": [],
+      "voisines_a_une_lettre": [
+        "org"
+      ],
+      "collision": false
+    },
+    {
+      "extension": "infoo",
+      "deleguee": false,
+      "candidatures_actives": [],
+      "candidatures_closes": [],
+      "voisines_a_une_lettre": [
+        "info"
+      ],
+      "collision": false
+    },
+    {
+      "extension": "bizz",
+      "deleguee": false,
+      "candidatures_actives": [],
+      "candidatures_closes": [],
+      "voisines_a_une_lettre": [
+        "biz",
+        "buzz"
+      ],
+      "collision": false
+    },
+    {
+      "extension": "eduu",
+      "deleguee": false,
+      "candidatures_actives": [],
+      "candidatures_closes": [],
+      "voisines_a_une_lettre": [
+        "edu"
+      ],
+      "collision": false
+    }
+  ]
+}
