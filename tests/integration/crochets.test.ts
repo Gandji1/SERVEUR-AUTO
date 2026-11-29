@@ -549,6 +549,13 @@ describe('API-06 et ADM-10 — flux temps réel par WebSocket', () => {
     const avecZ = await ouvrir(l.jeton, `?depuis=${idZ}`);
     await new Promise((r) => setTimeout(r, 500));
     expect(avecRef.messages.length).toBeGreaterThan(0);
+    // Contrôle sur les identifiants RÉELS des événements reçus, pas sur un champ que le serveur pourrait recopier.
+    const ids = [...avecRef.messages, ...avecZ.messages].map((m) => String(m['id']));
+    const orgs = await b.pool.query<{ o: string }>(
+      'SELECT DISTINCT organisation_id AS o FROM evenements_sortants WHERE id = ANY($1::uuid[])',
+      [ids],
+    );
+    expect(orgs.rows.map((x) => x.o)).toEqual([l.organisationId]);
     for (const m of [...avecRef.messages, ...avecZ.messages]) expect(m['organisationId']).toBe(l.organisationId);
     expect(avecZ.messages).toEqual([]);
     avecRef.ws.close();

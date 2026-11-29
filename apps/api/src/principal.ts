@@ -18,6 +18,7 @@ import { creerJeton, PORTEES } from './domaine/jetons-api.js';
 import { creerOrganisation } from './domaine/organisations.js';
 import { creerPool, transaction } from './donnees/base.js';
 import { enregistrerEvenement } from './donnees/evenements.js';
+import { purgerIdempotence } from './donnees/idempotence.js';
 import { migrer } from './donnees/migrations.js';
 import { creerServeur, type ConfigApi, type Profil } from './http/serveur.js';
 import { politiqueSortie } from './http/sortie.js';
@@ -136,9 +137,17 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
       `\nDémonstration : organisation ${d.organisationId}\nJeton d'API (montré une seule fois, valable 24 h) :\n${d.jeton}\n\n`,
     );
   }
+  // E-22 : purge horaire des réponses d'idempotence de plus de 24 h (l'expiration est aussi appliquée à la lecture).
+  const purge = setInterval(() => {
+    void purgerIdempotence(pool).catch((e: unknown) => {
+      config.journal?.('alerte', 'purge d’idempotence en échec', { nom: e instanceof Error ? e.name : '' });
+    });
+  }, 3_600_000);
+  purge.unref();
   return {
     adresse: `http://${hote}:${port}`,
     fermer: async () => {
+      clearInterval(purge);
       await serveur.fermer();
       valkey?.disconnect();
       abonne?.disconnect();

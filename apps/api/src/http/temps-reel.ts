@@ -244,8 +244,9 @@ export class RelaisTempsReel {
       sequence: string;
       survenu_le: Date;
       donnees: Record<string, unknown>;
+      organisation_id: string;
     }>(
-      `SELECT e.id, e.type, e.agregat_type, e.agregat_id, e.sequence, e.survenu_le, e.donnees
+      `SELECT e.id, e.type, e.agregat_type, e.agregat_id, e.sequence, e.survenu_le, e.donnees, e.organisation_id
          FROM evenements_sortants e
         WHERE e.organisation_id = $1 AND e.publie_le IS NOT NULL
           AND e.survenu_le >= (SELECT r.survenu_le - make_interval(secs => $3) FROM evenements_sortants r
@@ -254,12 +255,15 @@ export class RelaisTempsReel {
         ORDER BY e.survenu_le, e.id LIMIT $4`,
       [org, depuis, RECOUVREMENT_S, REJEU_PAGE, apres?.date ?? null, apres?.id ?? null],
     );
-    const fin = r.rows.at(-1);
+    const fin = r.rows.at(-1); // la pagination avance sur les lignes lues, filtrées ou non
+    // Défense en profondeur : une ligne d'une autre organisation n'est jamais remise, même si le filtre SQL
+    // venait à manquer ; l'organisation du message est celle de la ligne, pas celle de la connexion.
+    const lignes = r.rows.filter((l) => l.organisation_id === org);
     return {
-      messages: r.rows.map((l) => ({
+      messages: lignes.map((l) => ({
         id: l.id,
         type: l.type,
-        organisationId: org,
+        organisationId: l.organisation_id,
         agregat: { type: l.agregat_type, id: l.agregat_id },
         sequence: Number(l.sequence),
         survenuLe: l.survenu_le.toISOString(),
