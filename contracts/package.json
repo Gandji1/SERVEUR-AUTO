@@ -11,7 +11,8 @@
     },
     "./souverain.schema.json": "./souverain.schema.json",
     "./openapi.yaml": "./openapi.yaml",
-    "./machines/*": "./machines/*"
+    "./machines/*": "./machines/*",
+    "./droits.yaml": "./droits.yaml"
   },
   "scripts": {
     "build": "tsc -b"

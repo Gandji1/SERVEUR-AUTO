@@ -1,0 +1,229 @@
+# Table des droits (TDR §4, erratum E-32) — donnée versionnée, source unique (INV-05).
+# L'API l'applique à chaque requête (ADM-01) ; un test génère et vérifie toutes les combinaisons
+# rôle × action × locataire. Tout ce qui n'est pas écrit ici est REFUSÉ.
+#
+# Portées :
+#   globale      — sur toute la plateforme ;
+#   organisation — dans l'organisation du rôle seulement (« les siens ») ;
+#   propre       — sur les objets de l'utilisateur lui-même (ses sessions, ses jetons).
+# Conditions (vérifiées en plus de la portée) :
+#   double_approbation    — un second super-administrateur distinct approuve (E-32 §4) ;
+#   approbation_distincte — un super-administrateur distinct du demandeur approuve (E-32 §3) ;
+#   dans_les_quotas       — refus si le quota de l'organisation est atteint ;
+#   delegation            — le propriétaire a délégué ce droit pour CETTE application (E-32 §3) ;
+#   revue_24h             — action journalisée et revue par un opérateur sous 24 h (EXP-02) ;
+#   hors_super_admin      — ne porte pas sur les objets ou journaux des super-administrateurs (« Partiel »).
+version: 1
+
+roles:
+  super_administrateur: { realm: plateforme, minimum_titulaires: 2, second_facteur: webauthn }
+  operateur: { realm: plateforme, second_facteur: webauthn }
+  support: { realm: plateforme, second_facteur: webauthn }
+  auditeur: { realm: plateforme, second_facteur: webauthn }
+  proprietaire: { realm: locataires, second_facteur: totp_ou_webauthn }
+  developpeur: { realm: locataires, second_facteur: totp_ou_webauthn }
+
+actions:
+  # Infrastructure
+  noeud.lire:
+    super_administrateur: globale
+    operateur: globale
+    auditeur: globale
+  noeud.approuver:
+    super_administrateur: globale
+  noeud.maintenance:
+    super_administrateur: globale
+    operateur: globale
+  noeud.retirer:
+    super_administrateur: { portee: globale, conditions: [double_approbation] }
+  region.gerer:
+    super_administrateur: globale
+  jeton_noeud.creer:
+    super_administrateur: globale
+    operateur: globale
+
+  # Locataires
+  organisation.lire:
+    super_administrateur: globale
+    operateur: globale
+    support: globale
+    auditeur: globale
+    proprietaire: organisation
+    developpeur: organisation
+  organisation.creer:
+    super_administrateur: globale
+    operateur: globale
+  organisation.suspendre:
+    super_administrateur: globale
+    operateur: globale
+  organisation.reactiver:
+    super_administrateur: globale
+    operateur: globale
+  organisation.supprimer:
+    super_administrateur: { portee: globale, conditions: [double_approbation] }
+  quota.gerer:
+    super_administrateur: globale
+    operateur: globale
+  membre.lire:
+    super_administrateur: globale
+    operateur: globale
+    support: globale
+    auditeur: globale
+    proprietaire: organisation
+  membre.gerer:
+    super_administrateur: globale
+    proprietaire: organisation
+  delegation.gerer:
+    proprietaire: organisation
+
+  # Applications
+  application.lire:
+    super_administrateur: globale
+    operateur: globale
+    support: globale
+    auditeur: globale
+    proprietaire: organisation
+    developpeur: organisation
+  application.creer:
+    super_administrateur: globale
+    operateur: globale
+    proprietaire: { portee: organisation, conditions: [dans_les_quotas] }
+    developpeur: { portee: organisation, conditions: [dans_les_quotas, delegation] }
+  application.deployer:
+    super_administrateur: globale
+    operateur: globale
+    proprietaire: organisation
+    developpeur: { portee: organisation, conditions: [delegation] }
+  application.demarrer_arreter:
+    super_administrateur: globale
+    operateur: globale
+    proprietaire: organisation
+    developpeur: { portee: organisation, conditions: [delegation] }
+  application.redemarrer:
+    super_administrateur: globale
+    operateur: globale
+    support: globale
+    proprietaire: organisation
+    developpeur: { portee: organisation, conditions: [delegation] }
+  application.journaux:
+    super_administrateur: globale
+    operateur: globale
+    proprietaire: organisation
+    developpeur: { portee: organisation, conditions: [delegation] }
+  application.suspendre:
+    super_administrateur: globale
+    operateur: globale
+    support: { portee: globale, conditions: [revue_24h] }
+  application.supprimer:
+    super_administrateur: globale
+    operateur: globale
+    proprietaire: organisation
+  # Écriture seule : aucune valeur de secret n'est relisible par l'API, quel que soit le rôle (ADM-12).
+  secret.gerer:
+    super_administrateur: globale
+    proprietaire: organisation
+    developpeur: { portee: organisation, conditions: [delegation] }
+
+  # Noms et DNS
+  domaine.lire:
+    super_administrateur: globale
+    operateur: globale
+    support: globale
+    auditeur: globale
+    proprietaire: organisation
+    developpeur: organisation
+  domaine.gerer:
+    super_administrateur: globale
+    operateur: globale
+    proprietaire: organisation
+  domaine.suspendre:
+    super_administrateur: globale
+    operateur: globale
+    support: { portee: globale, conditions: [revue_24h] }
+
+  # Sauvegardes
+  sauvegarde.restaurer:
+    super_administrateur: globale
+    operateur: globale
+    proprietaire: organisation
+  sauvegarde.telecharger:
+    super_administrateur: globale
+    operateur: { portee: globale, conditions: [approbation_distincte] }
+    proprietaire: organisation
+
+  # Journal d'audit
+  audit.lire:
+    super_administrateur: globale
+    operateur: { portee: globale, conditions: [hors_super_admin] }
+    auditeur: globale
+    proprietaire: organisation
+  audit.exporter:
+    super_administrateur: globale
+    auditeur: globale
+    proprietaire: organisation
+
+  # Facturation
+  facturation.lire:
+    super_administrateur: globale
+    auditeur: globale
+    proprietaire: organisation
+  facturation.gerer:
+    super_administrateur: globale
+
+  # Abus, sorties, changements
+  abus.lire:
+    super_administrateur: globale
+    operateur: globale
+    support: globale
+    auditeur: globale
+  abus.traiter:
+    super_administrateur: globale
+    operateur: globale
+    support: globale
+  sortie.lire:
+    super_administrateur: globale
+    operateur: globale
+    auditeur: globale
+    proprietaire: organisation
+  sortie.demander:
+    proprietaire: organisation
+  sortie.approuver:
+    super_administrateur: globale
+    operateur: globale
+  disjoncteur.lever:
+    super_administrateur: globale
+    operateur: globale
+  changement.approuver:
+    super_administrateur: { portee: globale, conditions: [approbation_distincte] }
+  derogation.approuver:
+    super_administrateur: { portee: globale, conditions: [approbation_distincte] }
+
+  # Accès programmatique, tâches, temps réel
+  jeton_api.gerer:
+    proprietaire: organisation
+  crochet.gerer:
+    super_administrateur: globale
+    proprietaire: organisation
+  tache.lire:
+    super_administrateur: globale
+    operateur: globale
+    support: globale
+    auditeur: globale
+    proprietaire: organisation
+    developpeur: organisation
+  evenement.suivre:
+    super_administrateur: globale
+    operateur: globale
+    support: globale
+    auditeur: globale
+    proprietaire: organisation
+    developpeur: organisation
+
+  # Sessions de l'utilisateur lui-même (ADM-05)
+  session.gerer:
+    super_administrateur: propre
+    operateur: propre
+    support: propre
+    auditeur: propre
+    proprietaire: propre
+    developpeur: propre
