@@ -3,6 +3,13 @@ title = "SouverainNet — recherche de secrets (ENG-10)"
 [extend]
 useDefault = true
 
+# API-05 : jetons d'API de la plateforme (préfixe snk_, 256 bits et CRC-32 ; module jetons-api du plan de contrôle).
+[[rules]]
+id = "souverainnet-jeton-api"
+description = "Jeton d'API SouverainNet"
+regex = '''\bsnk_[0-9a-f]{72}\b'''
+keywords = ["snk_"]
+
 [allowlist]
 description = "Dépendances et sorties générées, jamais des secrets du projet"
 paths = [

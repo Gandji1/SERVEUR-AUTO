@@ -34,6 +34,16 @@ describe('ENG-02 — contrat des événements', () => {
       '/donnees/compte/motDePasse secret interdit dans un événement (ADM-12)',
     ]);
     expect(validerEvenement({ ...evenement(), donnees: { jeton: 'x' } })).toHaveLength(1);
+    expect(
+      validerEvenement({
+        ...evenement(),
+        donnees: { jeton: '[masqué]', jeton_id: '0190a0b0-0000-7000-8000-000000000001' },
+      }),
+    ).toEqual([]);
+    expect(validerEvenement({ ...evenement(), donnees: { liste: [{ note: `sk-${'a'.repeat(24)}` }] } })).toEqual([
+      '/donnees/liste/0/note valeur secrète interdite dans un événement (ADM-12)',
+    ]);
+    expect(validerEvenement({ ...evenement(), donnees: { 'p\u0430ssword': 'x' } })).toHaveLength(1);
   });
 
   it('INV-07 : rejouer ou désordonner une livraison au moins une fois ne produit aucun effet double', () => {
@@ -57,18 +67,32 @@ describe('ENG-02 — contrat des événements', () => {
   });
 });
 
-describe('API-06 — crochets sortants signés', () => {
+describe('API-06 — crochets sortants signés (Standard Webhooks)', () => {
   const maintenant = Date.UTC(2026, 10, 28, 10);
+  const secret = Buffer.alloc(32, 7);
+  const id = '0190a0b0-0000-7000-8000-000000000001';
   it('API-06 : une signature correcte et récente est acceptée', () => {
-    const entete = signerCrochet('secret-du-crochet', '{"a":1}', maintenant);
-    expect(verifierCrochet('secret-du-crochet', '{"a":1}', entete, maintenant + 1000)).toBe(true);
+    const e = signerCrochet([secret], id, '{"a":1}', maintenant);
+    expect(e['webhook-id']).toBe(id);
+    expect(e['webhook-signature']).toMatch(/^v1,[A-Za-z0-9+/]{43}=$/);
+    expect(verifierCrochet(secret, '{"a":1}', e, maintenant + 1000)).toBe(true);
   });
-  it('API-06 : corps altéré, mauvais secret, signature trop ancienne ou en-tête malformé refusés', () => {
-    const entete = signerCrochet('secret-du-crochet', '{"a":1}', maintenant);
-    expect(verifierCrochet('secret-du-crochet', '{"a":2}', entete, maintenant)).toBe(false);
-    expect(verifierCrochet('autre', '{"a":1}', entete, maintenant)).toBe(false);
-    expect(verifierCrochet('secret-du-crochet', '{"a":1}', entete, maintenant + 301_000)).toBe(false);
-    expect(verifierCrochet('secret-du-crochet', '{"a":1}', 'v1=abc', maintenant)).toBe(false);
+  it('API-06 : corps altéré, mauvais secret, autre identifiant, signature trop ancienne ou en-tête malformé refusés', () => {
+    const e = signerCrochet([secret], id, '{"a":1}', maintenant);
+    expect(verifierCrochet(secret, '{"a":2}', e, maintenant)).toBe(false);
+    expect(verifierCrochet(Buffer.alloc(32, 8), '{"a":1}', e, maintenant)).toBe(false);
+    expect(verifierCrochet(secret, '{"a":1}', { ...e, 'webhook-id': `${id.slice(0, -1)}2` }, maintenant)).toBe(false);
+    expect(verifierCrochet(secret, '{"a":1}', e, maintenant + 301_000)).toBe(false);
+    expect(verifierCrochet(secret, '{"a":1}', { ...e, 'webhook-signature': 'v1=abc' }, maintenant)).toBe(false);
+    expect(verifierCrochet(secret, '{"a":1}', { ...e, 'webhook-timestamp': '1e9' }, maintenant)).toBe(false);
+  });
+  it('API-06 : pendant une rotation, l’ancien et le nouveau secret sont tous deux acceptés', () => {
+    const nouveau = Buffer.alloc(32, 9);
+    const e = signerCrochet([secret, nouveau], id, '{}', maintenant);
+    expect(verifierCrochet(secret, '{}', e, maintenant)).toBe(true);
+    expect(verifierCrochet(nouveau, '{}', e, maintenant)).toBe(true);
+    expect(() => signerCrochet([], id, '{}', maintenant)).toThrow();
+    expect(() => signerCrochet([Buffer.alloc(8)], id, '{}', maintenant)).toThrow();
   });
 });
 

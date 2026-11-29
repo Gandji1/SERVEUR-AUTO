@@ -6,8 +6,8 @@
   "description": "Contrats SouverainNet : manifeste, machines à états, API (ENG-02, API-01, APP-04)",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
     },
     "./souverain.schema.json": "./souverain.schema.json",
     "./openapi.yaml": "./openapi.yaml",

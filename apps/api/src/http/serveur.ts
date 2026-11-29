@@ -1,0 +1,691 @@
+import 'reflect-metadata';
+import type { IncomingMessage } from 'node:http';
+import type { Duplex } from 'node:stream';
+import {
+  type ArgumentsHost,
+  Body,
+  Catch,
+  type CanActivate,
+  Controller,
+  type ExceptionFilter,
+  type ExecutionContext,
+  Get,
+  HttpCode,
+  Inject,
+  Injectable,
+  Module,
+  Param,
+  Post,
+  Query,
+  Req,
+  Res,
+  SetMetadata,
+} from '@nestjs/common';
+import { APP_FILTER, APP_GUARD, NestFactory, Reflector } from '@nestjs/core';
+import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import type { Redis } from 'iovalkey';
+import type pg from 'pg';
+import { creerCrochet, type ConfigCrochets } from '../domaine/crochets.js';
+import { ErreurMetier } from '../domaine/erreurs.js';
+import {
+  authentifierJeton,
+  creerJeton,
+  exigerPortee,
+  type JetonPublic,
+  type Portee,
+  type PrincipalJeton,
+  revoquerJeton,
+} from '../domaine/jetons-api.js';
+import type { Contexte } from '../domaine/organisations.js';
+import { creerTache, lireTache, type Tache } from '../domaine/taches.js';
+import type { Client } from '../donnees/base.js';
+import { enregistrerEvenement } from '../donnees/evenements.js';
+import { executerUneFois } from '../donnees/idempotence.js';
+import { entetesDebit, LimiteurDebit, POLITIQUES, type Politique } from './debit.js';
+import {
+  construirePage,
+  filtres,
+  horodatage,
+  lirePage,
+  type TrousseauCurseurs,
+  controlerTrousseau,
+} from './pagination.js';
+import { correlationDe, enProbleme, TYPE_PROBLEME } from './problemes.js';
+import { RelaisTempsReel } from './temps-reel.js';
+import { validerCorps } from './validation.js';
+import { entetesVersion } from './versions.js';
+
+/**
+ * Plan de contrôle — règles transverses (T1-08) :
+ *  API-02 erreurs RFC 9457 + corrélation sur toute réponse ; API-03 curseurs signés, filtres explicites,
+ *  ISO 8601 ; API-04 Idempotency-Key obligatoire sur toute écriture, 202 + tâche ; API-05 jetons à portée,
+ *  limitation de débit, versions maintenues ; API-06 temps réel et crochets signés.
+ * Les comptes OIDC (Keycloak, E-31) et la matrice des droits (E-32) arrivent au ticket T1-09 : d'ici là,
+ * seuls les jetons d'API authentifient, et une route sans portée déclarée est refusée (échec fermé).
+ */
+export type Profil = 'dev' | 'prod';
+
+export interface ConfigApi {
+  readonly profil: Profil;
+  /** Pool sous le rôle applicatif sans privilège (souverain_app). */
+  readonly pool: pg.Pool;
+  /** Valkey : seaux de débit et publication (ADR-09). Obligatoire en production. */
+  readonly valkey?: Redis;
+  /** Connexion Valkey dédiée aux abonnements (mode abonné). Obligatoire en production. */
+  readonly abonneValkey?: Redis;
+  readonly curseurs: TrousseauCurseurs;
+  readonly crochets: ConfigCrochets;
+  /** Origines web admises pour le flux temps réel (CSWSH) ; aucune par défaut. */
+  readonly originesTempsReel?: readonly string[];
+  /** Espace de nommage Valkey (clés de débit, canaux temps réel) ; « souverain » par défaut. */
+  readonly espaceValkey?: string;
+  /** Octets en attente au-delà desquels un client temps réel trop lent est déconnecté (1 Mio par défaut). */
+  readonly tamponTempsReel?: number;
+  readonly journal?: (niveau: 'info' | 'alerte' | 'erreur', message: string, champs?: Record<string, unknown>) => void;
+  readonly horloge?: () => Date;
+}
+
+/**
+ * Le profil prod refuse de démarrer avec un confort de développement (docs/securite/verrouillage.md, règle 2).
+ */
+export function controlerConfig(c: ConfigApi): void {
+  controlerTrousseau(c.curseurs);
+  if (c.crochets.cleMaitresse.length < 32) throw new Error('clé maîtresse des crochets trop courte');
+  if (c.profil !== 'prod') return;
+  const refus: string[] = [];
+  if (c.valkey === undefined || c.abonneValkey === undefined) refus.push('Valkey requis (débit partagé, temps réel)');
+  if (c.crochets.politique.exceptionsPourEssai.length > 0) refus.push('exceptions de sortie réservées aux essais');
+  if (c.crochets.politique.proxy === undefined) refus.push('proxy de sortie requis (SVC-11, E-14)');
+  if (refus.length > 0) throw new Error(`profil prod refusé : ${refus.join(' ; ')}`);
+}
+
+interface Requete extends FastifyRequest {
+  souverain?: { correlation: string; principal?: PrincipalJeton };
+}
+
+const CONFIG = Symbol('config');
+const LIMITEUR = Symbol('limiteur');
+const PORTEE = 'souverain:portee';
+/** API-05 : portée exigée par la route ; une route sans portée est refusée (échec fermé). */
+const Exige = (p: Portee): MethodDecorator => SetMetadata(PORTEE, p);
+
+const contexteDe = (r: Requete): Contexte & { principal: PrincipalJeton } => {
+  const s = r.souverain;
+  if (s?.principal === undefined) throw new ErreurMetier('UNAUTHENTICATED', 401, 'authentification requise');
+  return { auteur: `jeton:${s.principal.id}`, correlation: s.correlation, adresse: r.ip, principal: s.principal };
+};
+
+const jeton = (entete: string | undefined): string | undefined => /^Bearer (\S{1,256})$/.exec(entete ?? '')?.[1];
+
+/** Authentification, portée et limitation de débit, dans cet ordre ; l'anonyme est limité par adresse. */
+@Injectable()
+class Garde implements CanActivate {
+  constructor(
+    @Inject(Reflector) private readonly reflecteur: Reflector,
+    @Inject(CONFIG) private readonly config: ConfigApi,
+    @Inject(LIMITEUR) private readonly limiteur: LimiteurDebit,
+  ) {}
+
+  async canActivate(ctx: ExecutionContext): Promise<boolean> {
+    const req = ctx.switchToHttp().getRequest<Requete>();
+    const rep = ctx.switchToHttp().getResponse<FastifyReply>();
+    const portee = this.reflecteur.get<Portee | undefined>(PORTEE, ctx.getHandler());
+    if (portee === undefined) throw new ErreurMetier('FORBIDDEN', 403, 'route sans portée déclarée');
+    const brut = jeton(req.headers.authorization);
+    let principal: PrincipalJeton;
+    try {
+      if (brut === undefined)
+        throw new ErreurMetier('UNAUTHENTICATED', 401, 'jeton d’API requis (Authorization: Bearer)');
+      principal = await authentifierJeton(this.config.pool, brut);
+    } catch (e) {
+      await this.limiter(rep, `ip:${req.ip}`, POLITIQUES.anonyme);
+      throw e;
+    }
+    await this.limiter(rep, `jeton:${principal.id}`, req.method === 'GET' ? POLITIQUES.lecture : POLITIQUES.ecriture);
+    exigerPortee(principal, portee);
+    req.souverain = { correlation: req.souverain?.correlation ?? '', principal };
+    if (req.method !== 'GET') {
+      const cle = req.headers['idempotency-key'];
+      if (cle === undefined)
+        throw new ErreurMetier('IDEMPOTENCY_KEY_REQUIRED', 400, 'en-tête Idempotency-Key obligatoire');
+      if (
+        typeof cle !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(cle)
+      )
+        throw new ErreurMetier('IDEMPOTENCY_KEY_INVALID', 400, 'Idempotency-Key doit être un UUID');
+    }
+    return true;
+  }
+
+  private async limiter(rep: FastifyReply, cle: string, p: Politique): Promise<void> {
+    const d = await this.limiteur.consommer(cle, p);
+    void rep.headers(entetesDebit(p, d));
+    if (!d.permis) throw new ErreurMetier('RATE_LIMITED', 429, 'trop de requêtes : réessayez après Retry-After');
+  }
+}
+
+/** API-02 : toute erreur sort en application/problem+json, avec l'identifiant de corrélation. */
+@Catch()
+class Filtre implements ExceptionFilter {
+  constructor(@Inject(CONFIG) private readonly config: ConfigApi) {}
+  catch(e: unknown, hote: ArgumentsHost): void {
+    const req = hote.switchToHttp().getRequest<Requete>();
+    const rep = hote.switchToHttp().getResponse<FastifyReply>();
+    repondreProbleme(this.config, req, rep, e);
+  }
+}
+
+function repondreProbleme(config: ConfigApi, req: Requete, rep: FastifyReply, e: unknown): void {
+  const correlation = req.souverain?.correlation ?? correlationDe(req.headers);
+  const p = enProbleme(e, correlation, req.url.split('?')[0]);
+  if (p.status >= 500)
+    config.journal?.('erreur', 'erreur interne', { correlation, nom: e instanceof Error ? e.name : typeof e });
+  void rep.code(p.status).header('content-type', TYPE_PROBLEME).header('x-correlation-id', correlation).send(p);
+}
+
+const enJeton = (j: JetonPublic): Record<string, unknown> => ({
+  id: j.id,
+  nom: j.nom,
+  portees: j.portees,
+  expireLe: horodatage(j.expireLe),
+  revoqueLe: j.revoqueLe === null ? null : horodatage(j.revoqueLe),
+  creeLe: horodatage(j.creeLe),
+});
+const enTache = (t: Tache): Record<string, unknown> => ({
+  id: t.id,
+  type: t.type,
+  etat: t.etat,
+  tentatives: t.tentatives,
+  creeLe: horodatage(t.creeLe),
+  ...(t.erreurCode !== null ? { erreur: { code: t.erreurCode } } : {}),
+});
+
+/** API-04 : écriture idempotente ; la réponse rejouée est identique (masquée de tout secret, ADM-12). */
+async function idempotent<T>(
+  config: ConfigApi,
+  req: Requete,
+  operation: string,
+  corps: unknown,
+  travail: (c: Client, x: Contexte & { principal: PrincipalJeton }) => Promise<{ statut: number; reponse: T }>,
+): Promise<{ statut: number; reponse: T; rejoue: boolean }> {
+  const x = contexteDe(req);
+  const cle = req.headers['idempotency-key'] as string;
+  return executerUneFois(
+    config.pool,
+    { organisation: x.principal.organisationId, principal: `jeton:${x.principal.id}`, operation },
+    cle,
+    { params: req.params, corps },
+    (c) => travail(c, x),
+  );
+}
+
+function envoyer(
+  rep: FastifyReply,
+  r: { statut: number; reponse: unknown; rejoue: boolean },
+  location?: string,
+): unknown {
+  void rep.code(r.statut);
+  if (r.rejoue) void rep.header('idempotent-replayed', 'true');
+  if (location !== undefined) void rep.header('location', location);
+  return r.reponse;
+}
+
+const memeOrganisation = (x: { principal: PrincipalJeton }, organisationId: string): void => {
+  // Cloisonnement : une autre organisation est introuvable, pas interdite (aucune fuite d'existence).
+  if (x.principal.organisationId !== organisationId) throw new ErreurMetier('NOT_FOUND', 404, 'ressource introuvable');
+};
+
+@Controller('api/v1')
+class ControleurOrganisations {
+  constructor(@Inject(CONFIG) private readonly config: ConfigApi) {}
+
+  @Get('organizations/:organisationId')
+  @Exige('organisations:lire')
+  async lire(@Req() req: Requete, @Param('organisationId') id: string): Promise<unknown> {
+    memeOrganisation(contexteDe(req), id);
+    const r = await this.config.pool.query<{
+      id: string;
+      nom: string;
+      identifiant: string;
+      etat: string;
+      quotas: unknown;
+      cree_le: Date;
+    }>('SELECT id, nom, identifiant, etat, quotas, cree_le FROM organisations WHERE id = $1 AND supprime_le IS NULL', [
+      id,
+    ]);
+    const o = r.rows[0];
+    if (!o) throw new ErreurMetier('NOT_FOUND', 404, 'ressource introuvable');
+    return {
+      id: o.id,
+      nom: o.nom,
+      identifiant: o.identifiant,
+      etat: o.etat,
+      quotas: o.quotas,
+      creeLe: horodatage(o.cree_le),
+    };
+  }
+
+  @Get('organizations/:organisationId/api-tokens')
+  @Exige('jetons:gerer')
+  async listerJetons(
+    @Req() req: Requete,
+    @Param('organisationId') id: string,
+    @Query() q: Record<string, unknown>,
+  ): Promise<unknown> {
+    const x = contexteDe(req);
+    memeOrganisation(x, id);
+    const principal = `jeton:${x.principal.id}`;
+    const d = lirePage(q, { actif: filtres.parmi('true', 'false') }, this.config.curseurs, principal, 'id');
+    const r = await this.config.pool.query<{
+      id: string;
+      nom: string;
+      portees: Portee[];
+      expire_le: Date;
+      revoque_le: Date | null;
+      cree_le: Date;
+    }>(
+      `SELECT id, nom, portees, expire_le, revoque_le, cree_le FROM jetons_api
+        WHERE organisation_id = $1 AND ($2::uuid IS NULL OR id > $2::uuid)
+          AND ($3::text IS NULL OR ($3 = 'true') = (revoque_le IS NULL AND expire_le > now()))
+        ORDER BY id LIMIT $4`,
+      [id, d.position?.[0] ?? null, d.filtre['actif'] ?? null, d.limite + 1],
+    );
+    return construirePage(
+      r.rows,
+      d,
+      this.config.curseurs,
+      principal,
+      'id',
+      (l) => [l.id],
+      (l) =>
+        enJeton({
+          id: l.id,
+          nom: l.nom,
+          portees: l.portees,
+          expireLe: l.expire_le,
+          revoqueLe: l.revoque_le,
+          creeLe: l.cree_le,
+        }),
+    );
+  }
+
+  @Post('organizations/:organisationId/api-tokens')
+  @Exige('jetons:gerer')
+  async creerJeton(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Param('organisationId') id: string,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    memeOrganisation(contexteDe(req), id);
+    const n = validerCorps('creerJetonApi', corps) as { nom: string; portees: string[]; dureeJours: number };
+    const r = await idempotent(this.config, req, 'creerJetonApi', corps, async (c, x) => {
+      const { jeton, public: p } = await creerJeton(c, x, {
+        organisationId: id,
+        creePar: x.principal.utilisateurId,
+        ...n,
+      });
+      return { statut: 201, reponse: { ...enJeton(p), id: p.id, jeton } };
+    });
+    return envoyer(rep, r, `/api/v1/organizations/${id}/api-tokens/${(r.reponse as { id: string }).id}`);
+  }
+
+  @Post('organizations/:organisationId/api-tokens/:jetonId/actions/revoquer')
+  @HttpCode(200)
+  @Exige('jetons:gerer')
+  async revoquer(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Param('organisationId') id: string,
+    @Param('jetonId') jetonId: string,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    memeOrganisation(contexteDe(req), id);
+    validerCorps('revoquerJetonApi', corps);
+    const r = await idempotent(this.config, req, 'revoquerJetonApi', corps ?? null, async (c, x) => {
+      await revoquerJeton(c, x, id, jetonId);
+      const l = (
+        await c.query<{ id: string; nom: string; portees: Portee[]; expire_le: Date; revoque_le: Date; cree_le: Date }>(
+          'SELECT id, nom, portees, expire_le, revoque_le, cree_le FROM jetons_api WHERE id = $1',
+          [jetonId],
+        )
+      ).rows[0];
+      if (!l) throw new ErreurMetier('TOKEN_NOT_FOUND', 404, 'jeton introuvable');
+      return {
+        statut: 200,
+        reponse: enJeton({
+          id: l.id,
+          nom: l.nom,
+          portees: l.portees,
+          expireLe: l.expire_le,
+          revoqueLe: l.revoque_le,
+          creeLe: l.cree_le,
+        }),
+      };
+    });
+    return envoyer(rep, r);
+  }
+}
+
+@Controller('api/v1')
+class ControleurTaches {
+  constructor(@Inject(CONFIG) private readonly config: ConfigApi) {}
+
+  @Get('jobs')
+  @Exige('taches:lire')
+  async lister(@Req() req: Requete, @Query() q: Record<string, unknown>): Promise<unknown> {
+    const x = contexteDe(req);
+    const principal = `jeton:${x.principal.id}`;
+    const d = lirePage(
+      q,
+      {
+        etat: filtres.parmi('EN_FILE', 'EN_COURS', 'COMPENSATION', 'REUSSIE', 'COMPENSEE', 'ANNULEE', 'ECHOUEE'),
+        type: filtres.motif(/^[a-z]+\.[a-z_]+$/),
+      },
+      this.config.curseurs,
+      principal,
+      '-id',
+    );
+    const r = await this.config.pool.query<Parameters<typeof enLigneTache>[0]>(
+      `SELECT id, organisation_id, type, etat, ressource_id, tentatives, erreur_code, cree_le FROM taches
+        WHERE organisation_id = $1 AND ($2::uuid IS NULL OR id < $2::uuid)
+          AND ($3::text IS NULL OR etat = $3) AND ($4::text IS NULL OR type = $4)
+        ORDER BY id DESC LIMIT $5`,
+      [
+        x.principal.organisationId,
+        d.position?.[0] ?? null,
+        d.filtre['etat'] ?? null,
+        d.filtre['type'] ?? null,
+        d.limite + 1,
+      ],
+    );
+    return construirePage(
+      r.rows,
+      d,
+      this.config.curseurs,
+      principal,
+      '-id',
+      (l) => [l.id],
+      (l) => enTache(enLigneTache(l)),
+    );
+  }
+
+  @Get('jobs/:tacheId')
+  @Exige('taches:lire')
+  async lire(@Req() req: Requete, @Param('tacheId') id: string): Promise<unknown> {
+    const x = contexteDe(req);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id))
+      throw new ErreurMetier('JOB_NOT_FOUND', 404, 'tâche introuvable');
+    return enTache(await lireTache(this.config.pool, id, x.principal.organisationId));
+  }
+}
+
+const enLigneTache = (l: {
+  id: string;
+  organisation_id: string | null;
+  type: string;
+  etat: Tache['etat'];
+  ressource_id: string | null;
+  tentatives: number;
+  erreur_code: string | null;
+  cree_le: Date;
+}): Tache => ({
+  id: l.id,
+  organisationId: l.organisation_id,
+  type: l.type,
+  etat: l.etat,
+  ressourceId: l.ressource_id,
+  tentatives: l.tentatives,
+  erreurCode: l.erreur_code,
+  creeLe: l.cree_le,
+});
+
+@Controller('api/v1')
+class ControleurCrochets {
+  constructor(@Inject(CONFIG) private readonly config: ConfigApi) {}
+
+  @Get('webhooks')
+  @Exige('crochets:gerer')
+  async lister(@Req() req: Requete, @Query() q: Record<string, unknown>): Promise<unknown> {
+    const x = contexteDe(req);
+    const principal = `jeton:${x.principal.id}`;
+    const d = lirePage(q, {}, this.config.curseurs, principal, 'id');
+    const r = await this.config.pool.query<{ id: string; url: string; types: string[]; etat: string; cree_le: Date }>(
+      `SELECT id, url, types, etat, cree_le FROM crochets WHERE organisation_id = $1 AND supprime_le IS NULL
+          AND ($2::uuid IS NULL OR id > $2::uuid) ORDER BY id LIMIT $3`,
+      [x.principal.organisationId, d.position?.[0] ?? null, d.limite + 1],
+    );
+    return construirePage(
+      r.rows,
+      d,
+      this.config.curseurs,
+      principal,
+      'id',
+      (l) => [l.id],
+      (l) => ({
+        id: l.id,
+        url: l.url,
+        types: l.types,
+        etat: l.etat,
+        creeLe: horodatage(l.cree_le),
+      }),
+    );
+  }
+
+  @Post('webhooks')
+  @Exige('crochets:gerer')
+  async creer(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    const n = validerCorps('creerCrochet', corps) as { url: string; types: string[] };
+    const r = await idempotent(this.config, req, 'creerCrochet', corps, async (c, x) => {
+      const { crochet, secret } = await creerCrochet(c, x, this.config.crochets, {
+        organisationId: x.principal.organisationId,
+        ...n,
+      });
+      return {
+        statut: 201,
+        reponse: {
+          id: crochet.id,
+          url: crochet.url,
+          types: crochet.types,
+          etat: crochet.etat,
+          creeLe: horodatage(crochet.creeLe),
+          secret,
+        },
+      };
+    });
+    return envoyer(rep, r, `/api/v1/webhooks/${(r.reponse as { id: string }).id}`);
+  }
+
+  /** API-04 : réponse 202 et tâche suivie ; l'exécuteur émet l'événement d'essai (crochets.ts). */
+  @Post('webhooks/:crochetId/actions/essayer')
+  @Exige('crochets:gerer')
+  async essayer(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Param('crochetId') id: string,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    validerCorps('essayerCrochet', corps);
+    const r = await idempotent(this.config, req, 'essayerCrochet', corps ?? null, async (c, x) => {
+      const k = await c.query('SELECT 1 FROM crochets WHERE id = $1 AND organisation_id = $2 AND supprime_le IS NULL', [
+        id,
+        x.principal.organisationId,
+      ]);
+      if (k.rowCount !== 1) throw new ErreurMetier('WEBHOOK_NOT_FOUND', 404, 'crochet introuvable');
+      const tacheId = await creerTache(c, x, {
+        organisationId: x.principal.organisationId,
+        type: 'crochet.essai',
+        ressourceId: id,
+      });
+      return { statut: 202, reponse: { tacheId, etat: 'EN_FILE', ressourceId: id } };
+    });
+    return envoyer(rep, r, `/api/v1/jobs/${(r.reponse as { tacheId: string }).tacheId}`);
+  }
+}
+
+/** Exécutant de la tâche « crochet.essai » : nouvelle version du crochet, événement remis à lui seul. */
+export const executantEssaiCrochet = {
+  executer: async (c: Client, x: Contexte, t: Tache): Promise<void> => {
+    const u = await c.query<{ version: string; organisation_id: string }>(
+      "UPDATE crochets SET version = version + 1 WHERE id = $1 AND etat = 'ACTIF' AND supprime_le IS NULL RETURNING version, organisation_id",
+      [t.ressourceId],
+    );
+    const l = u.rows[0];
+    if (!l) throw new ErreurMetier('WEBHOOK_NOT_FOUND', 404, 'crochet introuvable ou désactivé');
+    await enregistrerEvenement(c, {
+      agregatType: 'crochet',
+      agregatId: t.ressourceId ?? '',
+      version: Number(l.version),
+      type: 'crochet.essai',
+      donnees: { tacheId: t.id },
+      correlation: x.correlation,
+      organisationId: l.organisation_id,
+    });
+  },
+};
+
+export interface Serveur {
+  readonly app: NestFastifyApplication;
+  readonly relais?: RelaisTempsReel;
+  fermer(): Promise<void>;
+}
+
+/** Construit l'application ; `ecouter` est laissé à l'appelant (tests : injection sans port ouvert). */
+export async function creerServeur(config: ConfigApi): Promise<Serveur> {
+  controlerConfig(config);
+  const limiteur = new LimiteurDebit(
+    config.valkey,
+    (e) => {
+      config.journal?.('alerte', 'limitation de débit en mode dégradé (Valkey injoignable)', {
+        nom: e instanceof Error ? e.name : '',
+      });
+    },
+    Date.now,
+    config.espaceValkey,
+  );
+
+  @Module({
+    controllers: [ControleurOrganisations, ControleurTaches, ControleurCrochets],
+    providers: [
+      { provide: CONFIG, useValue: config },
+      { provide: LIMITEUR, useValue: limiteur },
+      { provide: APP_GUARD, useClass: Garde },
+      { provide: APP_FILTER, useClass: Filtre },
+    ],
+  })
+  class ModuleApi {}
+
+  const adaptateur = new FastifyAdapter({ bodyLimit: 1024 * 1024, trustProxy: false, return503OnClosing: true });
+  // Journal du cadre coupé : la plateforme journalise elle-même, sans données de requête (ADM-12).
+  // NestApplicationOptions n'est exporté que comme type : un littéral est la seule forme possible.
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment
+  const app = await NestFactory.create<NestFastifyApplication>(ModuleApi, adaptateur, { logger: false });
+  const f = app.getHttpAdapter().getInstance();
+  const horloge = config.horloge ?? (() => new Date());
+
+  // API-02 et API-05 : corrélation et en-têtes de version sur toute réponse, avant tout routage.
+  f.addHook('onRequest', async (req: Requete, rep) => {
+    const correlation = correlationDe(req.headers);
+    req.souverain = { correlation };
+    void rep
+      .header('x-correlation-id', correlation)
+      .header('cache-control', 'no-store')
+      .header('x-content-type-options', 'nosniff');
+    const v = /^\/api\/([^/?]+)/.exec(req.url)?.[1];
+    if (v === undefined) throw new ErreurMetier('NOT_FOUND', 404, 'ressource ou route inconnue');
+    void rep.headers(entetesVersion(v, horloge()));
+  });
+
+  await app.init();
+
+  // API-02 : JSON mal formé → 400 MALFORMED_JSON. L'analyseur par défaut de Fastify est conservé (protection
+  // contre l'empoisonnement de __proto__ et constructor : refus) ; seule son erreur est traduite.
+  // Seul application/json est accepté (tout autre type : 415), y compris text/plain que Fastify admet d'office.
+  const analyseur = f.getDefaultJsonParser('error', 'error');
+  f.removeAllContentTypeParsers();
+  f.addContentTypeParser('application/json', { parseAs: 'string' }, (req, corps, fait) => {
+    const texte = typeof corps === 'string' ? corps : corps.toString('utf8');
+    if (texte === '') {
+      fait(null, undefined);
+      return;
+    }
+    void analyseur(req, texte, (e, v) => {
+      fait(e === null ? null : new ErreurMetier('MALFORMED_JSON', 400, 'corps JSON mal formé ou refusé'), v);
+    });
+  });
+
+  let relais: RelaisTempsReel | undefined;
+  if (config.abonneValkey !== undefined) {
+    relais = new RelaisTempsReel(config.pool, config.abonneValkey, config.tamponTempsReel, config.espaceValkey);
+    const r = relais;
+    f.server.on('upgrade', (req: IncomingMessage, socket: Duplex, tete: Buffer) => {
+      void mettreANiveau(config, limiteur, r, req, socket, tete);
+    });
+  }
+  await f.ready();
+  return {
+    app,
+    ...(relais !== undefined ? { relais } : {}),
+    fermer: async () => {
+      await relais?.fermer();
+      await app.close();
+    },
+  };
+}
+
+/** API-06 : mise à niveau WebSocket — mêmes contrôles qu'une requête (version, jeton, portée, débit, origine). */
+async function mettreANiveau(
+  config: ConfigApi,
+  limiteur: LimiteurDebit,
+  relais: RelaisTempsReel,
+  req: IncomingMessage,
+  socket: Duplex,
+  tete: Buffer,
+): Promise<void> {
+  const correlation = correlationDe(req.headers);
+  try {
+    const url = new URL(req.url ?? '/', 'http://local');
+    const v = /^\/api\/([^/]+)\/events$/.exec(url.pathname)?.[1];
+    if (v === undefined) throw new ErreurMetier('NOT_FOUND', 404, 'ressource ou route inconnue');
+    entetesVersion(v, (config.horloge ?? (() => new Date()))());
+    const origine = req.headers.origin;
+    if (origine !== undefined && !(config.originesTempsReel ?? []).includes(origine))
+      throw new ErreurMetier('ORIGIN_REFUSED', 403, 'origine non admise pour le flux temps réel');
+    const brut = jeton(req.headers.authorization);
+    let principal: PrincipalJeton;
+    try {
+      if (brut === undefined)
+        throw new ErreurMetier('UNAUTHENTICATED', 401, 'jeton d’API requis (Authorization: Bearer)');
+      principal = await authentifierJeton(config.pool, brut);
+    } catch (e) {
+      const d = await limiteur.consommer(`ip:${req.socket.remoteAddress ?? ''}`, POLITIQUES.anonyme);
+      if (!d.permis) throw new ErreurMetier('RATE_LIMITED', 429, 'trop de requêtes');
+      throw e;
+    }
+    const d = await limiteur.consommer(`jeton:${principal.id}`, POLITIQUES.lecture);
+    if (!d.permis) throw new ErreurMetier('RATE_LIMITED', 429, 'trop de requêtes');
+    exigerPortee(principal, 'evenements:lire');
+    const params = [...url.searchParams.keys()];
+    if (params.some((p) => p !== 'depuis') || url.searchParams.getAll('depuis').length > 1)
+      throw new ErreurMetier('FILTER_UNKNOWN', 400, 'seul le paramètre depuis est admis');
+    const depuis = url.searchParams.get('depuis') ?? undefined;
+    if (depuis !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(depuis))
+      throw new ErreurMetier('VALIDATION_FAILED', 400, 'depuis doit être un identifiant d’événement');
+    await relais.accepter(req, socket, tete, {
+      organisationId: principal.organisationId,
+      ...(depuis !== undefined ? { depuis } : {}),
+    });
+  } catch (e) {
+    const p = enProbleme(e, correlation, req.url?.split('?')[0]);
+    const corps = JSON.stringify(p);
+    socket.end(
+      `HTTP/1.1 ${String(p.status)} ${p.title}\r\nContent-Type: ${TYPE_PROBLEME}\r\nX-Correlation-Id: ${correlation}\r\n` +
+        `Content-Length: ${String(Buffer.byteLength(corps))}\r\nConnection: close\r\n\r\n${corps}`,
+    );
+  }
+}

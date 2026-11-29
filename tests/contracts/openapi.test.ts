@@ -54,9 +54,11 @@ describe('API-01 — contrat OpenAPI 3.1 écrit avant le code', () => {
     expect(resultat.valid).toBe(false);
   });
 
-  it('API-01 : toutes les ressources sont servies sous /api/v1 et authentifiées', () => {
+  it('API-01 et API-05 : toutes les ressources sont servies sous /api/v1 et authentifiées (OIDC ou jeton d’API)', () => {
     expect(contrat.servers).toEqual([{ url: '/api/v1' }]);
-    expect(contrat.security).toEqual([{ oidc: [] }]);
+    expect(contrat.security).toEqual([{ oidc: [] }, { jetonApi: [] }]);
+    for (const [chemin, m, op] of operations())
+      expect((op as { security?: unknown }).security, `${m} ${chemin}`).toBeUndefined();
   });
 
   it('API-01 : chaque opération a un identifiant unique, base de la génération des clients', () => {
@@ -84,7 +86,7 @@ describe('API-02 à API-04 — règles transverses', () => {
   });
 
   it('API-04 : les opérations longues répondent 202 avec une tâche suivie', () => {
-    const longues = ['creerApplication', 'agirSurApplication', 'agirSurOrganisation', 'agirSurNoeud'];
+    const longues = ['creerApplication', 'agirSurApplication', 'agirSurOrganisation', 'agirSurNoeud', 'essayerCrochet'];
     const presentes = operations().map(([, , o]) => o.operationId);
     for (const id of longues) expect(presentes, id).toContain(id);
     for (const [, , op] of operations().filter(([, , o]) => longues.includes(o.operationId ?? ''))) {
@@ -134,5 +136,23 @@ describe('API-01 — schémas stricts', () => {
     expect(motif.test('6b1f0c1e-7d0a-4c57-9d0e-3f6d2c8a1b42')).toBe(true);
     expect(motif.test('pas-un-uuid')).toBe(false);
     expect(new Ajv2020()).toBeDefined();
+  });
+});
+
+describe('API-05 — une seule liste de portées', () => {
+  it('API-05 : les portées du contrat sont exactement celles du code (PORTEES)', async () => {
+    const { PORTEES } = await import('../../apps/api/src/domaine/jetons-api.js');
+    const schemas = (parse(source) as { components: { schemas: Record<string, { enum?: string[] }> } }).components
+      .schemas;
+    expect(schemas['Portee']?.enum).toEqual([...PORTEES]);
+  });
+
+  it('API-01 : chaque corps de requête du contrat est compilé par le validateur du serveur', async () => {
+    const { validerCorps } = await import('../../apps/api/src/http/validation.js');
+    expect(() => validerCorps('creerJetonApi', { nom: 'x', portees: ['taches:lire'], dureeJours: 1 })).not.toThrow();
+    expect(() => validerCorps('creerJetonApi', { nom: 'x', portees: ['inconnue:lire'], dureeJours: 1 })).toThrow(
+      'corps de requête invalide',
+    );
+    expect(() => validerCorps('revoquerJetonApi', { inattendu: true })).toThrow('n’accepte pas de corps');
   });
 });

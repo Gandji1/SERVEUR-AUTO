@@ -17,6 +17,7 @@ servers:
   - url: /api/v1
 security:
   - oidc: []
+  - jetonApi: []
 tags:
   - name: organisations
   - name: domaines
@@ -432,6 +433,182 @@ paths:
       responses:
         '202': { $ref: '#/components/responses/TacheAcceptee' }
         default: { $ref: '#/components/responses/Probleme' }
+  /jobs:
+    get:
+      tags: [taches]
+      operationId: listerTaches
+      description: API-03 et API-04 — tâches de l'organisation de l'appelant, les plus récentes d'abord.
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Limite'
+        - name: etat
+          in: query
+          schema: { enum: [EN_FILE, EN_COURS, COMPENSATION, REUSSIE, COMPENSEE, ANNULEE, ECHOUEE] }
+        - name: type
+          in: query
+          schema: { type: string, pattern: '^[a-z]+\.[a-z_]+$' }
+      responses:
+        '200':
+          description: Page de tâches
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    required: [elements]
+                    properties:
+                      elements: { type: array, items: { $ref: '#/components/schemas/Tache' } }
+        default: { $ref: '#/components/responses/Probleme' }
+  /organizations/{organisationId}/api-tokens:
+    parameters: [{ $ref: '#/components/parameters/OrganisationId' }]
+    get:
+      tags: [organisations]
+      operationId: listerJetonsApi
+      description: API-05 — jetons de l'organisation ; la valeur d'un jeton n'est jamais relue.
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Limite'
+        - name: actif
+          in: query
+          schema: { enum: ['true', 'false'] }
+      responses:
+        '200':
+          description: Page de jetons
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    required: [elements]
+                    properties:
+                      elements: { type: array, items: { $ref: '#/components/schemas/JetonApi' } }
+        default: { $ref: '#/components/responses/Probleme' }
+    post:
+      tags: [organisations]
+      operationId: creerJetonApi
+      description: API-05 — portée limitée, échéance obligatoire (≤ 366 jours) ; la valeur n'est rendue qu'ici.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NouveauJetonApi' }
+      responses:
+        '201':
+          description: Jeton créé
+          headers: { Location: { $ref: '#/components/headers/Location' } }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/JetonApi'
+                  - type: object
+                    required: [jeton]
+                    properties:
+                      jeton:
+                        description: Valeur rendue une seule fois ; une réponse rejouée (même Idempotency-Key) la masque (ADM-12).
+                        oneOf: [{ type: string, pattern: '^snk_[0-9a-f]{72}$' }, { const: '[masqué]' }]
+        default: { $ref: '#/components/responses/Probleme' }
+  /organizations/{organisationId}/api-tokens/{jetonId}/actions/revoquer:
+    parameters:
+      - $ref: '#/components/parameters/OrganisationId'
+      - name: jetonId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    post:
+      tags: [organisations]
+      operationId: revoquerJetonApi
+      description: API-05 — révocation immédiate et définitive.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      responses:
+        '200':
+          description: Jeton révoqué
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JetonApi' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /webhooks:
+    get:
+      tags: [organisations]
+      operationId: listerCrochets
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Limite'
+      responses:
+        '200':
+          description: Page de crochets
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    required: [elements]
+                    properties:
+                      elements: { type: array, items: { $ref: '#/components/schemas/Crochet' } }
+        default: { $ref: '#/components/responses/Probleme' }
+    post:
+      tags: [organisations]
+      operationId: creerCrochet
+      description: |
+        API-06, E-14 — crochet sortant signé (Standard Webhooks : en-têtes webhook-id, webhook-timestamp,
+        webhook-signature). Destination https uniquement ; adresse interne ou réservée, nom qui s'y résout :
+        422 WEBHOOK_DESTINATION_REFUSED, journalisé. Reprises bornées : 8 tentatives sur environ 28 h.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NouveauCrochet' }
+      responses:
+        '201':
+          description: Crochet créé ; le secret de signature n'est rendu qu'ici
+          headers: { Location: { $ref: '#/components/headers/Location' } }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Crochet'
+                  - type: object
+                    required: [secret]
+                    properties:
+                      secret:
+                        description: Secret de signature, rendu une seule fois ; masqué dans une réponse rejouée (ADM-12).
+                        oneOf: [{ type: string, pattern: '^whsec_[A-Za-z0-9+/]{43}=$' }, { const: '[masqué]' }]
+        default: { $ref: '#/components/responses/Probleme' }
+  /webhooks/{crochetId}/actions/essayer:
+    parameters:
+      - name: crochetId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    post:
+      tags: [organisations]
+      operationId: essayerCrochet
+      description: API-04 et API-06 — émet un événement « crochet.essai » remis à ce seul crochet ; tâche suivie.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      responses:
+        '202': { $ref: '#/components/responses/TacheAcceptee' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /events:
+    get:
+      tags: [taches]
+      operationId: suivreEvenements
+      description: |
+        API-06, ADM-10 — flux temps réel par WebSocket (mise à niveau HTTP/1.1, RFC 6455) des événements de
+        l'organisation de l'appelant. `depuis` (identifiant du dernier événement reçu) rejoue les événements
+        manqués ; la remise est « au moins une fois », dédoublonnée par (agrégat, séquence). Un client trop lent
+        est déconnecté (code 1013) et reprend avec `depuis`.
+      parameters:
+        - name: depuis
+          in: query
+          schema: { $ref: '#/components/schemas/Uuid' }
+      responses:
+        '101': { description: Passage au protocole WebSocket ; messages de schéma Evenement }
+        default: { $ref: '#/components/responses/Probleme' }
   /audit:
     get:
       tags: [audit]
@@ -458,6 +635,10 @@ paths:
         default: { $ref: '#/components/responses/Probleme' }
 components:
   securitySchemes:
+    jetonApi:
+      type: http
+      scheme: bearer
+      description: API-05 — jeton d'API « snk_ », portée limitée, expirable et révocable.
     oidc:
       type: openIdConnect
       openIdConnectUrl: https://id.domaine-identite.example/realms/plateforme/.well-known/openid-configuration
@@ -702,3 +883,73 @@ components:
         date: { $ref: '#/components/schemas/Horodatage' }
         empreinte: { type: string, pattern: '^[0-9a-f]{64}$' }
         empreintePrecedente: { type: string, pattern: '^[0-9a-f]{64}$' }
+    Portee:
+      description: API-05 — liste fermée, identique à PORTEES (apps/api/src/domaine/jetons-api.ts).
+      enum:
+        - organisations:lire
+        - organisations:ecrire
+        - domaines:lire
+        - domaines:ecrire
+        - applications:lire
+        - applications:ecrire
+        - taches:lire
+        - evenements:lire
+        - crochets:gerer
+        - jetons:gerer
+    NouveauJetonApi:
+      type: object
+      additionalProperties: false
+      required: [nom, portees, dureeJours]
+      properties:
+        nom: { type: string, minLength: 1, maxLength: 100 }
+        portees:
+          { type: array, minItems: 1, maxItems: 32, uniqueItems: true, items: { $ref: '#/components/schemas/Portee' } }
+        dureeJours: { type: integer, minimum: 1, maximum: 366 }
+    JetonApi:
+      type: object
+      required: [id, nom, portees, expireLe, creeLe]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        nom: { type: string }
+        portees: { type: array, items: { $ref: '#/components/schemas/Portee' } }
+        expireLe: { $ref: '#/components/schemas/Horodatage' }
+        revoqueLe: { oneOf: [{ $ref: '#/components/schemas/Horodatage' }, { type: 'null' }] }
+        creeLe: { $ref: '#/components/schemas/Horodatage' }
+    NouveauCrochet:
+      type: object
+      additionalProperties: false
+      required: [url, types]
+      properties:
+        url: { type: string, maxLength: 2048, pattern: '^https://' }
+        types:
+          type: array
+          minItems: 1
+          maxItems: 64
+          uniqueItems: true
+          items: { type: string, pattern: '^(\*|[a-z_]+\.\*|[a-z_]+\.[a-z_]+)$' }
+    Crochet:
+      type: object
+      required: [id, url, types, etat, creeLe]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        url: { type: string }
+        types: { type: array, items: { type: string } }
+        etat: { enum: [ACTIF, DESACTIVE] }
+        creeLe: { $ref: '#/components/schemas/Horodatage' }
+    Evenement:
+      description: API-06 — message du flux temps réel et corps d'un crochet.
+      type: object
+      required: [id, type, organisationId, survenuLe, donnees]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        type: { type: string, pattern: '^[a-z]+\.[a-z_]+$' }
+        organisationId: { $ref: '#/components/schemas/Uuid' }
+        agregat:
+          type: object
+          required: [type, id]
+          properties:
+            type: { type: string }
+            id: { $ref: '#/components/schemas/Uuid' }
+        sequence: { type: integer, minimum: 1 }
+        survenuLe: { $ref: '#/components/schemas/Horodatage' }
+        donnees: { type: object }

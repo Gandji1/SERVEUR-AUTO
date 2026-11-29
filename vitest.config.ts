@@ -1,9 +1,16 @@
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
+  // Les tests exercent les SOURCES des contrats, jamais une compilation (dist) qui pourrait être périmée ;
+  // la couverture leur est donc attribuée.
+  resolve: {
+    alias: { '@souverainnet/contracts': new URL('./contracts/src/index.ts', import.meta.url).pathname },
+  },
+  // ADR-12 : NestJS utilise les décorateurs historiques de TypeScript et leurs métadonnées d'injection.
+  oxc: { decorator: { legacy: true, emitDecoratorMetadata: true } },
   test: {
     include: ['tests/**/*.test.ts'],
-    globalSetup: ['tests/integration/pg-global.ts'],
+    globalSetup: ['tests/integration/pg-global.ts', 'tests/integration/valkey-global.ts'],
     exclude: ['tests/kit/**', 'node_modules/**'],
     environment: 'node',
     // Les tests de porte (tests/depot) appellent de vrais outils (tsc, eslint, gitleaks, osv-scanner, syft).

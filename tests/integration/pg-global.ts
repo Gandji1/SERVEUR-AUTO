@@ -37,7 +37,7 @@ export default function setup(projet: TestProject): () => void {
       image,
       'bash',
       '-c',
-      'echo essai > /tmp/pw && initdb -D /tmp/d -U postgres --auth-local=trust --auth-host=scram-sha-256 --pwfile=/tmp/pw >/dev/null && echo "host all all 0.0.0.0/0 scram-sha-256" >> /tmp/d/pg_hba.conf && exec postgres -D /tmp/d -c listen_addresses="*" -c timezone=UTC -c fsync=on',
+      'echo essai > /tmp/pw && initdb -D /tmp/d -U postgres --encoding=UTF8 --locale=C --auth-local=trust --auth-host=scram-sha-256 --pwfile=/tmp/pw >/dev/null && echo "host all all 0.0.0.0/0 scram-sha-256" >> /tmp/d/pg_hba.conf && exec postgres -D /tmp/d -c listen_addresses="*" -c timezone=UTC -c fsync=on',
     ],
     { stdio: 'ignore' },
   );

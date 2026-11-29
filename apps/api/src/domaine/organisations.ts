@@ -1,4 +1,5 @@
 import type { Client } from '../donnees/base.js';
+import { ErreurMetier } from './erreurs.js';
 import { auditer } from '../donnees/audit.js';
 import { enregistrerEvenement } from '../donnees/evenements.js';
 
@@ -10,10 +11,16 @@ export interface Contexte {
 
 /** ADM-13 : l'état, son événement (version 1) et l'audit sont écrits dans la transaction de l'appelant. */
 export async function creerOrganisation(c: Client, x: Contexte, identifiant: string, nom: string): Promise<string> {
-  const r = await c.query<{ id: string; version: string }>(
-    'INSERT INTO organisations (identifiant, nom) VALUES ($1, $2) RETURNING id, version',
-    [identifiant, nom],
-  );
+  const r = await c
+    .query<{ id: string; version: string }>(
+      'INSERT INTO organisations (identifiant, nom) VALUES ($1, $2) RETURNING id, version',
+      [identifiant, nom],
+    )
+    .catch((e: unknown) => {
+      if ((e as { constraint?: string }).constraint === 'organisations_identifiant')
+        throw new ErreurMetier('ORGANIZATION_IDENTIFIER_TAKEN', 409, `identifiant déjà pris : ${identifiant}`);
+      throw e;
+    });
   const l = r.rows[0];
   if (!l) throw new Error('organisation non créée');
   await enregistrerEvenement(c, {
@@ -23,6 +30,7 @@ export async function creerOrganisation(c: Client, x: Contexte, identifiant: str
     type: 'organisation.creee',
     donnees: { identifiant, nom },
     correlation: x.correlation,
+    organisationId: l.id,
   });
   await auditer(c, {
     auteur: x.auteur,
@@ -56,8 +64,9 @@ export async function changerEtatOrganisation(
     [id],
   );
   const etat = avant.rows[0]?.etat;
-  if (etat === undefined) throw new Error('organisation introuvable');
-  if (!TRANSITIONS[etat].includes(vers)) throw new Error(`transition interdite ${etat} → ${vers}`);
+  if (etat === undefined) throw new ErreurMetier('ORGANIZATION_NOT_FOUND', 404, 'organisation introuvable');
+  if (!TRANSITIONS[etat].includes(vers))
+    throw new ErreurMetier('TRANSITION_FORBIDDEN', 409, `transition interdite ${etat} → ${vers}`);
   const r = await c.query<{ version: string }>(
     `UPDATE organisations SET etat = $2, version = version + 1, supprime_le = CASE WHEN $2 = 'SUPPRIMEE' THEN now() END
       WHERE id = $1 RETURNING version`,
@@ -71,6 +80,7 @@ export async function changerEtatOrganisation(
     type: `organisation.${vers.toLowerCase()}`,
     donnees: { avant: etat, apres: vers },
     correlation: x.correlation,
+    organisationId: id,
   });
   await auditer(c, {
     auteur: x.auteur,

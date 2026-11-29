@@ -681,7 +681,7 @@ describe('Défauts de la quatrième vérification — non-régression', () => {
       'utilisateurs CASCADE',
       'appartenances',
       'jetons_inscription',
-      'evenements_sortants',
+      'evenements_sortants CASCADE',
     ])
       await expect(proprietaire.query(`TRUNCATE ${table}`), table).rejects.toThrow('suppression logique seulement');
   });
@@ -803,5 +803,379 @@ describe('Défauts de la quatrième vérification — non-régression', () => {
       [u],
     );
     expect(r.rows[0]?.n).toBe(1);
+  });
+});
+
+describe('Défauts de la cinquième vérification — non-régression', () => {
+  /** Crée, en propriétaire, une ligne de chaque agrégat avec son événement ; renvoie table → identifiant. */
+  async function lignes(): Promise<Record<string, string>> {
+    return transaction(proprietaire, async (c) => {
+      const ev = async (type: string, id: string, org: string | null = null): Promise<string> => {
+        const r = await c.query<{ id: string }>(
+          "INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation, organisation_id) VALUES ($1, $2, 1, replace($1, '_', '') || '.essai', '{}', 'x', $3) RETURNING id",
+          [type, id, org],
+        );
+        return r.rows[0]?.id ?? '';
+      };
+      const un = async (sql: string, p: unknown[]): Promise<string> =>
+        (await c.query<{ id: string }>(sql, p)).rows[0]?.id ?? '';
+      const ident = `cinq-${randomBytes(4).toString('hex')}`;
+      const org = await un('INSERT INTO organisations (identifiant, nom) VALUES ($1, $1) RETURNING id', [ident]);
+      await ev('organisation', org, org);
+      const u = await un("INSERT INTO utilisateurs (sujet_oidc, realm) VALUES ($1, 'plateforme') RETURNING id", [
+        ident,
+      ]);
+      await ev('utilisateur', u);
+      const d = await un(
+        "INSERT INTO domaines (etiquette, extension, organisation_id, etat) VALUES ($1, 'bni', $2, 'ACTIF') RETURNING id",
+        [ident, org],
+      );
+      await ev('nom', d, org);
+      const j = await un(
+        "INSERT INTO jetons_inscription (jeton_empreinte, region, roles, expire_le) VALUES ($1, 'mere', '{wrk}', now() + interval '1 hour') RETURNING id",
+        [randomBytes(32)],
+      );
+      await ev('jeton', j);
+      const t = await un("INSERT INTO taches (organisation_id, type) VALUES ($1, 'essai.identite') RETURNING id", [
+        org,
+      ]);
+      await ev('tache', t, org);
+      const ja = await un(
+        "INSERT INTO jetons_api (organisation_id, cree_par, nom, portees, empreinte, expire_le) VALUES ($1, $2, 'n', '{taches:lire}', $3, now() + interval '1 day') RETURNING id",
+        [org, u, randomBytes(32)],
+      );
+      await ev('jeton_api', ja, org);
+      const k = await un(
+        "INSERT INTO crochets (organisation_id, url, types) VALUES ($1, 'https://exemple.bni/c', '{*}') RETURNING id",
+        [org],
+      );
+      const e = await ev('crochet', k, org);
+      const l = await un('INSERT INTO livraisons_crochet (crochet_id, evenement_id) VALUES ($1, $2) RETURNING id', [
+        k,
+        e,
+      ]);
+      return {
+        organisations: org,
+        utilisateurs: u,
+        domaines: d,
+        jetons_inscription: j,
+        taches: t,
+        jetons_api: ja,
+        crochets: k,
+        livraisons_crochet: l,
+        evenements_sortants: e,
+      };
+    });
+  }
+
+  it('ADM-11 : identifiant et date de création immuables sur chaque table, même au propriétaire ; l’application n’a aucun droit sur ces colonnes', async () => {
+    const ids = await lignes();
+    for (const [table, id] of Object.entries(ids)) {
+      if (table === 'evenements_sortants') continue;
+      await expect(proprietaire.query(`UPDATE ${table} SET id = uuidv7() WHERE id = $1`, [id]), table).rejects.toThrow(
+        'identité immuable',
+      );
+      await expect(
+        proprietaire.query(`UPDATE ${table} SET cree_le = now() - interval '1 day' WHERE id = $1`, [id]),
+        table,
+      ).rejects.toThrow('identité immuable');
+      await expect(pool.query(`UPDATE ${table} SET id = uuidv7() WHERE id = $1`, [id]), table).rejects.toThrow(
+        'permission denied',
+      );
+      await expect(pool.query(`UPDATE ${table} SET cree_le = now() WHERE id = $1`, [id]), table).rejects.toThrow(
+        'permission denied',
+      );
+    }
+  });
+
+  it('ADM-11 : DELETE et TRUNCATE refusés au propriétaire sur toutes les tables de l’état et de l’historique', async () => {
+    await lignes();
+    const tables = [
+      'organisations',
+      'utilisateurs',
+      'appartenances',
+      'domaines',
+      'jetons_inscription',
+      'evenements_sortants',
+      'taches',
+      'jetons_api',
+      'crochets',
+      'livraisons_crochet',
+      'journal_audit',
+    ];
+    for (const t of tables) {
+      await expect(proprietaire.query(`DELETE FROM ${t}`), t).rejects.toThrow(
+        t === 'journal_audit' ? 'ajout seul' : 'suppression logique seulement',
+      );
+      await expect(proprietaire.query(`TRUNCATE ${t} CASCADE`), t).rejects.toThrow(
+        t === 'journal_audit' ? 'ajout seul' : 'suppression logique seulement',
+      );
+    }
+  });
+
+  it('ADM-11 : la date de création n’est jamais fournie (forcée à l’instant) ; un UUID v7 daté d’un autre instant est refusé', async () => {
+    const r = await transaction(pool, async (c) => {
+      const o = await c.query<{ id: string; cree_le: Date }>(
+        "INSERT INTO organisations (identifiant, nom, cree_le) VALUES ('adm-antidate', 'adm-antidate', '1990-01-01') RETURNING id, cree_le",
+      );
+      const l = o.rows[0];
+      if (!l) throw new Error('rien');
+      await c.query(
+        "INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation) VALUES ('organisation', $1, 1, 'organisation.creee', '{}', 'x')",
+        [l.id],
+      );
+      return l;
+    }).catch((e: unknown) => e);
+    // Le rôle applicatif n'a pas même le droit d'écrire cree_le ; le propriétaire voit sa valeur remplacée.
+    expect(String(r)).toContain('permission denied');
+    const p = await transaction(proprietaire, async (c) => {
+      const o = await c.query<{ id: string; cree_le: Date }>(
+        "INSERT INTO organisations (identifiant, nom, cree_le) VALUES ('adm-antidate', 'adm-antidate', '1990-01-01') RETURNING id, cree_le",
+      );
+      const l = o.rows[0];
+      if (!l) throw new Error('rien');
+      await c.query(
+        "INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation) VALUES ('organisation', $1, 1, 'organisation.creee', '{}', 'x')",
+        [l.id],
+      );
+      return l;
+    });
+    expect(Math.abs(p.cree_le.getTime() - Date.now())).toBeLessThan(60_000);
+    for (const id of [
+      '00000000-0001-7000-8000-000000000001',
+      `${(Date.now() + 3_600_000)
+        .toString(16)
+        .padStart(12, '0')
+        .replace(/^(.{8})(.{4})$/, '$1-$2')}-7000-8000-000000000001`,
+    ])
+      await expect(
+        proprietaire.query("INSERT INTO organisations (id, identifiant, nom) VALUES ($1, 'adm-1970', 'adm-1970')", [
+          id,
+        ]),
+        id,
+      ).rejects.toThrow('daté hors de l');
+  });
+
+  it('ADM-13 : une insertion de jeton d’inscription en version 2 est refusée, même avec son événement', async () => {
+    await expect(
+      transaction(pool, async (c) => {
+        const r = await c.query<{ id: string }>(
+          "INSERT INTO jetons_inscription (jeton_empreinte, region, roles, expire_le, version) VALUES ($1, 'mere', '{wrk}', now(), 2) RETURNING id",
+          [randomBytes(32)],
+        );
+        await c.query(
+          "INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation) VALUES ('jeton', $1, 2, 'jeton.essai', '{}', 'x')",
+          [r.rows[0]?.id],
+        );
+      }),
+    ).rejects.toThrow('commence en version 1');
+  });
+
+  it('ADM-13 et ADM-01 : leurres — un événement sans nouvelle version, ou celui d’un autre utilisateur, n’autorise pas un rôle', async () => {
+    const creerUtilisateur = async (): Promise<string> => {
+      const u = randomUUIDv7();
+      await transaction(pool, async (c) => {
+        await c.query("INSERT INTO utilisateurs (id, sujet_oidc, realm) VALUES ($1, $2, 'plateforme')", [u, `s-${u}`]);
+        await c.query(
+          "INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation) VALUES ('utilisateur', $1, 1, 'utilisateur.cree', '{}', 'x')",
+          [u],
+        );
+      });
+      return u;
+    };
+    const u = await creerUtilisateur();
+    const autre = await creerUtilisateur();
+    // Leurre 1 : événement de séquence 2 sans que l'utilisateur passe en version 2.
+    await expect(
+      transaction(pool, async (c) => {
+        await c.query(
+          "INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation) VALUES ('utilisateur', $1, 2, 'utilisateur.role', '{}', 'x')",
+          [u],
+        );
+        await c.query("INSERT INTO appartenances (utilisateur_id, role) VALUES ($1, 'super_administrateur')", [u]);
+      }),
+    ).rejects.toThrow('sans nouvelle version de l');
+    // Leurre 2 : nouvelle version et événement d'un AUTRE utilisateur dans la même transaction.
+    await expect(
+      transaction(pool, async (c) => {
+        await c.query('UPDATE utilisateurs SET version = 2 WHERE id = $1', [autre]);
+        await c.query(
+          "INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation) VALUES ('utilisateur', $1, 2, 'utilisateur.role', '{}', 'x')",
+          [autre],
+        );
+        await c.query("INSERT INTO appartenances (utilisateur_id, role) VALUES ($1, 'super_administrateur')", [u]);
+      }),
+    ).rejects.toThrow('sans nouvelle version de l');
+    const r = await pool.query<{ n: number }>(
+      'SELECT count(*)::int AS n FROM appartenances WHERE utilisateur_id = $1',
+      [u],
+    );
+    expect(r.rows[0]?.n).toBe(0);
+  });
+
+  it('ADM-11 et ADM-13 : un rôle se retire logiquement, avec une version de l’utilisateur ; ni restauration, ni changement, ni suppression', async () => {
+    const u = randomUUIDv7();
+    await transaction(pool, async (c) => {
+      await c.query("INSERT INTO utilisateurs (id, sujet_oidc, realm) VALUES ($1, $2, 'plateforme')", [u, `s-${u}`]);
+      await c.query(
+        "INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation) VALUES ('utilisateur', $1, 1, 'utilisateur.cree', '{}', 'x')",
+        [u],
+      );
+      await c.query("INSERT INTO appartenances (utilisateur_id, role) VALUES ($1, 'auditeur')", [u]);
+    });
+    await expect(
+      transaction(pool, (c) => c.query('UPDATE appartenances SET supprime_le = now() WHERE utilisateur_id = $1', [u])),
+    ).rejects.toThrow('sans nouvelle version de l');
+    await transaction(pool, async (c) => {
+      await c.query('UPDATE utilisateurs SET version = 2 WHERE id = $1', [u]);
+      await c.query(
+        "INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation) VALUES ('utilisateur', $1, 2, 'utilisateur.role_retire', '{}', 'x')",
+        [u],
+      );
+      await c.query('UPDATE appartenances SET supprime_le = now() WHERE utilisateur_id = $1', [u]);
+    });
+    await expect(
+      proprietaire.query('UPDATE appartenances SET supprime_le = NULL WHERE utilisateur_id = $1', [u]),
+    ).rejects.toThrow('ne se modifie que par son retrait');
+    await expect(
+      proprietaire.query("UPDATE appartenances SET role = 'super_administrateur' WHERE utilisateur_id = $1", [u]),
+    ).rejects.toThrow('ne se modifie que par son retrait');
+    await expect(
+      pool.query("UPDATE appartenances SET role = 'super_administrateur' WHERE utilisateur_id = $1", [u]),
+    ).rejects.toThrow('permission denied');
+    await expect(proprietaire.query('DELETE FROM appartenances WHERE utilisateur_id = $1', [u])).rejects.toThrow(
+      'suppression logique seulement',
+    );
+  });
+
+  it('ADM-12 (I automatisé) : toute colonne de texte, tableau ou JSON porte le contrôle de secret ou une énumération', async () => {
+    const r = await proprietaire.query<{ t: string; c: string }>(
+      `SELECT c.table_name AS t, c.column_name AS c FROM information_schema.columns c
+         JOIN information_schema.tables t ON t.table_name = c.table_name AND t.table_schema = c.table_schema AND t.table_type = 'BASE TABLE'
+        WHERE c.table_schema = 'public' AND c.table_name <> 'schema_migrations'
+          AND (c.data_type IN ('text', 'jsonb', 'json', 'character varying', 'ARRAY'))`,
+    );
+    expect(r.rows.length).toBeGreaterThan(20);
+    const nonCouvertes: string[] = [];
+    for (const { t, c } of r.rows) {
+      const k = await proprietaire.query<{ d: string }>(
+        `SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conrelid = $1::regclass AND contype = 'c'`,
+        [t],
+      );
+      const mot = new RegExp(`\\b${c}\\b`);
+      const couverte = k.rows.some(({ d }) => mot.test(d) && (/sans_secret\(/.test(d) || /= ANY \(ARRAY\[/.test(d)));
+      if (!couverte) nonCouvertes.push(`${t}.${c}`);
+    }
+    expect(nonCouvertes).toEqual([]);
+  });
+
+  it('ADM-12 : la base d’essai est en UTF8 et collation C, comme la grappe de production (manifeste CNPG)', async () => {
+    const r = await pool.query<{ e: string; c: string }>(
+      "SELECT current_setting('server_encoding') AS e, datcollate AS c FROM pg_database WHERE datname = current_database()",
+    );
+    expect(r.rows[0]).toEqual({ e: 'UTF8', c: 'C' });
+    const m = readFileSync(new URL('../../infra/platform/cnpg/grappe-mutualisee.yaml', import.meta.url), 'utf8');
+    expect(m).toMatch(/initdb:\s+encoding: UTF8\s+localeCollate: C\s+localeCType: C/);
+  });
+
+  const inserer = (donnees: unknown): Promise<unknown> =>
+    pool.query(
+      "INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation) VALUES ('organisation', uuidv7(), 1, 'organisation.essai', $1, 'x')",
+      [JSON.stringify(donnees)],
+    );
+
+  it('ADM-12 : clés à caractères non ASCII, invisibles ou combinants — refusées par construction', async () => {
+    for (const k of [
+      'p⁦assword',
+      'pa͏ssword',
+      'p᠎assword',
+      'pas\u{e0020}sword',
+      'paśsword',
+      '\u{1d429}assword',
+      'pɑssword',
+      'seㅤcret',
+      's ecret',
+      'clé_privée',
+      'cléApi',
+      'échéance',
+      'mot de passe',
+    ])
+      await expect(inserer({ [k]: 'x' }), k).rejects.toThrow('evenements_sans_secret');
+  });
+
+  it('ADM-12 : secrets reconnus sous un nom anodin, et noms de secret supplémentaires', async () => {
+    const refuses: unknown[] = [
+      { dsn: 'postgres://admin:hunter2@db' },
+      { h: 'Basic dXNlcjpodW50ZXIy' },
+      { k: ['-----BEGIN', 'PGP PRIVATE KEY BLOCK-----'].join(' ') },
+      { k: `github_pat_${'a'.repeat(50)}` },
+      { k: `sk-${'a'.repeat(30)}` },
+      { [`eyJ${'a'.repeat(10)}.${'b'.repeat(10)}.${'c'.repeat(10)}`]: 1 },
+      { Passwort: 'x' },
+      { pw: 'x' },
+      { userPwd: 'x' },
+      { password_id: 'hunter2' },
+      { jetons_max: 'hunter2' },
+      { secret_ref: 'hunter2' },
+      { secret_ref: 'sops:postgres://a:b@c' },
+      { tsig_nom: 'x' },
+    ];
+    for (const d of refuses) await expect(inserer(d), JSON.stringify(d)).rejects.toThrow('evenements_sans_secret');
+  });
+
+  it('ADM-12 : métadonnées de secret au bon type et mots voisins admis (pas de faux positif)', async () => {
+    const admis: unknown[] = [
+      { jeton_id: randomUUIDv7() },
+      { jetons_max: 10 },
+      { secret_ref: 'sops:clusters/mere/pg.yaml#app' },
+      { tokens_par_minute: 60 },
+      { secretariat: 'accueil' },
+      { cookie_consentement: true },
+      { allowPassThrough: true },
+      { userPassage: 'x' },
+      { passerelle: 'p' },
+      { bypass: 'x' },
+      { passeport: 'x' },
+      { token_expiration: '2026-12-01T00:00:00.000Z' },
+      { portees: ['taches:lire'] },
+      { cle_empreinte: 'a'.repeat(64) },
+      { motif: 'Basic configuration' },
+      { password: '[masqué]' },
+    ];
+    for (const d of admis) await inserer(d);
+  });
+
+  it('ADM-12 : un secret reconnaissable est refusé dans chaque colonne de texte libre', async () => {
+    const jwt = `eyJ${'a'.repeat(12)}.${'b'.repeat(12)}.${'c'.repeat(12)}`;
+    const essais: [string, string, unknown[]][] = [
+      ['organisations.nom', "INSERT INTO organisations (identifiant, nom) VALUES ('adm-nom-jwt', $1)", [jwt]],
+      ['utilisateurs.sujet_oidc', "INSERT INTO utilisateurs (sujet_oidc, realm) VALUES ($1, 'plateforme')", [jwt]],
+      [
+        'jetons_inscription.region',
+        "INSERT INTO jetons_inscription (jeton_empreinte, region, roles, expire_le) VALUES ($2, $1, '{wrk}', now())",
+        [jwt, randomBytes(32)],
+      ],
+      [
+        'jetons_inscription.roles',
+        "INSERT INTO jetons_inscription (jeton_empreinte, region, roles, expire_le) VALUES ($2, 'mere', ARRAY[$1], now())",
+        [jwt, randomBytes(32)],
+      ],
+      [
+        'domaines.extension',
+        "INSERT INTO domaines (etiquette, extension, etat) VALUES ('adm', $1, 'DISPONIBLE')",
+        [jwt],
+      ],
+      [
+        'idempotence.cle',
+        "INSERT INTO idempotence (portee_empreinte, cle, corps_empreinte, etat, reserve_jusqu_a, detenteur) VALUES ('\\x01', $1, '\\x02', 'EN_COURS', now(), uuidv7())",
+        [jwt],
+      ],
+      [
+        'evenements_sortants.agregat_type',
+        "INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation) VALUES ($1, uuidv7(), 1, 'a.b', '{}', 'x')",
+        [jwt],
+      ],
+    ];
+    for (const [col, sql, p] of essais) await expect(pool.query(sql, p), col).rejects.toThrow('check constraint');
   });
 });

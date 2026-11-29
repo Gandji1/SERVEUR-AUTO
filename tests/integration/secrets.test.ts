@@ -1,0 +1,196 @@
+/**
+ * ADM-12 — les règles de secrets existent en double : TypeScript (apps/api/src/donnees/secrets.ts, masquage
+ * avant stockage) et SQL (fonction sans_secret, contrôle en base). Ce test de propriétés, sur PostgreSQL 18.6
+ * réel en UTF8, prouve qu'elles rendent le même verdict, et que tout document masqué est admis par la base.
+ */
+import fc from 'fast-check';
+import type pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  ABREVIATIONS_FINALES,
+  CleRefusee,
+  masquerSecrets,
+  METADONNEES,
+  NOMS_SECRETS,
+  sansSecret,
+} from '../../apps/api/src/donnees/secrets.js';
+import { baseDeTest } from './base.js';
+
+const graine = Number(process.env['FC_SEED']);
+let pool: pg.Pool;
+let fermer: () => Promise<void>;
+beforeAll(async () => ({ pool, fermer } = await baseDeTest()), 120_000);
+afterAll(async () => fermer());
+
+const MOTS = [
+  'password',
+  'Passwort',
+  'pass',
+  'pwd',
+  'pw',
+  'mdp',
+  'secret',
+  'secretariat',
+  'token',
+  'tokens',
+  'jeton',
+  'cookie',
+  'api',
+  'key',
+  'private',
+  'cle',
+  'privee',
+  'mot',
+  'de',
+  'passe',
+  'client',
+  'access',
+  'tsig',
+  'bearer',
+  'id',
+  'ref',
+  'max',
+  'minute',
+  'par',
+  'empreinte',
+  'expiration',
+  'consentement',
+  'portees',
+  'nom',
+  'etat',
+  'user',
+  'allow',
+  'through',
+  'passage',
+  'passerelle',
+  'by',
+  'version',
+  'actif',
+  'hash',
+  'scopes',
+  'x',
+];
+const SEPARATEURS = ['_', '-', '.', ''];
+const cle = fc.oneof(
+  fc
+    .tuple(
+      fc.array(fc.constantFrom(...MOTS), { minLength: 1, maxLength: 4 }),
+      fc.constantFrom(...SEPARATEURS),
+      fc.boolean(),
+    )
+    .map(([m, sep, camel]) =>
+      camel ? m.map((w, i) => (i === 0 ? w : w.charAt(0).toUpperCase() + w.slice(1))).join('') : m.join(sep || '_'),
+    ),
+  fc.string({ unit: 'grapheme', minLength: 1, maxLength: 12 }),
+  fc.constantFrom('pаssword', 'pass​word', 'clé_privée', 'ABCDef', 'APIKey', 'XMLHttpToken', 'a'.repeat(65)),
+);
+// En-tête de clé privée composé à l'exécution (convention du kit, tests/kit/test_kit.py) : ce n'est pas une clé.
+const ENTETE_CLE = ['-----BEGIN', 'RSA PRIVATE KEY-----'].join(' ');
+const SECRETS = [
+  `eyJ${'a'.repeat(10)}.${'b'.repeat(10)}.${'c'.repeat(10)}`,
+  'Bearer abcdefghijklmnopqrstu',
+  'Basic dXNlcjpwYXNz',
+  'Basic configuration',
+  'postgres://u:p@h/db',
+  ENTETE_CLE,
+  `ghp_${'a'.repeat(36)}`,
+  `sk-${'z'.repeat(24)}`,
+  `snk_${'0'.repeat(72)}`,
+  '[masqué]',
+  'sops:chemin/fichier.yaml#cle',
+  'a'.repeat(64),
+  '2026-11-29T10:00:00.000Z',
+  '0190a000-0000-7000-8000-000000000001',
+  'taches:lire',
+];
+const scalaire = fc.oneof(
+  fc.constantFrom(...SECRETS),
+  fc.string({ maxLength: 20 }).filter((s) => !s.includes('\u0000')),
+  fc.integer(),
+  fc.boolean(),
+  fc.constant(null),
+);
+const { doc } = fc.letrec<{ doc: unknown }>((tie) => ({
+  doc: fc.oneof(
+    { depthSize: 'small' },
+    scalaire,
+    fc.array(tie('doc'), { maxLength: 3 }),
+    fc.dictionary(cle, tie('doc'), { maxKeys: 4 }).map((o) => ({ ...o })),
+  ),
+}));
+
+async function verdictsSql(docs: readonly unknown[]): Promise<boolean[]> {
+  const r = await pool.query<{ ok: boolean }>(
+    'SELECT sans_secret(d) AS ok FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS t(d, n) ORDER BY n',
+    [JSON.stringify(docs)],
+  );
+  return r.rows.map((l) => l.ok);
+}
+
+const echantillon = (n: number, g: number): unknown[] =>
+  fc.sample(doc, { numRuns: n, seed: g }).filter((d) => !JSON.stringify(d).includes('\\u0000'));
+
+describe('ADM-12 — règles jumelles TypeScript et SQL', () => {
+  it('ADM-12 : sur 600 documents générés, sansSecret (TypeScript) et sans_secret (SQL) rendent le même verdict', async () => {
+    const docs = echantillon(600, graine);
+    const sql = await verdictsSql(docs);
+    const ecarts = docs.filter((d, i) => sansSecret(d) !== sql[i]).map((d) => JSON.stringify(d));
+    expect(ecarts).toEqual([]);
+    // Le générateur produit bien les deux verdicts (sinon le test serait vide de sens).
+    expect(sql.filter(Boolean).length).toBeGreaterThan(50);
+    expect(sql.filter((v) => !v).length).toBeGreaterThan(50);
+  });
+
+  it('ADM-12 : corpus exhaustif — chaque nom de secret × chaque métadonnée × chaque type de valeur, même verdict', async () => {
+    const valeurs: unknown[] = [
+      ...SECRETS,
+      0,
+      3.5,
+      true,
+      false,
+      null,
+      [],
+      ['taches:lire'],
+      ['0190a000-0000-7000-8000-000000000001'],
+      { a: 1 },
+    ];
+    const noms = [
+      ...NOMS_SECRETS,
+      ...ABREVIATIONS_FINALES,
+      'api_key',
+      'motDePasse',
+      'clientSecret',
+      'accessKey',
+      'cle_privee',
+    ];
+    const docs: unknown[] = [];
+    for (const n of noms)
+      for (const m of ['', ...Object.keys(METADONNEES), 'nom', 'type'])
+        for (const v of valeurs)
+          docs.push(
+            { [m === '' ? n : `${n}_${m}`]: v },
+            { [m === '' ? n : `${n}${m.charAt(0).toUpperCase()}${m.slice(1)}`]: v },
+          );
+    expect(docs.length).toBeGreaterThan(10_000);
+    const sql = await verdictsSql(docs);
+    const ecarts = docs.filter((d, i) => sansSecret(d) !== sql[i]).map((d) => JSON.stringify(d));
+    expect(ecarts.slice(0, 20)).toEqual([]);
+  });
+
+  it('ADM-12 : tout document masqué est admis par la base ; une clé invalide est refusée, jamais masquée', async () => {
+    const masques: unknown[] = [];
+    let refusees = 0;
+    for (const d of echantillon(600, graine + 1)) {
+      try {
+        masques.push(masquerSecrets(d));
+      } catch (e) {
+        expect(e).toBeInstanceOf(CleRefusee);
+        expect(sansSecret(d)).toBe(false);
+        refusees++;
+      }
+    }
+    expect(refusees).toBeGreaterThan(0);
+    for (const m of masques) expect(sansSecret(m), JSON.stringify(m)).toBe(true);
+    expect((await verdictsSql(masques)).every(Boolean)).toBe(true);
+  });
+});

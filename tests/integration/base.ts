@@ -21,7 +21,17 @@ export async function baseDeTest(): Promise<{
   const admin = new pg.Client({ connectionString: inject('pgUrl') });
   await admin.connect();
   const nom = `t_${randomBytes(6).toString('hex')}`;
-  await admin.query(`CREATE DATABASE ${nom}`);
+  // Plusieurs fichiers de test créent leur base en même temps : PostgreSQL refuse alors la copie de template1
+  // encore ouverte par une autre création (55006). Reprise bornée, jamais silencieuse au-delà.
+  for (let essai = 1; ; essai++) {
+    try {
+      await admin.query(`CREATE DATABASE ${nom}`);
+      break;
+    } catch (e) {
+      if ((e as { code?: string }).code !== '55006' || essai >= 20) throw e;
+      await new Promise((ok) => setTimeout(ok, 100 * essai));
+    }
+  }
   const url = inject('pgUrl').replace(/\/postgres$/, `/${nom}`);
   const proprietaire = creerPool(url);
   await migrer(proprietaire, MIGRATIONS);

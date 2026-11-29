@@ -19,6 +19,9 @@ export interface Portee {
   readonly operation: string;
 }
 
+/** E-22 : une réponse est conservée 24 h ; au-delà, la clé peut resservir. */
+export const CONSERVATION_S = 24 * 3600;
+
 const empreinte = (v: unknown): Buffer => createHash('sha256').update(canonique(v)).digest();
 
 /**
@@ -45,10 +48,12 @@ export async function executerUneFois<T>(
       `INSERT INTO idempotence (portee_empreinte, cle, corps_empreinte, etat, reserve_jusqu_a, detenteur)
        VALUES ($1, $2, $3, 'EN_COURS', now() + make_interval(secs => $4), $5)
        ON CONFLICT (portee_empreinte, cle) DO UPDATE SET corps_empreinte = EXCLUDED.corps_empreinte,
-         reserve_jusqu_a = EXCLUDED.reserve_jusqu_a, detenteur = EXCLUDED.detenteur
-       WHERE idempotence.etat = 'EN_COURS' AND idempotence.reserve_jusqu_a < now()
+         reserve_jusqu_a = EXCLUDED.reserve_jusqu_a, detenteur = EXCLUDED.detenteur, etat = 'EN_COURS',
+         statut = NULL, reponse = NULL, cree_le = now()
+       WHERE (idempotence.etat = 'EN_COURS' AND idempotence.reserve_jusqu_a < now())
+          OR (idempotence.etat = 'TERMINEE' AND idempotence.cree_le < now() - make_interval(secs => $6))
        RETURNING cle`,
-      [p, cle, corpsE, reservationS, detenteur],
+      [p, cle, corpsE, reservationS, detenteur, CONSERVATION_S],
     );
     if (ins.rowCount === 1) return undefined;
     const r = await c.query<{ corps_empreinte: Buffer; etat: string; statut: number; reponse: T }>(
@@ -84,4 +89,14 @@ export async function executerUneFois<T>(
       .catch(() => undefined);
     throw e;
   }
+}
+
+/** E-22 : purge des réponses de plus de 24 h et des réservations abandonnées. Renvoie le nombre de lignes. */
+export async function purgerIdempotence(pool: pg.Pool): Promise<number> {
+  const r = await pool.query(
+    `DELETE FROM idempotence WHERE (etat = 'TERMINEE' AND cree_le < now() - make_interval(secs => $1))
+        OR (etat = 'EN_COURS' AND reserve_jusqu_a < now() - make_interval(secs => $1))`,
+    [CONSERVATION_S],
+  );
+  return r.rowCount ?? 0;
 }

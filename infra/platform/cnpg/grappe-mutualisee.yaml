@@ -9,6 +9,13 @@ spec:
   instances: 3
   imageName: ghcr.io/cloudnative-pg/postgresql:18.6
   primaryUpdateStrategy: unsupervised
+  # ADM-11, ADM-12 : base en UTF8, collation C (mêmes réglages que la base des tests d'intégration,
+  # tests/integration/pg-global.ts : les expressions régulières y jugent les caractères à l'identique).
+  bootstrap:
+    initdb:
+      encoding: UTF8
+      localeCollate: C
+      localeCType: C
   # DAT-03 : une réplique confirmée parmi deux ; sans elle, les écritures s'interrompent (INV-04).
   postgresql:
     synchronous:
@@ -17,6 +24,7 @@ spec:
       dataDurability: required
     parameters:
       password_encryption: scram-sha-256
+      timezone: UTC
       log_min_duration_statement: '1000'
       track_activity_query_size: '1024'
   affinity:

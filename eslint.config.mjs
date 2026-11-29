@@ -31,6 +31,11 @@ export default tseslint.config(
     },
   },
   {
+    // ADR-12 : les modules NestJS sont des classes vides portées par un décorateur (@Module).
+    files: ['apps/api/src/**/*.ts'],
+    rules: { '@typescript-eslint/no-extraneous-class': ['error', { allowWithDecorator: true }] },
+  },
+  {
     // Doublures de test (cibles, puits) : interfaces asynchrones implantées en mémoire.
     files: ['tests/**/*.ts'],
     rules: { '@typescript-eslint/require-await': 'off' },

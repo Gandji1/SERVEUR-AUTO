@@ -13,6 +13,8 @@ développement reste ouvert pour l'aperçu, et se verrouille à la fin. Règles 
 
 | Confort | Introduit | Contrôle en `prod` | État |
 |---|---|---|---|
+| Exceptions de sortie pour essai (`exceptionsPourEssai`, garde de sortie des crochets) : seule 127.0.0.1 est admise, par les tests d'intégration | T1-08, 2026-11-29 | `controlerConfig` refuse le démarrage en `prod` (test « le profil prod refuse les conforts de développement ») | bloqué en prod, testé |
+| Profil `dev` sans Valkey (limite de débit par instance) ni proxy de sortie (crochets en direct) | T1-08, 2026-11-29 | `controlerConfig` exige Valkey et le proxy de sortie (SVC-11) en `prod` (même test) | bloqué en prod, testé |
 | Données de démonstration et source temps réel simulée du panneau (`apps/web/src/donnees/demonstration.ts`), bandeau « Aperçu » | T1-10, 2026-11-28 | Remplacées par l'API au ticket T1-09 ; le build de production refusera ce module (test à écrire en T1-09) | ouvert |
 
 ## Verrous à poser au lot L6 (dette de sécurité connue)
@@ -25,3 +27,6 @@ développement reste ouvert pour l'aperçu, et se verrouille à la fin. Règles 
 | Base de failles osv-scanner servie hors ligne depuis le miroir interne | INV-01, autonomie de la construction | T3-11 |
 | Signature cosign de chaque image et de chaque lot de reconstruction | SEC-11, AUT-13 | T2-10, T3-11 |
 | Audit de sécurité par un tiers qualifié | SEC-08 | T6-02 |
+| Adresse cliente derrière la passerelle : l'API ne fait confiance à aucun en-tête X-Forwarded-For (`trustProxy: false`) ; derrière Caddy, la limitation anonyme par adresse porterait sur la passerelle. Déclarer les seules adresses des passerelles comme mandataires de confiance | API-05, PKI-08 | T2-05 |
+| Authentification OIDC (Keycloak, E-31) et matrice des droits (E-32) : d'ici là, seuls les jetons d'API authentifient ; une route sans portée déclarée est refusée | ADM-01, SEC-07 | T1-09 |
+| Propriétaire de la base en production : jamais superutilisateur (un superutilisateur peut `SET session_replication_role = replica` et contourner déclencheurs et contraintes) | ADM-11, ADM-12, ADM-13 | T2-03 |
