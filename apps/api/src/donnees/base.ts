@@ -4,6 +4,7 @@ export type Client = pg.PoolClient;
 
 export interface OptionsPool {
   readonly journal?: (e: Error) => void;
+  readonly max?: number;
 }
 
 /**
@@ -12,7 +13,12 @@ export interface OptionsPool {
  * (ADM-11). Une connexion coupée par la base est signalée au journal au lieu de faire tomber le processus.
  */
 export function creerPool(url: string, o: OptionsPool = {}): pg.Pool {
-  const pool = new pg.Pool({ connectionString: url, max: 10, statement_timeout: 15_000, options: '-c TimeZone=UTC' });
+  const pool = new pg.Pool({
+    connectionString: url,
+    max: o.max ?? 10,
+    statement_timeout: 15_000,
+    options: '-c TimeZone=UTC',
+  });
   const journal = o.journal ?? (() => undefined);
   pool.on('error', journal);
   pool.on('connect', (c) => c.on('error', journal));

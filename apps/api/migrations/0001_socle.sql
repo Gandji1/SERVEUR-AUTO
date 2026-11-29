@@ -3,7 +3,7 @@
 -- seules des références (*_ref) ou des empreintes (*_empreinte) (ADM-12).
 
 CREATE TABLE organisations (
-  id uuid PRIMARY KEY DEFAULT uuidv7() CHECK (uuid_extract_version(id) = 7),
+  id uuid PRIMARY KEY DEFAULT uuidv7() CHECK (coalesce(uuid_extract_version(id), 0) = 7),
   identifiant text NOT NULL CHECK (identifiant ~ '^[a-z0-9](?:[a-z0-9]|-(?!-)){0,61}[a-z0-9]$'),
   nom text NOT NULL CHECK (length(nom) BETWEEN 2 AND 200),
   etat text NOT NULL DEFAULT 'ACTIVE' CHECK (etat IN ('ACTIVE', 'SUSPENDUE', 'SUPPRIMEE')),
@@ -16,7 +16,7 @@ CREATE UNIQUE INDEX organisations_identifiant ON organisations (identifiant) WHE
 
 -- Les comptes vivent dans Keycloak (E-31) : la plateforme ne garde que le sujet OIDC et les appartenances.
 CREATE TABLE utilisateurs (
-  id uuid PRIMARY KEY DEFAULT uuidv7() CHECK (uuid_extract_version(id) = 7),
+  id uuid PRIMARY KEY DEFAULT uuidv7() CHECK (coalesce(uuid_extract_version(id), 0) = 7),
   sujet_oidc text NOT NULL UNIQUE,
   realm text NOT NULL CHECK (realm IN ('plateforme', 'locataires')),
   etat text NOT NULL DEFAULT 'ACTIF' CHECK (etat IN ('ACTIF', 'SUSPENDU')),
@@ -35,7 +35,7 @@ CREATE TABLE appartenances (
 CREATE UNIQUE INDEX appartenances_couple ON appartenances (utilisateur_id, coalesce(organisation_id, '00000000-0000-0000-0000-000000000000'::uuid), role);
 
 CREATE TABLE domaines (
-  id uuid PRIMARY KEY DEFAULT uuidv7() CHECK (uuid_extract_version(id) = 7),
+  id uuid PRIMARY KEY DEFAULT uuidv7() CHECK (coalesce(uuid_extract_version(id), 0) = 7),
   etiquette text NOT NULL CHECK (etiquette ~ '^(?=[a-z0-9-]*[a-z])[a-z0-9](?:[a-z0-9]|-(?!-)){0,61}[a-z0-9]$'),
   extension text NOT NULL,
   organisation_id uuid REFERENCES organisations (id),
@@ -51,8 +51,8 @@ CREATE TABLE domaines (
 CREATE UNIQUE INDEX domaines_nom_tenu ON domaines (etiquette, extension) WHERE etat <> 'DISPONIBLE' AND supprime_le IS NULL;
 
 CREATE TABLE jetons_inscription (
-  id uuid PRIMARY KEY DEFAULT uuidv7() CHECK (uuid_extract_version(id) = 7),
-  jeton_empreinte bytea NOT NULL UNIQUE,          -- SHA-256 du jeton ; le jeton n'est jamais stocké (ADM-12)
+  id uuid PRIMARY KEY DEFAULT uuidv7() CHECK (coalesce(uuid_extract_version(id), 0) = 7),
+  jeton_empreinte bytea NOT NULL UNIQUE CHECK (octet_length(jeton_empreinte) = 32),          -- SHA-256 du jeton ; le jeton n'est jamais stocké (ADM-12)
   region text NOT NULL,
   roles text[] NOT NULL,
   expire_le timestamptz NOT NULL,
@@ -77,7 +77,7 @@ CREATE TABLE idempotence (
 
 -- ADM-13 : un événement par version d'agrégat, écrit dans la transaction qui modifie l'état (modèle M3).
 CREATE TABLE evenements_sortants (
-  id uuid PRIMARY KEY DEFAULT uuidv7() CHECK (uuid_extract_version(id) = 7),
+  id uuid PRIMARY KEY DEFAULT uuidv7() CHECK (coalesce(uuid_extract_version(id), 0) = 7),
   agregat_type text NOT NULL,
   agregat_id uuid NOT NULL,
   sequence bigint NOT NULL CHECK (sequence >= 1),
@@ -87,6 +87,8 @@ CREATE TABLE evenements_sortants (
   correlation text NOT NULL,
   survenu_le timestamptz NOT NULL DEFAULT now(),
   publie_le timestamptz,
+  -- Transaction qui a écrit l'événement (identifiant de premier niveau, même dans un point de sauvegarde).
+  transaction_ecriture xid8 NOT NULL DEFAULT pg_current_xact_id(),
   UNIQUE (agregat_type, agregat_id, sequence)
 );
 CREATE INDEX evenements_a_publier ON evenements_sortants (agregat_type, agregat_id, sequence) WHERE publie_le IS NULL;
@@ -95,8 +97,10 @@ CREATE INDEX evenements_a_publier ON evenements_sortants (agregat_type, agregat_
 -- transaction ; contrôle différé à la validation.
 CREATE FUNCTION exiger_evenement() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  -- L'événement doit avoir été écrit dans CETTE transaction : un événement inséré à l'avance ne compte pas.
   IF NOT EXISTS (SELECT 1 FROM evenements_sortants
-                  WHERE agregat_type = TG_ARGV[0] AND agregat_id = NEW.id AND sequence = NEW.version) THEN
+                  WHERE agregat_type = TG_ARGV[0] AND agregat_id = NEW.id AND sequence = NEW.version
+                    AND transaction_ecriture = pg_current_xact_id()) THEN
     RAISE EXCEPTION 'ADM-13 : % % version % modifié sans événement', TG_ARGV[0], NEW.id, NEW.version USING ERRCODE = '23514';
   END IF;
   RETURN NULL;
@@ -107,6 +111,18 @@ CREATE CONSTRAINT TRIGGER domaines_evenement AFTER INSERT OR UPDATE ON domaines
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION exiger_evenement('nom');
 CREATE CONSTRAINT TRIGGER utilisateurs_evenement AFTER INSERT OR UPDATE ON utilisateurs
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION exiger_evenement('utilisateur');
+
+-- ADM-12 : aucun JSON stocké ne peut porter un secret en clair, même par écriture SQL directe : une clé qui
+-- désigne un secret doit valoir « [masqué] », et aucune valeur n'a la forme d'une clé privée, d'un JWT, d'un
+-- en-tête Bearer ou d'un jeton connu.
+CREATE FUNCTION sans_secret(j jsonb) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+  SELECT j IS NULL OR NOT (
+    jsonb_path_exists(j, 'strict $.** ? (@.type() == "object").keyvalue() ? (@.key like_regex "(mot_?de_?passe|password|passwd|secret|token|jeton|cle_?privee|private_?key|api_?key|cle_?api|credential|authorization|cookie|tsig|bearer)" flag "i" && @.value != "[masqué]")')
+    OR jsonb_path_exists(j, 'strict $.** ? (@.type() == "string" && (@ like_regex "-----BEGIN [A-Z ]*PRIVATE KEY-----" || @ like_regex "eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}" || @ like_regex "Bearer\\s+[^\\s]{16,}" flag "i" || @ like_regex "(ghp_|gho_|ghs_|AKIA|AGE-SECRET-KEY-1)[A-Za-z0-9]{16,}"))'));
+$$;
+ALTER TABLE organisations ADD CONSTRAINT organisations_sans_secret CHECK (sans_secret(quotas));
+ALTER TABLE evenements_sortants ADD CONSTRAINT evenements_sans_secret CHECK (sans_secret(donnees));
+ALTER TABLE idempotence ADD CONSTRAINT idempotence_sans_secret CHECK (sans_secret(reponse));
 
 -- ADM-13 : toute modification d'un agrégat produit exactement une nouvelle version (donc un événement) ;
 -- une insertion commence en version 1. Sans cela, la contrainte différée serait contournable.
@@ -138,7 +154,7 @@ CREATE TRIGGER utilisateurs_logique BEFORE DELETE ON utilisateurs FOR EACH STATE
 -- contenu canonique (jsonb) : ni interblocage entre écrivains, ni fourche sous isolation sérialisable.
 CREATE TABLE journal_audit (
   numero bigserial PRIMARY KEY,
-  id uuid NOT NULL DEFAULT uuidv7() UNIQUE CHECK (uuid_extract_version(id) = 7),
+  id uuid NOT NULL DEFAULT uuidv7() UNIQUE CHECK (coalesce(uuid_extract_version(id), 0) = 7),
   auteur text NOT NULL,
   action text NOT NULL,
   ressource text NOT NULL,
@@ -153,6 +169,7 @@ CREATE TABLE journal_audit (
   CHECK ((rang IS NULL) = (empreinte IS NULL) AND (rang IS NULL) = (contenu_scelle IS NULL))
 );
 CREATE INDEX journal_audit_a_sceller ON journal_audit (numero) WHERE rang IS NULL;
+ALTER TABLE journal_audit ADD CONSTRAINT journal_audit_sans_secret CHECK (sans_secret(avant) AND sans_secret(apres));
 
 CREATE FUNCTION journal_audit_immuable() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -206,7 +223,8 @@ GRANT SELECT, INSERT, UPDATE ON organisations, utilisateurs, domaines, jetons_in
 GRANT SELECT, INSERT ON appartenances TO souverain_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON idempotence TO souverain_app;
 -- Un événement enregistré est immuable ; seul son marquage de publication change.
-GRANT SELECT, INSERT, UPDATE (publie_le) ON evenements_sortants TO souverain_app;
+GRANT SELECT, UPDATE (publie_le) ON evenements_sortants TO souverain_app;
+GRANT INSERT (agregat_type, agregat_id, sequence, type, version, donnees, correlation) ON evenements_sortants TO souverain_app;
 -- Audit : insertion des seules colonnes de contenu ; rang, date et empreintes relèvent du scelleur.
 GRANT SELECT ON journal_audit TO souverain_app;
 GRANT INSERT (auteur, action, ressource, avant, apres, adresse) ON journal_audit TO souverain_app;

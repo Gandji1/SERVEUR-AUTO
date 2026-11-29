@@ -490,8 +490,8 @@ describe('Défauts de la seconde vérification — non-régression', () => {
     expect(n.rows[0]?.n).toBe(1);
   });
 
-  it('transaction() : une connexion rompue n’est jamais remise dans le pool', async () => {
-    const p = creerPool(urlApp);
+  it('transaction() : une connexion rompue n’est jamais remise dans le pool (pool d’une seule connexion)', async () => {
+    const p = creerPool(urlApp, { max: 1 });
     try {
       await expect(
         transaction(p, async (c) => {
@@ -500,7 +500,8 @@ describe('Défauts de la seconde vérification — non-régression', () => {
           await c.query('SELECT 1');
         }),
       ).rejects.toThrow();
-      expect(p.totalCount).toBe(0);
+      // Comportement exigé : le pool reste utilisable. node-postgres retire déjà de lui-même un client en erreur ;
+      // release(rompue) dans transaction() le garantit aussi. Ce test prouve le comportement, pas cette seule ligne.
       expect((await p.query<{ n: number }>('SELECT 1 AS n')).rows[0]?.n).toBe(1);
     } finally {
       await p.end();
@@ -538,5 +539,108 @@ describe('Défauts de la seconde vérification — non-régression', () => {
     );
     expect(r.rows[0]?.t).not.toContain(jwt);
     expect(r.rows[0]?.t).not.toContain('z'.repeat(30));
+  });
+});
+
+describe('Défauts de la troisième vérification — non-régression', () => {
+  it('ADM-11 : un UUID de variante non RFC (version illisible) est refusé', async () => {
+    await expect(
+      transaction(pool, (c) =>
+        c.query(
+          "INSERT INTO organisations (id, identifiant, nom) VALUES ('01900000-0000-7000-c000-000000000003', 'adm-variante', 'adm-variante')",
+        ),
+      ),
+    ).rejects.toThrow('check constraint');
+  });
+
+  it('ADM-13 : un événement inséré dans une autre transaction ne valide pas une modification d’état', async () => {
+    const id = await creer('adm-fantome');
+    await pool.query(
+      "INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation) VALUES ('organisation', $1, 2, 'organisation.suspendue', '{}', 'x')",
+      [id],
+    );
+    await expect(
+      transaction(pool, (c) => c.query("UPDATE organisations SET etat = 'SUSPENDUE', version = 2 WHERE id = $1", [id])),
+    ).rejects.toThrow('modifié sans événement');
+  });
+
+  it('ADM-13 : l’application ne peut insérer un événement déjà publié, antidaté ou attribué à une autre transaction', async () => {
+    for (const colonne of ['publie_le', 'survenu_le', 'transaction_ecriture']) {
+      const valeur = colonne === 'transaction_ecriture' ? "'1'::xid8" : 'now()';
+      await expect(
+        pool.query(
+          `INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation, ${colonne}) VALUES ('organisation', uuidv7(), 1, 'organisation.creee', '{}', 'x', ${valeur})`,
+        ),
+      ).rejects.toThrow('permission denied');
+    }
+  });
+
+  it('ADM-12 : la base refuse un secret en clair, même écrit en SQL direct ; une valeur masquée est admise', async () => {
+    const essais: [string, unknown[]][] = [
+      [
+        'UPDATE organisations SET quotas = \'{"motDePasse":"hunter2"}\', version = version + 1 WHERE identifiant = \'adm-un\'',
+        [],
+      ],
+      [
+        "INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation) VALUES ('organisation', uuidv7(), 1, 'organisation.creee', '{\"a\":{\"password\":\"hunter2\"}}', 'x')",
+        [],
+      ],
+      [
+        "INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation) VALUES ('organisation', uuidv7(), 1, 'organisation.creee', $1, 'x')",
+        [JSON.stringify({ note: `eyJ${'a'.repeat(12)}.${'b'.repeat(12)}.${'c'.repeat(12)}` })],
+      ],
+      [
+        "INSERT INTO jetons_inscription (jeton_empreinte, region, roles, expire_le) VALUES (convert_to('jeton-en-clair', 'UTF8'), 'mere', '{wrk}', now())",
+        [],
+      ],
+    ];
+    for (const [sql, params] of essais) await expect(pool.query(sql, params), sql).rejects.toThrow('check constraint');
+    await pool.query(
+      "INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation) VALUES ('organisation', uuidv7(), 1, 'organisation.creee', '{\"password\":\"[masqué]\"}', 'x')",
+    );
+  });
+
+  it('ADM-06 : le contenu scellé nomme toujours avant et après — une permutation change l’empreinte', async () => {
+    await transaction(pool, async (c) => {
+      await auditer(c, { auteur: 'x', action: 'essai.nommage', ressource: 'p', avant: { a: 1 } });
+    });
+    await sceller(pool);
+    const r = await pool.query<{ s: string }>(
+      "SELECT contenu_scelle AS s FROM journal_audit WHERE action = 'essai.nommage'",
+    );
+    const contenu = JSON.parse(r.rows[0]?.s ?? '{}') as Record<string, unknown>;
+    expect(contenu).toMatchObject({ avant: { a: 1 }, apres: null });
+    expect(Object.keys(contenu)).toEqual(expect.arrayContaining(['avant', 'apres', 'id', 'date']));
+  });
+
+  it('INV-07 : une réservation reprise et encore en cours ailleurs — l’ancienne opération échoue, un seul effet', async () => {
+    const portee: Portee = { organisation: 'org-d', principal: 'p', operation: 'creerOrganisation' };
+    let libererLente: () => void = () => undefined;
+    let libererReprise: () => void = () => undefined;
+    const lente = executerUneFois(
+      pool,
+      portee,
+      'cle-detenteur',
+      {},
+      async (c) => {
+        await new Promise<void>((ok) => (libererLente = ok));
+        return { statut: 201, reponse: { id: await creerOrganisation(c, ctx(), 'inv-det-lente', 'inv-det-lente') } };
+      },
+      1,
+    ).catch((e: unknown) => e);
+    await new Promise((ok) => setTimeout(ok, 1500));
+    const reprise = executerUneFois(pool, portee, 'cle-detenteur', {}, async (c) => {
+      await new Promise<void>((ok) => (libererReprise = ok));
+      return { statut: 201, reponse: { id: await creerOrganisation(c, ctx(), 'inv-det-reprise', 'inv-det-reprise') } };
+    });
+    await new Promise((ok) => setTimeout(ok, 200));
+    libererLente();
+    expect(await lente).toMatchObject({ code: 'IDEMPOTENCY_RESERVATION_LOST' });
+    libererReprise();
+    expect((await reprise).rejoue).toBe(false);
+    const n = await pool.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM organisations WHERE identifiant LIKE 'inv-det-%'",
+    );
+    expect(n.rows[0]?.n).toBe(1);
   });
 });
