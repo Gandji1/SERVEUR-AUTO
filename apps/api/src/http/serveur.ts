@@ -39,8 +39,11 @@ import {
   type PrincipalJeton,
   revoquerJeton,
 } from '../domaine/jetons-api.js';
-import type { Contexte } from '../domaine/organisations.js';
 import { creerTache, lireTache, type Tache } from '../domaine/taches.js';
+import { creerExtension, listerExtensions } from '../domaine/extensions.js';
+import { changerEtatOrganisation, creerOrganisation, type Contexte } from '../domaine/organisations.js';
+import { autoriser, type Attribution, type Role } from '@souverainnet/contracts';
+import { VerificateurOidc } from './oidc.js';
 import type { Client } from '../donnees/base.js';
 import { enregistrerEvenement } from '../donnees/evenements.js';
 import { executerUneFois } from '../donnees/idempotence.js';
@@ -77,6 +80,8 @@ export interface ConfigApi {
   /** Connexion Valkey dédiée aux abonnements (mode abonné). Obligatoire en production. */
   readonly abonneValkey?: Redis;
   readonly curseurs: TrousseauCurseurs;
+  /** Vérification des jetons Keycloak (E-31) : requise pour toute route de plateforme ; obligatoire en prod. */
+  readonly oidc?: VerificateurOidc;
   readonly crochets: ConfigCrochets;
   /** Origines web admises pour le flux temps réel (CSWSH) ; aucune par défaut. */
   readonly originesTempsReel?: readonly string[];
@@ -99,6 +104,7 @@ export function controlerConfig(c: ConfigApi): void {
   if (c.profil !== 'prod') return;
   const refus: string[] = [];
   if (c.valkey === undefined || c.abonneValkey === undefined) refus.push('Valkey requis (débit partagé, temps réel)');
+  if (c.oidc === undefined) refus.push('vérification des jetons Keycloak requise (E-31)');
   if (c.crochets.politique.exceptionsPourEssai.length > 0) refus.push('exceptions de sortie réservées aux essais');
   if (c.crochets.politique.proxy === undefined) refus.push('proxy de sortie requis (SVC-11, E-14)');
   if (c.crochets.politique.plagesInternes.length === 0)
@@ -109,12 +115,31 @@ export function controlerConfig(c: ConfigApi): void {
 }
 
 interface Requete extends FastifyRequest {
-  souverain?: { correlation: string; principal?: PrincipalJeton };
+  souverain?: { correlation: string; principal?: PrincipalJeton; plateforme?: PrincipalPlateforme };
 }
 
 const CONFIG = Symbol('config');
 const LIMITEUR = Symbol('limiteur');
 const PORTEE = 'souverain:portee';
+const PLATEFORME = 'souverain:plateforme';
+/**
+ * ADM-01 : route de la plateforme — jeton Keycloak du realm « plateforme » seulement, action de la table des
+ * droits (contracts/droits.yaml) évaluée à chaque requête sur les rôles ACTUELS du compte en base.
+ */
+const Plateforme = (action: string): MethodDecorator => SetMetadata(PLATEFORME, action);
+
+export interface PrincipalPlateforme {
+  readonly genre: 'plateforme';
+  readonly sujet: string;
+  readonly utilisateurId: string;
+  readonly attributions: readonly Attribution[];
+}
+
+const contextePlateforme = (r: Requete): Contexte & { plateforme: PrincipalPlateforme } => {
+  const p = r.souverain?.plateforme;
+  if (p === undefined) throw new ErreurMetier('UNAUTHENTICATED', 401, 'authentification requise');
+  return { auteur: `oidc:${p.sujet}`, correlation: r.souverain?.correlation ?? '', adresse: r.ip, plateforme: p };
+};
 /** API-05 : portée exigée par la route ; une route sans portée est refusée (échec fermé). */
 const Exige = (p: Portee): MethodDecorator => SetMetadata(PORTEE, p);
 
@@ -146,7 +171,15 @@ const identifiant = (id: string, code = 'NOT_FOUND'): string => {
   return id;
 };
 
-const jeton = (entete: string | undefined): string | undefined => /^Bearer (\S{1,256})$/.exec(entete ?? '')?.[1];
+/** API-04 : toute écriture porte une clé d'idempotence UUID. */
+function exigerCle(req: Requete): void {
+  const cle = req.headers['idempotency-key'];
+  if (cle === undefined) throw new ErreurMetier('IDEMPOTENCY_KEY_REQUIRED', 400, 'en-tête Idempotency-Key obligatoire');
+  if (typeof cle !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(cle))
+    throw new ErreurMetier('IDEMPOTENCY_KEY_INVALID', 400, 'Idempotency-Key doit être un UUID');
+}
+
+const jeton = (entete: string | undefined): string | undefined => /^Bearer (\S{1,8192})$/.exec(entete ?? '')?.[1];
 
 /** Authentification, portée et limitation de débit, dans cet ordre ; l'anonyme est limité par adresse. */
 @Injectable()
@@ -160,6 +193,8 @@ class Garde implements CanActivate {
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest<Requete>();
     const rep = ctx.switchToHttp().getResponse<FastifyReply>();
+    const action = this.reflecteur.get<string | undefined>(PLATEFORME, ctx.getHandler());
+    if (action !== undefined) return this.plateforme(req, rep, action);
     const portee = this.reflecteur.get<Portee | undefined>(PORTEE, ctx.getHandler());
     if (portee === undefined) throw new ErreurMetier('FORBIDDEN', 403, 'route sans portée déclarée');
     const brut = jeton(req.headers.authorization);
@@ -189,16 +224,52 @@ class Garde implements CanActivate {
     );
     exigerPortee(principal, portee);
     req.souverain = { correlation: req.souverain?.correlation ?? '', principal };
-    if (!lecture && req.method !== 'OPTIONS') {
-      const cle = req.headers['idempotency-key'];
-      if (cle === undefined)
-        throw new ErreurMetier('IDEMPOTENCY_KEY_REQUIRED', 400, 'en-tête Idempotency-Key obligatoire');
-      if (
-        typeof cle !== 'string' ||
-        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(cle)
-      )
-        throw new ErreurMetier('IDEMPOTENCY_KEY_INVALID', 400, 'Idempotency-Key doit être un UUID');
+    if (!lecture && req.method !== 'OPTIONS') exigerCle(req);
+    return true;
+  }
+
+  /** Authentification Keycloak (E-31), compte en base, droit de la table (ADM-01), débit, idempotence. */
+  private async plateforme(req: Requete, rep: FastifyReply, action: string): Promise<boolean> {
+    const brut = jeton(req.headers.authorization);
+    if (brut === undefined || !VerificateurOidc.estJwt(brut)) {
+      await this.limiter(rep, `ip:${cleAdresse(req.ip)}`, POLITIQUES.anonyme);
+      throw new ErreurMetier(
+        'UNAUTHENTICATED',
+        401,
+        'jeton d’identité de la plateforme requis (Authorization: Bearer)',
+      );
     }
+    await this.limiter(rep, `ip:${cleAdresse(req.ip)}`, POLITIQUES.preAuthentification, false);
+    const oidc = this.config.oidc;
+    if (oidc === undefined) throw new ErreurMetier('UNAUTHENTICATED', 401, 'aucun fournisseur d’identité configuré');
+    let j: Awaited<ReturnType<VerificateurOidc['verifier']>>;
+    try {
+      j = await oidc.verifier(brut);
+    } catch (e) {
+      await this.limiter(rep, `ip:${cleAdresse(req.ip)}`, POLITIQUES.anonyme);
+      throw e;
+    }
+    if (j.realm !== 'plateforme') throw new ErreurMetier('FORBIDDEN', 403, 'réservé aux comptes de la plateforme');
+    const u = await this.config.pool.query<{ id: string; roles: Role[] }>(
+      `SELECT u.id, array(SELECT a.role FROM appartenances a WHERE a.utilisateur_id = u.id
+                           AND a.organisation_id IS NULL AND a.supprime_le IS NULL) AS roles
+         FROM utilisateurs u WHERE u.sujet_oidc = $1 AND u.realm = 'plateforme' AND u.etat = 'ACTIF' AND u.supprime_le IS NULL`,
+      [j.sujet],
+    );
+    const l = u.rows[0];
+    if (!l) throw new ErreurMetier('ACCOUNT_NOT_PROVISIONED', 403, 'compte de la plateforme inconnu ou suspendu');
+    const lecture = req.method === 'GET' || req.method === 'HEAD';
+    await this.limiter(rep, `oidc:${j.sujet}`, lecture ? POLITIQUES.lecture : POLITIQUES.ecriture);
+    const attributions = l.roles.map((role) => ({ role, organisationId: null }));
+    const d = autoriser(attributions, action, { organisationId: null });
+    if (!d.permis) throw new ErreurMetier('FORBIDDEN', 403, `droit requis : ${action}`);
+    if (d.conditions.length > 0)
+      throw new ErreurMetier('APPROVAL_REQUIRED', 403, `condition requise : ${d.conditions.join(', ')}`);
+    req.souverain = {
+      correlation: req.souverain?.correlation ?? '',
+      plateforme: { genre: 'plateforme', sujet: j.sujet, utilisateurId: l.id, attributions },
+    };
+    if (!lecture) exigerCle(req);
     return true;
   }
 
@@ -587,6 +658,216 @@ class ControleurCrochets {
   }
 }
 
+/** Idempotence d'une écriture de la plateforme : portée (plateforme, compte, opération, clé). */
+async function idempotentPlateforme<T>(
+  config: ConfigApi,
+  req: Requete,
+  operation: string,
+  corps: unknown,
+  travail: (c: Client, x: Contexte & { plateforme: PrincipalPlateforme }) => Promise<{ statut: number; reponse: T }>,
+): Promise<{ statut: number; reponse: T; rejoue: boolean }> {
+  const x = contextePlateforme(req);
+  return executerUneFois(
+    config.pool,
+    { organisation: 'plateforme', principal: `oidc:${x.plateforme.sujet}`, operation },
+    req.headers['idempotency-key'] as string,
+    { params: req.params, corps },
+    (c) => travail(c, x),
+  );
+}
+
+const ACTIONS_ORGANISATION = {
+  suspendre: { action: 'organisation.suspendre', vers: 'SUSPENDUE' },
+  reactiver: { action: 'organisation.reactiver', vers: 'ACTIVE' },
+  supprimer: { action: 'organisation.supprimer', vers: 'SUPPRIMEE' },
+} as const;
+
+/** Exécutant des actions de plateforme sur une organisation (tâche 202, ADM-08). */
+export const executantsOrganisation = Object.fromEntries(
+  Object.values(ACTIONS_ORGANISATION).map(({ action, vers }) => [
+    action,
+    {
+      executer: async (c: Client, x: Contexte, t: Tache): Promise<void> => {
+        await changerEtatOrganisation(c, x, t.ressourceId ?? '', vers);
+      },
+    },
+  ]),
+);
+
+@Controller('api/v1')
+class ControleurPlateforme {
+  constructor(@Inject(CONFIG) private readonly config: ConfigApi) {}
+
+  @Get('extensions')
+  @Plateforme('extension.lire')
+  async listerExtensions(): Promise<unknown> {
+    const x = await listerExtensions(this.config.pool);
+    return {
+      elements: x.map((e) => ({
+        id: e.id,
+        nom: e.nom,
+        etat: e.etat,
+        creeLe: horodatage(e.creeLe),
+        voisines: e.voisines,
+      })),
+      suivant: null,
+    };
+  }
+
+  @Post('extensions')
+  @Plateforme('extension.gerer')
+  async creerExtension(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    const n = validerCorps('creerExtension', corps) as { nom: string };
+    const r = await idempotentPlateforme(this.config, req, 'creerExtension', corps, async (c, x) => {
+      const e = await creerExtension(c, x, n.nom, x.plateforme.utilisateurId);
+      return {
+        statut: 201,
+        reponse: { id: e.id, nom: e.nom, etat: e.etat, creeLe: horodatage(e.creeLe), voisines: e.voisines },
+      };
+    });
+    return envoyer(rep, r, `/api/v1/extensions/${(r.reponse as { id: string }).id}`);
+  }
+
+  @Get('organizations')
+  @Plateforme('organisation.lire')
+  async listerOrganisations(@Req() req: Requete, @Query() q: Record<string, unknown>): Promise<unknown> {
+    const x = contextePlateforme(req);
+    const principal = `oidc:${x.plateforme.sujet}`;
+    const d = lirePage(
+      q,
+      { etat: filtres.parmi('ACTIVE', 'SUSPENDUE', 'SUPPRIMEE') },
+      this.config.curseurs,
+      principal,
+      'listerOrganisations:id',
+    );
+    const r = await this.config.pool.query<{
+      id: string;
+      nom: string;
+      identifiant: string;
+      etat: string;
+      cree_le: Date;
+    }>(
+      `SELECT id, nom, identifiant, etat, cree_le FROM organisations
+        WHERE ($1::uuid IS NULL OR id > $1::uuid) AND ($2::text IS NULL OR etat = $2) ORDER BY id LIMIT $3`,
+      [d.position?.[0] ?? null, d.filtre['etat'] ?? null, d.limite + 1],
+    );
+    return construirePage(
+      r.rows,
+      d,
+      this.config.curseurs,
+      principal,
+      'listerOrganisations:id',
+      (l) => [l.id],
+      (l) => ({
+        id: l.id,
+        nom: l.nom,
+        identifiant: l.identifiant,
+        etat: l.etat,
+        creeLe: horodatage(l.cree_le),
+      }),
+    );
+  }
+
+  @Post('organizations')
+  @Plateforme('organisation.creer')
+  async creerOrganisation(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    const n = validerCorps('creerOrganisation', corps) as { nom: string; identifiant: string };
+    const r = await idempotentPlateforme(this.config, req, 'creerOrganisation', corps, async (c, x) => {
+      const id = await creerOrganisation(c, x, n.identifiant, n.nom);
+      const o = (await c.query<{ cree_le: Date }>('SELECT cree_le FROM organisations WHERE id = $1', [id])).rows[0];
+      return {
+        statut: 201,
+        reponse: {
+          id,
+          nom: n.nom,
+          identifiant: n.identifiant,
+          etat: 'ACTIVE',
+          creeLe: horodatage(o?.cree_le ?? new Date()),
+        },
+      };
+    });
+    return envoyer(rep, r, `/api/v1/organizations/${(r.reponse as { id: string }).id}`);
+  }
+}
+
+/**
+ * ADM-08 : suspendre, réactiver, supprimer une organisation — 202 et tâche (API-04). Le droit dépend de
+ * l'action : la garde est appliquée ici, par action, avec la même évaluation que la garde générale.
+ */
+@Controller('api/v1')
+class ControleurActionsOrganisation {
+  constructor(@Inject(CONFIG) private readonly config: ConfigApi) {}
+
+  @Post('organizations/:organisationId/actions/suspendre')
+  @Plateforme('organisation.suspendre')
+  suspendre(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Param('organisationId') id: string,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    return this.agir(req, rep, id, corps, 'suspendre');
+  }
+
+  @Post('organizations/:organisationId/actions/reactiver')
+  @Plateforme('organisation.reactiver')
+  reactiver(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Param('organisationId') id: string,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    return this.agir(req, rep, id, corps, 'reactiver');
+  }
+
+  @Post('organizations/:organisationId/actions/supprimer')
+  @Plateforme('organisation.supprimer')
+  supprimer(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Param('organisationId') id: string,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    return this.agir(req, rep, id, corps, 'supprimer');
+  }
+
+  private async agir(
+    req: Requete,
+    rep: FastifyReply,
+    id: string,
+    corps: unknown,
+    nom: keyof typeof ACTIONS_ORGANISATION,
+  ): Promise<unknown> {
+    identifiant(id, 'ORGANIZATION_NOT_FOUND');
+    validerCorps('agirSurOrganisation', corps ?? {});
+    const r = await idempotentPlateforme(
+      this.config,
+      req,
+      `agirSurOrganisation:${nom}`,
+      corps ?? null,
+      async (c, x) => {
+        const o = await c.query('SELECT 1 FROM organisations WHERE id = $1 AND supprime_le IS NULL', [id]);
+        if (o.rowCount !== 1) throw new ErreurMetier('ORGANIZATION_NOT_FOUND', 404, 'organisation introuvable');
+        const tacheId = await creerTache(c, x, {
+          organisationId: null,
+          type: ACTIONS_ORGANISATION[nom].action,
+          ressourceId: id,
+        });
+        return { statut: 202, reponse: { tacheId, etat: 'EN_FILE', ressourceId: id } };
+      },
+    );
+    return envoyer(rep, r, `/api/v1/jobs/${(r.reponse as { tacheId: string }).tacheId}`);
+  }
+}
+
 /** Exécutant de la tâche « crochet.essai » : nouvelle version du crochet, événement remis à lui seul. */
 export const executantEssaiCrochet = {
   executer: async (c: Client, x: Contexte, t: Tache): Promise<void> => {
@@ -629,7 +910,13 @@ export async function creerServeur(config: ConfigApi): Promise<Serveur> {
   );
 
   @Module({
-    controllers: [ControleurOrganisations, ControleurTaches, ControleurCrochets],
+    controllers: [
+      ControleurPlateforme,
+      ControleurActionsOrganisation,
+      ControleurOrganisations,
+      ControleurTaches,
+      ControleurCrochets,
+    ],
     providers: [
       { provide: CONFIG, useValue: config },
       { provide: LIMITEUR, useValue: limiteur },

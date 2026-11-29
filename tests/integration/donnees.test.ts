@@ -170,9 +170,13 @@ describe('ADM-13 — état et événement dans la même transaction', () => {
 
 describe('INV-05 — réconciliateur', () => {
   it('INV-05 : converge, signale une dérive persistante, et n’est pas arrêté par une erreur', async () => {
-    const reel = new Map<string, number>([['a', 1]]);
+    const reel = new Map<string, number>([
+      ['a', 1],
+      ['orpheline', 7],
+    ]);
     const cible: Cible<number> = {
       lireReel: async (k) => reel.get(k),
+      listerReel: async () => [...reel.keys()],
       appliquer: async (k, v) => {
         if (k === 'panne') throw new Error('injoignable');
         if (k !== 'c') reel.set(k, v);
@@ -190,8 +194,16 @@ describe('INV-05 — réconciliateur', () => {
       cible,
       (k) => signales.push(k),
     );
-    expect(Object.fromEntries(issues)).toEqual({ a: 'conforme', panne: 'derive', b: 'applique', c: 'derive' });
-    expect(signales).toEqual(['panne', 'c']);
+    expect(Object.fromEntries(issues)).toEqual({
+      a: 'conforme',
+      panne: 'derive',
+      b: 'applique',
+      c: 'derive',
+      orpheline: 'orpheline',
+    });
+    expect(signales).toEqual(['panne', 'c', 'orpheline']);
+    // Une ressource orpheline est signalée, jamais supprimée d'office.
+    expect(reel.has('orpheline')).toBe(true);
   });
 });
 
@@ -1202,5 +1214,52 @@ describe('Défauts de la cinquième vérification — non-régression', () => {
       ],
     ];
     for (const [col, sql, p] of essais) await expect(pool.query(sql, p), col).rejects.toThrow('check constraint');
+  });
+});
+
+describe('Défauts de la septième vérification — non-régression', () => {
+  it('ADM-13 : à l’insertion, même le propriétaire ne choisit ni la transaction d’un événement ni sa publication', async () => {
+    const id = await creer('adm-sept-a');
+    // Tentative : événement de la version 2 attribué à la transaction suivante, puis changement sans événement.
+    await transaction(proprietaire, async (c) => {
+      const r = await c.query<{ t: string }>(
+        "INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation, transaction_ecriture, publie_le) VALUES ('organisation', $1, 2, 'organisation.modifiee', '{}', 'x', (pg_current_xact_id()::text::bigint + 1)::text::xid8, now()) RETURNING transaction_ecriture::text AS t, publie_le",
+        [id],
+      );
+      const x = await c.query<{ t: string }>('SELECT pg_current_xact_id()::text AS t');
+      expect(r.rows[0]?.t).toBe(x.rows[0]?.t);
+      expect((r.rows[0] as unknown as { publie_le: Date | null }).publie_le).toBeNull();
+    });
+    await expect(
+      transaction(proprietaire, (c) =>
+        c.query("UPDATE organisations SET nom = 'sans evenement', version = 2 WHERE id = $1", [id]),
+      ),
+    ).rejects.toThrow('modifié sans événement');
+  });
+
+  it('ADM-13 : réécrire la transaction d’un événement ET le publier en même temps est refusé au propriétaire', async () => {
+    const id = await creer('adm-sept-b');
+    const e = (await pool.query<{ id: string }>('SELECT id FROM evenements_sortants WHERE agregat_id = $1', [id]))
+      .rows[0]?.id;
+    for (const set of [
+      'transaction_ecriture = pg_current_xact_id(), publie_le = now()',
+      'donnees = \'{"x":1}\', publie_le = now()',
+      'sequence = 9, publie_le = now()',
+    ])
+      await expect(proprietaire.query(`UPDATE evenements_sortants SET ${set} WHERE id = $1`, [e]), set).rejects.toThrow(
+        'un événement est immuable',
+      );
+  });
+
+  it('ADM-11 : la date d’un événement est forcée à l’instant, même pour le propriétaire', async () => {
+    const id = await creer('adm-sept-c');
+    const r = await transaction(proprietaire, async (c) => {
+      await c.query("UPDATE organisations SET nom = 'deux', version = 2 WHERE id = $1", [id]);
+      return c.query<{ s: Date }>(
+        "INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation, survenu_le) VALUES ('organisation', $1, 2, 'organisation.modifiee', '{}', 'x', '1990-01-01') RETURNING survenu_le AS s",
+        [id],
+      );
+    });
+    expect(Math.abs((r.rows[0]?.s.getTime() ?? 0) - Date.now())).toBeLessThan(60_000);
   });
 });

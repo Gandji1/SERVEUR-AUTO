@@ -10,7 +10,11 @@ export default defineConfig({
   oxc: { decorator: { legacy: true, emitDecoratorMetadata: true } },
   test: {
     include: ['tests/**/*.test.ts'],
-    globalSetup: ['tests/integration/pg-global.ts', 'tests/integration/valkey-global.ts'],
+    globalSetup: [
+      'tests/integration/pg-global.ts',
+      'tests/integration/valkey-global.ts',
+      'tests/integration/keycloak-global.ts',
+    ],
     exclude: ['tests/kit/**', 'node_modules/**'],
     environment: 'node',
     // Les tests de porte (tests/depot) appellent de vrais outils (tsc, eslint, gitleaks, osv-scanner, syft).

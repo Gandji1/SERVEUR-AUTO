@@ -295,6 +295,11 @@ BEGIN
       RAISE EXCEPTION 'ADM-11 : identifiant v7 daté hors de l''instant de création (%)', TG_TABLE_NAME USING ERRCODE = '23514';
     END IF;
   END IF;
+  -- ADM-13 : un événement appartient toujours à la transaction qui l'insère et naît non publié, même pour le
+  -- propriétaire (sans cela, un événement daté d'une transaction future validerait un état sans événement).
+  IF TG_TABLE_NAME = 'evenements_sortants' THEN
+    NEW := jsonb_populate_record(NEW, jsonb_build_object('transaction_ecriture', pg_current_xact_id()::text, 'publie_le', NULL));
+  END IF;
   FOREACH a IN ARRAY TG_ARGV LOOP
     IF a <> 'id' THEN
       NEW := jsonb_populate_record(NEW, jsonb_build_object(a, now()));

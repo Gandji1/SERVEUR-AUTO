@@ -5,16 +5,18 @@
  */
 export interface Cible<D> {
   lireReel(cle: string): Promise<D | undefined>;
+  /** Clés présentes dans le système réel : une clé absente de l'état désiré est une dérive (ressource orpheline). */
+  listerReel(): Promise<readonly string[]>;
   appliquer(cle: string, desire: D): Promise<void>;
   egal(a: D, b: D): boolean;
 }
 
-export type Issue = 'conforme' | 'applique' | 'derive';
+export type Issue = 'conforme' | 'applique' | 'derive' | 'orpheline';
 
 export async function reconcilier<D>(
   desires: ReadonlyMap<string, D>,
   cible: Cible<D>,
-  signaler: (cle: string, desire: D, reel: D | undefined, erreur?: unknown) => void,
+  signaler: (cle: string, desire: D | undefined, reel: D | undefined, erreur?: unknown) => void,
 ): Promise<Map<string, Issue>> {
   const issues = new Map<string, Issue>();
   for (const [cle, desire] of desires) {
@@ -36,6 +38,17 @@ export async function reconcilier<D>(
       signaler(cle, desire, undefined, e);
       issues.set(cle, 'derive');
     }
+  }
+  // Ressources réelles que rien ne désire : signalées, jamais supprimées d'office (une suppression est un
+  // changement d'état désiré, décidé et tracé ailleurs).
+  try {
+    for (const cle of await cible.listerReel())
+      if (!desires.has(cle)) {
+        signaler(cle, undefined, await cible.lireReel(cle));
+        issues.set(cle, 'orpheline');
+      }
+  } catch (e) {
+    signaler('*', undefined, undefined, e);
   }
   return issues;
 }

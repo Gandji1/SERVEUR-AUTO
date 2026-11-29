@@ -42,6 +42,15 @@ actions:
     super_administrateur: globale
     operateur: globale
 
+  # Extensions du réseau souverain (DNS-02, D1)
+  extension.lire:
+    super_administrateur: globale
+    operateur: globale
+    support: globale
+    auditeur: globale
+  extension.gerer:
+    super_administrateur: globale
+
   # Locataires
   organisation.lire:
     super_administrateur: globale

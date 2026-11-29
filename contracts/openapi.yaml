@@ -609,6 +609,52 @@ paths:
       responses:
         '101': { description: Passage au protocole WebSocket ; messages de schéma Evenement }
         default: { $ref: '#/components/responses/Probleme' }
+  /extensions:
+    get:
+      tags: [domaines]
+      operationId: listerExtensions
+      description: DNS-02, D1 — extensions du réseau souverain (plateforme seulement).
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Limite'
+      responses:
+        '200':
+          description: Extensions
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    required: [elements]
+                    properties:
+                      elements: { type: array, items: { $ref: '#/components/schemas/Extension' } }
+        default: { $ref: '#/components/responses/Probleme' }
+    post:
+      tags: [domaines]
+      operationId: creerExtension
+      description: |
+        DNS-02, DNS-17, D1 — super-administrateur seulement. Refus 422 EXTENSION_REFUSED : collision avec la
+        racine publique d'Internet (instantané IANA versionné), nom à usage spécial ; 409 EXTENSION_EXISTS.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [nom]
+              properties:
+                nom: { $ref: '#/components/schemas/Etiquette' }
+      responses:
+        '201':
+          description: Extension créée
+          headers: { Location: { $ref: '#/components/headers/Location' } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Extension' }
+        default: { $ref: '#/components/responses/Probleme' }
   /audit:
     get:
       tags: [audit]
@@ -953,3 +999,15 @@ components:
         sequence: { type: integer, minimum: 1 }
         survenuLe: { $ref: '#/components/schemas/Horodatage' }
         donnees: { type: object }
+    Extension:
+      type: object
+      required: [id, nom, etat, creeLe]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        nom: { $ref: '#/components/schemas/Etiquette' }
+        etat: { enum: [ACTIVE, RETIREE] }
+        creeLe: { $ref: '#/components/schemas/Horodatage' }
+        voisines:
+          description: DNS-18 a — extensions publiques à une lettre près, à examiner pour la charte.
+          type: array
+          items: { type: string }

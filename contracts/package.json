@@ -12,7 +12,8 @@
     "./souverain.schema.json": "./souverain.schema.json",
     "./openapi.yaml": "./openapi.yaml",
     "./machines/*": "./machines/*",
-    "./droits.yaml": "./droits.yaml"
+    "./droits.yaml": "./droits.yaml",
+    "./racine-publique.txt": "./racine-publique.txt"
   },
   "scripts": {
     "build": "tsc -b"

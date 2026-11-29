@@ -34,9 +34,16 @@ export async function baseDeTest(): Promise<{
   }
   const url = inject('pgUrl').replace(/\/postgres$/, `/${nom}`);
   const proprietaire = creerPool(url);
-  await migrer(proprietaire, MIGRATIONS);
-  // Mot de passe de test seulement ; en production il est posé par le déploiement (secret SOPS).
-  await proprietaire.query("ALTER ROLE souverain_app PASSWORD 'essai-app'");
+  // Le rôle souverain_app est commun à toutes les bases : migrations (GRANT) et mot de passe sont sérialisés
+  // entre fichiers de test par un verrou pris sur la base d'administration (« tuple concurrently updated »).
+  await admin.query('SELECT pg_advisory_lock(7260002)');
+  try {
+    await migrer(proprietaire, MIGRATIONS);
+    // Mot de passe de test seulement ; en production il est posé par le déploiement (secret SOPS).
+    await proprietaire.query("ALTER ROLE souverain_app PASSWORD 'essai-app'");
+  } finally {
+    await admin.query('SELECT pg_advisory_unlock(7260002)');
+  }
   const urlApp = url.replace('postgres:essai@', 'souverain_app:essai-app@');
   const pool = creerPool(urlApp);
   return {

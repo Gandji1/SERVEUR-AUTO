@@ -221,7 +221,7 @@ export class RelaisTempsReel {
           const page = await this.rejouer(org, a.depuis, apres);
           for (const m of page.messages) this.envoyer(ws, JSON.stringify(m));
           total += page.messages.length;
-          if (page.messages.length < REJEU_PAGE || page.dernier === undefined) break;
+          if (page.lues < REJEU_PAGE || page.dernier === undefined) break;
           apres = page.dernier;
         }
       }
@@ -235,7 +235,7 @@ export class RelaisTempsReel {
     org: string,
     depuis: string,
     apres?: { date: Date; id: string },
-  ): Promise<{ messages: MessageEvenement[]; dernier?: { date: Date; id: string } }> {
+  ): Promise<{ messages: MessageEvenement[]; lues: number; dernier?: { date: Date; id: string } }> {
     const r = await this.pool.query<{
       id: string;
       type: string;
@@ -260,6 +260,7 @@ export class RelaisTempsReel {
     // venait à manquer ; l'organisation du message est celle de la ligne, pas celle de la connexion.
     const lignes = r.rows.filter((l) => l.organisation_id === org);
     return {
+      lues: r.rows.length,
       messages: lignes.map((l) => ({
         id: l.id,
         type: l.type,

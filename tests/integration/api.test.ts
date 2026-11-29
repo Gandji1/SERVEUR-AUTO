@@ -515,8 +515,12 @@ describe('API-05 — jetons à portée limitée, expirables, révocables ; limit
     expect(inconnue).toMatchObject({ statut: 404, corps: { code: 'API_VERSION_UNKNOWN' } });
   });
 
-  it('API-05 et verrouillage : le profil prod refuse les conforts de développement', () => {
-    const base = { ...b.config, profil: 'prod' as const };
+  it('API-05 et verrouillage : le profil prod refuse les conforts de développement', async () => {
+    const { VerificateurOidc } = await import('../../apps/api/src/http/oidc.js');
+    const oidc = new VerificateurOidc([
+      { issuer: 'https://id.essai/realms/plateforme', realm: 'plateforme', audience: 'souverain-api' },
+    ]);
+    const base = { ...b.config, profil: 'prod' as const, oidc };
     expect(() => {
       controlerConfig({
         ...base,
@@ -532,6 +536,17 @@ describe('API-05 — jetons à portée limitée, expirables, révocables ; limit
     expect(() => {
       controlerConfig(base);
     }).toThrow('proxy de sortie requis');
+    const { oidc: _o, ...sansOidc } = base;
+    expect(_o).toBeDefined();
+    expect(() => {
+      controlerConfig({
+        ...sansOidc,
+        crochets: {
+          ...base.crochets,
+          politique: politiqueSortie(['10.0.0.0/8'], { proxy: { hote: 'squid', port: 3128 } }),
+        },
+      });
+    }).toThrow('vérification des jetons Keycloak requise');
     const { valkey, ...sansValkey } = base;
     expect(valkey).toBeDefined();
     expect(() => {

@@ -219,6 +219,66 @@ describe('ADM-12 — règles jumelles TypeScript et SQL', () => {
     });
   });
 
+  it('ADM-12 : vocabulaire figé — chaque nom et chaque locution de secret est refusé des deux côtés (liste écrite ici)', async () => {
+    // Liste tenue à la main, indépendante des constantes : retirer un nom du code fait échouer ce test.
+    const noms = [
+      'password',
+      'passwords',
+      'passwd',
+      'passphrase',
+      'passwort',
+      'motdepasse',
+      'mdp',
+      'secret',
+      'secrets',
+      'token',
+      'tokens',
+      'jeton',
+      'jetons',
+      'credential',
+      'credentials',
+      'authorization',
+      'cookie',
+      'cookies',
+      'bearer',
+      'tsig',
+      'apikey',
+      'privatekey',
+      'clepriv',
+      'secrete',
+      'secretes',
+      'pass',
+      'pwd',
+      'pw',
+      'api_key',
+      'private_key',
+      'cle_privee',
+      'cle_api',
+      'mot_de_passe',
+      'client_secret',
+      'access_key',
+      'pass_word',
+      'pass_phrase',
+      'encryption_key',
+      'signing_key',
+      'secret_key',
+      'master_key',
+      'auth_key',
+      'cle_secrete',
+      'cle_de_chiffrement',
+      'cle_chiffrement',
+      'cle_maitresse',
+      'cle_de_signature',
+      'cle_signature',
+    ];
+    const docs = noms.map((n) => ({ [n]: 'valeur-en-clair' }));
+    const sql = await verdictsSql(docs);
+    noms.forEach((n, i) => {
+      expect(sansSecret(docs[i]), `TS ${n}`).toBe(false);
+      expect(sql[i], `SQL ${n}`).toBe(false);
+    });
+  });
+
   it('ADM-12 : valeurs Unicode générées — même verdict des deux côtés', async () => {
     const espaces = [' ', ' ', ' ', '　', '﻿', ' ', ' ', '\t'];
     const docs = fc

@@ -1,0 +1,330 @@
+/**
+ * T1-09 (début) et ADM-01, E-31 : routes de la plateforme authentifiées par un VRAI Keycloak (jetons signés
+ * par Keycloak, clés publiques récupérées par l'API), droits évalués par la table contracts/droits.yaml sur les
+ * rôles en base. Opérations : extensions (DNS-02, D1), clients (création, liste, actions 202 — ADM-08).
+ */
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { executerSuivante } from '../../apps/api/src/domaine/taches.js';
+import { transaction } from '../../apps/api/src/donnees/base.js';
+import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
+import { VerificateurOidc } from '../../apps/api/src/http/oidc.js';
+import { executantsOrganisation } from '../../apps/api/src/http/serveur.js';
+import { banc, requete, type Banc } from './api-base.js';
+
+const KC = inject('keycloakUrl');
+const suffixe = randomBytes(4).toString('hex');
+const REALM = `plateforme-${suffixe}`;
+const AUTRE = `locataires-${suffixe}`;
+const AUDIENCE = 'souverain-api';
+let admin = '';
+let b: Banc;
+
+async function adminJson(chemin: string, methode = 'GET', corps?: unknown): Promise<unknown> {
+  const r = await fetch(`${KC}/admin/realms${chemin}`, {
+    method: methode,
+    headers: { authorization: `Bearer ${admin}`, 'content-type': 'application/json' },
+    ...(corps !== undefined ? { body: JSON.stringify(corps) } : {}),
+  });
+  if (!r.ok) throw new Error(`${methode} ${chemin} : ${String(r.status)} ${await r.text()}`);
+  const t = await r.text();
+  return t === '' ? undefined : (JSON.parse(t) as unknown);
+}
+
+const client = (clientId: string, audience: boolean) => ({
+  clientId,
+  publicClient: true,
+  directAccessGrantsEnabled: true, // essai seulement : la production n'admet que le flux avec PKCE (T1-10)
+  standardFlowEnabled: false,
+  protocolMappers: audience
+    ? [
+        {
+          name: 'audience',
+          protocol: 'openid-connect',
+          protocolMapper: 'oidc-audience-mapper',
+          config: { 'included.custom.audience': AUDIENCE, 'access.token.claim': 'true' },
+        },
+      ]
+    : [],
+});
+
+async function creerRealm(nom: string, dureeS = 300): Promise<void> {
+  await adminJson('', 'POST', {
+    realm: nom,
+    enabled: true,
+    accessTokenLifespan: dureeS,
+    clients: [client('panneau-essai', true), client('sans-audience', false)],
+  });
+}
+
+/** Utilisateur Keycloak avec mot de passe aléatoire ; renvoie son sujet (sub). */
+async function creerCompte(realm: string, login: string): Promise<{ sujet: string; mdp: string }> {
+  const mdp = randomBytes(12).toString('hex');
+  await adminJson(`/${realm}/users`, 'POST', {
+    username: login,
+    enabled: true,
+    emailVerified: true,
+    email: `${login}@essai.invalid`,
+    firstName: 'Essai',
+    lastName: login,
+    credentials: [{ type: 'password', value: mdp, temporary: false }],
+  });
+  const u = (await adminJson(`/${realm}/users?username=${login}&exact=true`)) as { id: string }[];
+  return { sujet: u[0]?.id ?? '', mdp };
+}
+
+async function jetonDe(realm: string, login: string, mdp: string, clientId = 'panneau-essai'): Promise<string> {
+  const r = await fetch(`${KC}/realms/${realm}/protocol/openid-connect/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'password',
+      client_id: clientId,
+      username: login,
+      password: mdp,
+      scope: 'openid',
+    }),
+  });
+  const j = (await r.json()) as { access_token?: string; error_description?: string };
+  if (j.access_token === undefined) throw new Error(`jeton refusé : ${j.error_description ?? ''}`);
+  return j.access_token;
+}
+
+/** Compte de la plateforme en base (sujet OIDC) avec ses rôles plateforme. */
+async function provisionner(sujet: string, roles: string[]): Promise<void> {
+  await transaction(b.pool, async (c) => {
+    const u = await c.query<{ id: string }>(
+      "INSERT INTO utilisateurs (sujet_oidc, realm) VALUES ($1, 'plateforme') RETURNING id",
+      [sujet],
+    );
+    const id = u.rows[0]?.id ?? '';
+    await enregistrerEvenement(c, {
+      agregatType: 'utilisateur',
+      agregatId: id,
+      version: 1,
+      type: 'utilisateur.cree',
+      donnees: {},
+      correlation: 'essai',
+    });
+    for (const r of roles) await c.query('INSERT INTO appartenances (utilisateur_id, role) VALUES ($1, $2)', [id, r]);
+  });
+}
+
+const comptes: Record<string, { jeton: string; sujet: string }> = {};
+
+beforeAll(async () => {
+  const t = await fetch(`${KC}/realms/master/protocol/openid-connect/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'password',
+      client_id: 'admin-cli',
+      username: 'admin',
+      password: inject('keycloakAdmin'),
+    }),
+  });
+  admin = ((await t.json()) as { access_token: string }).access_token;
+  await creerRealm(REALM);
+  await creerRealm(AUTRE);
+  const oidc = new VerificateurOidc([
+    { issuer: `${KC}/realms/${REALM}`, realm: 'plateforme', audience: AUDIENCE },
+    { issuer: `${KC}/realms/${AUTRE}`, realm: 'locataires', audience: AUDIENCE },
+  ]);
+  b = await banc({ config: { oidc } });
+  for (const [login, roles] of [
+    ['sa1', ['super_administrateur']],
+    ['op1', ['operateur']],
+    ['aud1', ['auditeur']],
+    ['sansrole', []],
+  ] as const) {
+    const c = await creerCompte(REALM, login);
+    await provisionner(c.sujet, [...roles]);
+    comptes[login] = { jeton: await jetonDe(REALM, login, c.mdp), sujet: c.sujet };
+  }
+  const inconnu = await creerCompte(REALM, 'inconnu');
+  comptes['inconnu'] = { jeton: await jetonDe(REALM, 'inconnu', inconnu.mdp), sujet: inconnu.sujet };
+  const loc = await creerCompte(AUTRE, 'loc1');
+  comptes['autreRealm'] = { jeton: await jetonDe(AUTRE, 'loc1', loc.mdp), sujet: loc.sujet };
+  const sa = await creerCompte(REALM, 'sa-sans-aud');
+  comptes['sansAudience'] = { jeton: await jetonDe(REALM, 'sa-sans-aud', sa.mdp, 'sans-audience'), sujet: sa.sujet };
+}, 180_000);
+afterAll(async () => {
+  await b.fermer();
+  for (const r of [REALM, AUTRE]) await adminJson(`/${r}`, 'DELETE').catch(() => undefined);
+});
+
+const j = (n: string): string => comptes[n]?.jeton ?? '';
+
+describe('E-31 — jetons Keycloak validés par l’API', () => {
+  it('E-31 : un jeton Keycloak valide d’un compte provisionné ouvre la route ; durée de vie ≤ 5 min', async () => {
+    const r = await requete(b.serveur, 'GET', '/api/v1/extensions', { jeton: j('sa1') });
+    expect(r.statut).toBe(200);
+    const charge = JSON.parse(Buffer.from(j('sa1').split('.')[1] ?? '', 'base64url').toString()) as {
+      exp: number;
+      iat: number;
+    };
+    expect(charge.exp - charge.iat).toBeLessThanOrEqual(300);
+  });
+
+  it('E-31 : autre realm, autre audience, signature altérée, algorithme none ou HMAC — refusés', async () => {
+    expect((await requete(b.serveur, 'GET', '/api/v1/extensions', { jeton: j('autreRealm') })).corps['code']).toBe(
+      'FORBIDDEN',
+    );
+    expect((await requete(b.serveur, 'GET', '/api/v1/extensions', { jeton: j('sansAudience') })).corps['code']).toBe(
+      'OIDC_TOKEN_INVALID',
+    );
+    const [t, c, s] = j('sa1').split('.') as [string, string, string];
+    const altere = `${t}.${c}.${s.slice(0, -4)}${s.slice(-4) === 'AAAA' ? 'BBBB' : 'AAAA'}`;
+    expect((await requete(b.serveur, 'GET', '/api/v1/extensions', { jeton: altere })).corps['code']).toBe(
+      'OIDC_TOKEN_INVALID',
+    );
+    const charge = JSON.parse(Buffer.from(c, 'base64url').toString()) as Record<string, unknown>;
+    const enc = (o: unknown): string => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const none = `${enc({ alg: 'none', typ: 'JWT' })}.${enc({ ...charge, sub: comptes['sa1']?.sujet })}.`;
+    expect((await requete(b.serveur, 'GET', '/api/v1/extensions', { jeton: `${none}x` })).statut).toBe(401);
+    const tete = enc({
+      alg: 'HS256',
+      typ: 'JWT',
+      kid: (JSON.parse(Buffer.from(t, 'base64url').toString()) as { kid: string }).kid,
+    });
+    const hs = `${tete}.${c}.${createHmac('sha256', 'cle-publique-detournee').update(`${tete}.${c}`).digest('base64url')}`;
+    expect((await requete(b.serveur, 'GET', '/api/v1/extensions', { jeton: hs })).corps['code']).toBe(
+      'OIDC_TOKEN_INVALID',
+    );
+    // Charge modifiée (sujet d'un autre compte) sous la signature d'origine : refusée.
+    const usurpe = `${t}.${enc({ ...charge, sub: comptes['op1']?.sujet })}.${s}`;
+    expect((await requete(b.serveur, 'GET', '/api/v1/extensions', { jeton: usurpe })).corps['code']).toBe(
+      'OIDC_TOKEN_INVALID',
+    );
+  });
+
+  it('E-31 : jeton expiré (horloge avancée de 6 min) et jeton à durée de vie de 10 min — refusés', async () => {
+    const decale = new VerificateurOidc(
+      [{ issuer: `${KC}/realms/${REALM}`, realm: 'plateforme', audience: AUDIENCE }],
+      () => Date.now() + 360_000,
+    );
+    await expect(decale.verifier(j('sa1'))).rejects.toThrow('expiré');
+    const long = `long-${suffixe}`;
+    await creerRealm(long, 600);
+    try {
+      const c = await creerCompte(long, 'compte-long');
+      const v = new VerificateurOidc([{ issuer: `${KC}/realms/${long}`, realm: 'plateforme', audience: AUDIENCE }]);
+      await expect(v.verifier(await jetonDe(long, 'compte-long', c.mdp))).rejects.toThrow(
+        'durée de vie supérieure à 5 min',
+      );
+    } finally {
+      await adminJson(`/${long}`, 'DELETE');
+    }
+  });
+
+  it('ADM-01 : compte inconnu de la base 403 ; jeton d’API de locataire refusé sur une route de plateforme', async () => {
+    expect((await requete(b.serveur, 'GET', '/api/v1/extensions', { jeton: j('inconnu') })).corps['code']).toBe(
+      'ACCOUNT_NOT_PROVISIONED',
+    );
+    const l = await b.locataire();
+    expect((await requete(b.serveur, 'GET', '/api/v1/extensions', { jeton: l.jeton })).statut).toBe(401);
+    expect((await requete(b.serveur, 'GET', '/api/v1/extensions')).statut).toBe(401);
+  });
+});
+
+describe('ADM-01 et E-32 — droits de la plateforme', () => {
+  it('ADM-01 : matrice — lire et créer une extension, créer et lister les clients, selon le rôle', async () => {
+    const cas: [string, 'GET' | 'POST', string, unknown, number][] = [
+      ['sa1', 'GET', '/api/v1/extensions', undefined, 200],
+      ['op1', 'GET', '/api/v1/extensions', undefined, 200],
+      ['aud1', 'GET', '/api/v1/extensions', undefined, 200],
+      ['sansrole', 'GET', '/api/v1/extensions', undefined, 403],
+      ['op1', 'POST', '/api/v1/extensions', { nom: `op${suffixe}` }, 403],
+      ['aud1', 'POST', '/api/v1/extensions', { nom: `aud${suffixe}` }, 403],
+      ['aud1', 'POST', '/api/v1/organizations', { nom: 'Refus auditeur', identifiant: `aud-${suffixe}` }, 403],
+      ['op1', 'POST', '/api/v1/organizations', { nom: 'Client opérateur', identifiant: `op-${suffixe}` }, 201],
+      ['aud1', 'GET', '/api/v1/organizations', undefined, 200],
+    ];
+    for (const [qui, m, url, corps, statut] of cas) {
+      const r = await requete(b.serveur, m, url, { jeton: j(qui), ...(corps !== undefined ? { corps } : {}) });
+      expect({ qui, m, url, statut: r.statut }).toEqual({ qui, m, url, statut });
+    }
+  });
+
+  it('DNS-02 et D1 : le super-administrateur crée une extension ; collision publique 422, doublon 409', async () => {
+    const nom = `bni${suffixe}`;
+    const r = await requete(b.serveur, 'POST', '/api/v1/extensions', { jeton: j('sa1'), corps: { nom } });
+    expect(r).toMatchObject({ statut: 201, corps: { nom, etat: 'ACTIVE' } });
+    expect(
+      (await requete(b.serveur, 'POST', '/api/v1/extensions', { jeton: j('sa1'), corps: { nom } })).corps['code'],
+    ).toBe('EXTENSION_EXISTS');
+    for (const refusee of ['com', 'africa', 'localhost', 'internal', '-x'])
+      expect(
+        (await requete(b.serveur, 'POST', '/api/v1/extensions', { jeton: j('sa1'), corps: { nom: refusee } })).statut,
+        refusee,
+      ).toBe(refusee === '-x' ? 400 : 422);
+    const liste = await requete(b.serveur, 'GET', '/api/v1/extensions', { jeton: j('aud1') });
+    expect((liste.corps['elements'] as { nom: string }[]).map((e) => e.nom)).toContain(nom);
+    const ev = await b.pool.query(
+      "SELECT 1 FROM evenements_sortants WHERE type = 'extension.creee' AND donnees->>'nom' = $1",
+      [nom],
+    );
+    expect(ev.rowCount).toBe(1);
+    const a = await b.pool.query(
+      "SELECT auteur FROM journal_audit WHERE action = 'extension.creer' AND apres->>'nom' = $1",
+      [nom],
+    );
+    expect(a.rows[0]).toEqual({ auteur: `oidc:${comptes['sa1']?.sujet ?? ''}` });
+  });
+
+  it('ADM-08 et API-04 : suspendre un client — 202, tâche exécutée, organisation suspendue ; suppression à double approbation', async () => {
+    const cree = await requete(b.serveur, 'POST', '/api/v1/organizations', {
+      jeton: j('sa1'),
+      corps: { nom: 'Client à suspendre', identifiant: `susp-${suffixe}` },
+    });
+    expect(cree.statut).toBe(201);
+    const id = String(cree.corps['id']);
+    const r = await requete(b.serveur, 'POST', `/api/v1/organizations/${id}/actions/suspendre`, {
+      jeton: j('op1'),
+      corps: { motif: 'impayé' },
+    });
+    expect(r.statut).toBe(202);
+    expect(r.entetes['location']).toMatch(/^\/api\/v1\/jobs\//);
+    await executerSuivante(b.pool, executantsOrganisation);
+    const o = await b.pool.query<{ etat: string }>('SELECT etat FROM organisations WHERE id = $1', [id]);
+    expect(o.rows[0]?.etat).toBe('SUSPENDUE');
+    expect(
+      (await requete(b.serveur, 'POST', `/api/v1/organizations/${id}/actions/supprimer`, { jeton: j('sa1') })).corps[
+        'code'
+      ],
+    ).toBe('APPROVAL_REQUIRED');
+    expect(
+      (await requete(b.serveur, 'POST', `/api/v1/organizations/${id}/actions/supprimer`, { jeton: j('op1') })).corps[
+        'code'
+      ],
+    ).toBe('FORBIDDEN');
+    expect(
+      (await requete(b.serveur, 'POST', `/api/v1/organizations/${id}/actions/reactiver`, { jeton: j('aud1') })).statut,
+    ).toBe(403);
+  });
+
+  it('API-03 et API-04 : liste des clients paginée et filtrée ; création idempotente', async () => {
+    const cle = randomUUID();
+    const corps = { nom: 'Client idempotent', identifiant: `idem-${suffixe}` };
+    const r1 = await requete(b.serveur, 'POST', '/api/v1/organizations', { jeton: j('sa1'), corps, cle });
+    const r2 = await requete(b.serveur, 'POST', '/api/v1/organizations', { jeton: j('sa1'), corps, cle });
+    expect(r2.entetes['idempotent-replayed']).toBe('true');
+    expect(r2.corps['id']).toBe(r1.corps['id']);
+    const p = await requete(b.serveur, 'GET', '/api/v1/organizations?limite=1&etat=ACTIVE', { jeton: j('sa1') });
+    expect((p.corps['elements'] as unknown[]).length).toBe(1);
+    const suite = await requete(
+      b.serveur,
+      'GET',
+      `/api/v1/organizations?limite=1&etat=ACTIVE&curseur=${String(p.corps['suivant'])}`,
+      { jeton: j('sa1') },
+    );
+    expect(suite.statut).toBe(200);
+    expect(
+      (
+        await requete(b.serveur, 'GET', `/api/v1/organizations?limite=1&curseur=${String(p.corps['suivant'])}`, {
+          jeton: j('sa1'),
+        })
+      ).corps['code'],
+    ).toBe('CURSOR_INVALID');
+  });
+});
