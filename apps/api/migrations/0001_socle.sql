@@ -3,7 +3,7 @@
 -- seules des références (*_ref) ou des empreintes (*_empreinte) (ADM-12).
 
 CREATE TABLE organisations (
-  id uuid PRIMARY KEY DEFAULT uuidv7(),
+  id uuid PRIMARY KEY DEFAULT uuidv7() CHECK (uuid_extract_version(id) = 7),
   identifiant text NOT NULL CHECK (identifiant ~ '^[a-z0-9](?:[a-z0-9]|-(?!-)){0,61}[a-z0-9]$'),
   nom text NOT NULL CHECK (length(nom) BETWEEN 2 AND 200),
   etat text NOT NULL DEFAULT 'ACTIVE' CHECK (etat IN ('ACTIVE', 'SUSPENDUE', 'SUPPRIMEE')),
@@ -16,7 +16,7 @@ CREATE UNIQUE INDEX organisations_identifiant ON organisations (identifiant) WHE
 
 -- Les comptes vivent dans Keycloak (E-31) : la plateforme ne garde que le sujet OIDC et les appartenances.
 CREATE TABLE utilisateurs (
-  id uuid PRIMARY KEY DEFAULT uuidv7(),
+  id uuid PRIMARY KEY DEFAULT uuidv7() CHECK (uuid_extract_version(id) = 7),
   sujet_oidc text NOT NULL UNIQUE,
   realm text NOT NULL CHECK (realm IN ('plateforme', 'locataires')),
   etat text NOT NULL DEFAULT 'ACTIF' CHECK (etat IN ('ACTIF', 'SUSPENDU')),
@@ -35,7 +35,7 @@ CREATE TABLE appartenances (
 CREATE UNIQUE INDEX appartenances_couple ON appartenances (utilisateur_id, coalesce(organisation_id, '00000000-0000-0000-0000-000000000000'::uuid), role);
 
 CREATE TABLE domaines (
-  id uuid PRIMARY KEY DEFAULT uuidv7(),
+  id uuid PRIMARY KEY DEFAULT uuidv7() CHECK (uuid_extract_version(id) = 7),
   etiquette text NOT NULL CHECK (etiquette ~ '^(?=[a-z0-9-]*[a-z])[a-z0-9](?:[a-z0-9]|-(?!-)){0,61}[a-z0-9]$'),
   extension text NOT NULL,
   organisation_id uuid REFERENCES organisations (id),
@@ -51,7 +51,7 @@ CREATE TABLE domaines (
 CREATE UNIQUE INDEX domaines_nom_tenu ON domaines (etiquette, extension) WHERE etat <> 'DISPONIBLE' AND supprime_le IS NULL;
 
 CREATE TABLE jetons_inscription (
-  id uuid PRIMARY KEY DEFAULT uuidv7(),
+  id uuid PRIMARY KEY DEFAULT uuidv7() CHECK (uuid_extract_version(id) = 7),
   jeton_empreinte bytea NOT NULL UNIQUE,          -- SHA-256 du jeton ; le jeton n'est jamais stocké (ADM-12)
   region text NOT NULL,
   roles text[] NOT NULL,
@@ -70,13 +70,14 @@ CREATE TABLE idempotence (
   statut integer,
   reponse jsonb,
   reserve_jusqu_a timestamptz NOT NULL,
+  detenteur uuid NOT NULL,
   cree_le timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (portee_empreinte, cle)
 );
 
 -- ADM-13 : un événement par version d'agrégat, écrit dans la transaction qui modifie l'état (modèle M3).
 CREATE TABLE evenements_sortants (
-  id uuid PRIMARY KEY DEFAULT uuidv7(),
+  id uuid PRIMARY KEY DEFAULT uuidv7() CHECK (uuid_extract_version(id) = 7),
   agregat_type text NOT NULL,
   agregat_id uuid NOT NULL,
   sequence bigint NOT NULL CHECK (sequence >= 1),
@@ -107,6 +108,22 @@ CREATE CONSTRAINT TRIGGER domaines_evenement AFTER INSERT OR UPDATE ON domaines
 CREATE CONSTRAINT TRIGGER utilisateurs_evenement AFTER INSERT OR UPDATE ON utilisateurs
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION exiger_evenement('utilisateur');
 
+-- ADM-13 : toute modification d'un agrégat produit exactement une nouvelle version (donc un événement) ;
+-- une insertion commence en version 1. Sans cela, la contrainte différée serait contournable.
+CREATE FUNCTION exiger_version() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'INSERT' AND NEW.version <> 1 THEN
+    RAISE EXCEPTION 'ADM-13 : une insertion commence en version 1' USING ERRCODE = '23514';
+  END IF;
+  IF TG_OP = 'UPDATE' AND NEW IS DISTINCT FROM OLD AND NEW.version <> OLD.version + 1 THEN
+    RAISE EXCEPTION 'ADM-13 : toute modification incrémente la version d''exactement 1' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER organisations_version BEFORE INSERT OR UPDATE ON organisations FOR EACH ROW EXECUTE FUNCTION exiger_version();
+CREATE TRIGGER domaines_version BEFORE INSERT OR UPDATE ON domaines FOR EACH ROW EXECUTE FUNCTION exiger_version();
+CREATE TRIGGER utilisateurs_version BEFORE INSERT OR UPDATE ON utilisateurs FOR EACH ROW EXECUTE FUNCTION exiger_version();
+
 -- ADM-11 : les objets référencés par l'audit ne sont jamais supprimés physiquement.
 CREATE FUNCTION interdire_suppression() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -121,7 +138,7 @@ CREATE TRIGGER utilisateurs_logique BEFORE DELETE ON utilisateurs FOR EACH STATE
 -- contenu canonique (jsonb) : ni interblocage entre écrivains, ni fourche sous isolation sérialisable.
 CREATE TABLE journal_audit (
   numero bigserial PRIMARY KEY,
-  id uuid NOT NULL DEFAULT uuidv7() UNIQUE,
+  id uuid NOT NULL DEFAULT uuidv7() UNIQUE CHECK (uuid_extract_version(id) = 7),
   auteur text NOT NULL,
   action text NOT NULL,
   ressource text NOT NULL,
@@ -174,18 +191,25 @@ BEGIN
   RETURN n;
 END $$;
 
--- Rôle applicatif : jamais superutilisateur ni propriétaire des tables ; aucun droit de modifier ou supprimer
--- l'audit ni les objets audités ; le scellement passe par la fonction SECURITY DEFINER.
+-- Rôle applicatif : l'application se CONNECTE sous ce rôle (jamais sous un superutilisateur qui en prendrait
+-- l'identité : un RESET ROLE rendrait tous les droits). Ni superutilisateur, ni propriétaire des tables, ni
+-- membre d'un rôle privilégié. Son mot de passe est posé par le déploiement (secret SOPS), jamais ici.
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'souverain_app') THEN
-    CREATE ROLE souverain_app NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+    CREATE ROLE souverain_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;
   END IF;
 END $$;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM souverain_app;
-GRANT SELECT, INSERT, UPDATE ON organisations, utilisateurs, domaines, evenements_sortants, jetons_inscription TO souverain_app;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO souverain_app;
+GRANT SELECT, INSERT, UPDATE ON organisations, utilisateurs, domaines, jetons_inscription TO souverain_app;
 GRANT SELECT, INSERT ON appartenances TO souverain_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON idempotence TO souverain_app;
-GRANT SELECT, INSERT ON journal_audit TO souverain_app;
+-- Un événement enregistré est immuable ; seul son marquage de publication change.
+GRANT SELECT, INSERT, UPDATE (publie_le) ON evenements_sortants TO souverain_app;
+-- Audit : insertion des seules colonnes de contenu ; rang, date et empreintes relèvent du scelleur.
+GRANT SELECT ON journal_audit TO souverain_app;
+GRANT INSERT (auteur, action, ressource, avant, apres, adresse) ON journal_audit TO souverain_app;
 GRANT USAGE ON SEQUENCE journal_audit_numero_seq TO souverain_app;
 REVOKE ALL ON FUNCTION sceller_audit() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION sceller_audit() TO souverain_app;

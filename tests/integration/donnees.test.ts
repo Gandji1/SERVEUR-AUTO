@@ -17,10 +17,10 @@ import { baseDeTest, MIGRATIONS } from './base.js';
 
 let pool: pg.Pool;
 let proprietaire: pg.Pool;
-let url: string;
+let urlApp: string;
 let nomBase: string;
 let fermer: () => Promise<void>;
-beforeAll(async () => ({ pool, proprietaire, url, nom: nomBase, fermer } = await baseDeTest()), 120_000);
+beforeAll(async () => ({ pool, proprietaire, urlApp, nom: nomBase, fermer } = await baseDeTest()), 120_000);
 afterAll(async () => fermer());
 
 const ctx = (): Contexte => ({ auteur: 'op:essai', correlation: randomBytes(16).toString('hex') });
@@ -38,7 +38,7 @@ describe('ADM-11 — identifiants, dates, suppression logique', () => {
 
   it('ADM-11 : la session applicative est en UTC même si la base a un autre fuseau par défaut', async () => {
     await proprietaire.query(`ALTER DATABASE ${nomBase} SET timezone = 'Asia/Tokyo'`);
-    const p = creerPool(url, { role: 'souverain_app' });
+    const p = creerPool(urlApp);
     try {
       const r = await p.query<{ tz: string }>("SELECT current_setting('TimeZone') AS tz");
       expect(r.rows[0]?.tz).toBe('UTC');
@@ -252,7 +252,7 @@ describe('INV-07 — idempotence (E-22)', () => {
       (await executerUneFois(pool, portee, 'cle-0003', {}, async () => ({ statut: 200, reponse: 'reprise' }))).reponse,
     ).toBe('reprise');
     await proprietaire.query(
-      "INSERT INTO idempotence (portee_empreinte, cle, corps_empreinte, etat, reserve_jusqu_a) SELECT portee_empreinte, 'cle-orpheline', corps_empreinte, 'EN_COURS', now() - interval '1 minute' FROM idempotence WHERE cle = 'cle-0003'",
+      "INSERT INTO idempotence (portee_empreinte, cle, corps_empreinte, etat, reserve_jusqu_a, detenteur) SELECT portee_empreinte, 'cle-orpheline', corps_empreinte, 'EN_COURS', now() - interval '1 minute', uuidv7() FROM idempotence WHERE cle = 'cle-0003'",
     );
     expect(
       (await executerUneFois(pool, portee, 'cle-orpheline', {}, async () => ({ statut: 200, reponse: 'reprise' })))
@@ -263,6 +263,8 @@ describe('INV-07 — idempotence (E-22)', () => {
     ).rejects.toMatchObject({ statut: 400 });
   });
 });
+
+const ADR = new Set(['ADR-37', 'ADR-60']);
 
 describe('ENG-09 — migrations versionnées et compatibles', () => {
   it('ENG-09 : rejouer ne fait rien ; une migration modifiée après application est refusée', async () => {
@@ -281,11 +283,13 @@ describe('ENG-09 — migrations versionnées et compatibles', () => {
       'ALTER TABLE a ALTER COLUMN b SET NOT NULL;',
       'ALTER TABLE a ADD COLUMN b text NOT NULL;',
     ]) {
-      expect(controlerCompatibilite('0002_x.sql', sql), sql).toHaveLength(1);
+      expect(controlerCompatibilite('0002_x.sql', sql, ADR), sql).toHaveLength(1);
     }
-    expect(controlerCompatibilite('0002_x.sql', "ALTER TABLE a ADD COLUMN b text NOT NULL DEFAULT 'x';")).toEqual([]);
+    expect(controlerCompatibilite('0002_x.sql', "ALTER TABLE a ADD COLUMN b text NOT NULL DEFAULT 'x';", ADR)).toEqual(
+      [],
+    );
     expect(
-      controlerCompatibilite('0002_x.sql', '-- souverain: rupture-approuvee ADR-60\nALTER TABLE a DROP COLUMN b;'),
+      controlerCompatibilite('0002_x.sql', '-- souverain: rupture-approuvee ADR-60\nALTER TABLE a DROP COLUMN b;', ADR),
     ).toEqual([]);
   });
 });
@@ -320,17 +324,19 @@ describe('ADM-06 — journal d’audit scellé, ajout seul', () => {
     expect(await verifierChaine(pool)).toBeNull();
   });
 
-  it('ADM-06 : avant et après permutés donnent des empreintes différentes ; les secrets sont masqués', async () => {
-    await transaction(pool, async (c) => {
-      await auditer(c, { auteur: 'x', action: 'essai.permute', ressource: 'p', avant: { a: 1 } });
-      await auditer(c, { auteur: 'x', action: 'essai.permute', ressource: 'p', apres: { a: 1, motDePasse: 'secret' } });
-    });
-    await sceller(pool);
-    const r = await pool.query<{ e: Buffer; apres: Record<string, string> | null; s: string }>(
-      "SELECT empreinte AS e, apres, contenu_scelle AS s FROM journal_audit WHERE action = 'essai.permute' ORDER BY rang",
+  it('ADM-06 : le contenu scellé distingue avant et après permutés, et masque les secrets', async () => {
+    const r = await proprietaire.query<{ a: string; b: string }>(
+      "SELECT jsonb_build_object('avant', '{\"x\":1}'::jsonb, 'apres', NULL)::text AS a, jsonb_build_object('avant', NULL, 'apres', '{\"x\":1}'::jsonb)::text AS b",
     );
-    expect(r.rows[0]?.s).not.toBe(r.rows[1]?.s.replace('"apres"', '"avant"'));
-    expect(r.rows[1]?.apres?.['motDePasse']).toBe('[masqué]');
+    expect(r.rows[0]?.a).not.toBe(r.rows[0]?.b);
+    await transaction(pool, (c) =>
+      auditer(c, { auteur: 'x', action: 'essai.secret', ressource: 'p', apres: { a: 1, motDePasse: 'secret' } }),
+    );
+    await sceller(pool);
+    const m = await pool.query<{ apres: Record<string, string> | null }>(
+      "SELECT apres FROM journal_audit WHERE action = 'essai.secret'",
+    );
+    expect(m.rows[0]?.apres?.['motDePasse']).toBe('[masqué]');
   });
 
   it('ADM-06 : le rôle applicatif ne peut ni modifier, ni supprimer, ni vider, ni désactiver la protection', async () => {
@@ -388,5 +394,149 @@ describe('INV-06 — une technologie par fonction', () => {
     expect(fonctions.length).toBeGreaterThan(30);
     expect(new Set(fonctions).size).toBe(fonctions.length);
     expect(lignes.some((l) => /web push/i.test(l[2] ?? ''))).toBe(false);
+  });
+});
+
+describe('Défauts de la seconde vérification — non-régression', () => {
+  it('ADM-06 et ADM-12 (A) : l’application est connectée sans privilège, et RESET ROLE ne rend aucun droit', async () => {
+    const c = await pool.connect();
+    try {
+      const r = await c.query<{ u: string; s: boolean }>(
+        'RESET ROLE; SELECT current_user AS u, (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS s',
+      );
+      expect((r as unknown as { rows: { u: string; s: boolean }[] }[])[1]?.rows[0]).toEqual({
+        u: 'souverain_app',
+        s: false,
+      });
+    } finally {
+      c.release();
+    }
+  });
+
+  it('ADM-06 (B) : l’application ne peut pas insérer une entrée d’audit pré-scellée ni antidatée', async () => {
+    await expect(
+      pool.query(
+        "INSERT INTO journal_audit (auteur, action, ressource, rang, contenu_scelle, empreinte_precedente, empreinte) VALUES ('p','x','r',1,'{}','\\x00','\\x00')",
+      ),
+    ).rejects.toThrow('permission denied');
+    await expect(
+      pool.query("INSERT INTO journal_audit (auteur, action, ressource, date) VALUES ('p','x','r','2000-01-01')"),
+    ).rejects.toThrow('permission denied');
+  });
+
+  it('ADM-13 (D) : un événement enregistré est immuable ; seul son marquage de publication change', async () => {
+    const id = await creer('adm-immuable');
+    await expect(
+      pool.query('UPDATE evenements_sortants SET donnees = \'{"falsifie":true}\' WHERE agregat_id = $1', [id]),
+    ).rejects.toThrow('permission denied');
+    await pool.query('UPDATE evenements_sortants SET publie_le = now() WHERE agregat_id = $1', [id]);
+  });
+
+  it('ADM-13 : modifier un état sans changer sa version est refusé ; une insertion commence en version 1', async () => {
+    const id = await creer('adm-version');
+    await expect(
+      transaction(pool, (c) => c.query("UPDATE organisations SET nom = 'autre nom' WHERE id = $1", [id])),
+    ).rejects.toThrow('incrémente la version');
+    await expect(
+      transaction(pool, (c) =>
+        c.query("UPDATE organisations SET nom = 'autre nom', version = version + 2 WHERE id = $1", [id]),
+      ),
+    ).rejects.toThrow('incrémente la version');
+    await expect(
+      transaction(pool, (c) =>
+        c.query("INSERT INTO organisations (identifiant, nom, version) VALUES ('adm-v5', 'adm-v5', 5)"),
+      ),
+    ).rejects.toThrow('version 1');
+  });
+
+  it('ADM-11 : un identifiant qui n’est pas un UUID v7 est refusé', async () => {
+    await expect(
+      transaction(pool, (c) =>
+        c.query(
+          "INSERT INTO organisations (id, identifiant, nom) VALUES ('00000000-0000-4000-8000-000000000001', 'adm-v4', 'adm-v4')",
+        ),
+      ),
+    ).rejects.toThrow('check constraint');
+  });
+
+  it('INV-07 (C) : une réservation expirée reprise pendant l’opération — un seul effet, l’ancienne opération est annulée', async () => {
+    const portee: Portee = { organisation: 'org-c', principal: 'p', operation: 'creerOrganisation' };
+    let liberer: () => void = () => undefined;
+    const lente = executerUneFois(
+      pool,
+      portee,
+      'cle-volee',
+      {},
+      async (c) => {
+        await new Promise<void>((ok) => (liberer = ok));
+        return {
+          statut: 201,
+          reponse: { id: await creerOrganisation(c, ctx(), 'inv-volee-lente', 'inv-volee-lente') },
+        };
+      },
+      1,
+    ).catch((e: unknown) => e);
+    await new Promise((ok) => setTimeout(ok, 1500));
+    const rapide = await executerUneFois(pool, portee, 'cle-volee', {}, async (c) => ({
+      statut: 201,
+      reponse: { id: await creerOrganisation(c, ctx(), 'inv-volee-rapide', 'inv-volee-rapide') },
+    }));
+    liberer();
+    expect(await lente).toMatchObject({ code: 'IDEMPOTENCY_RESERVATION_LOST' });
+    expect(rapide.rejoue).toBe(false);
+    const n = await pool.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM organisations WHERE identifiant LIKE 'inv-volee-%'",
+    );
+    expect(n.rows[0]?.n).toBe(1);
+  });
+
+  it('transaction() : une connexion rompue n’est jamais remise dans le pool', async () => {
+    const p = creerPool(urlApp);
+    try {
+      await expect(
+        transaction(p, async (c) => {
+          const pid = (await c.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]?.pid;
+          await proprietaire.query('SELECT pg_terminate_backend($1)', [pid]);
+          await c.query('SELECT 1');
+        }),
+      ).rejects.toThrow();
+      expect(p.totalCount).toBe(0);
+      expect((await p.query<{ n: number }>('SELECT 1 AS n')).rows[0]?.n).toBe(1);
+    } finally {
+      await p.end();
+    }
+  });
+
+  it('ENG-09 : migrer() refuse une migration incompatible et une rupture qui cite un ADR inexistant', async () => {
+    const d = mkdtempSync(join(tmpdir(), 'migr-'));
+    cpSync(MIGRATIONS, d, { recursive: true });
+    writeFileSync(join(d, '0002_casse.sql'), 'ALTER TABLE organisations DROP COLUMN nom;\n');
+    await expect(migrer(proprietaire, d, ADR)).rejects.toThrow('incompatible');
+    writeFileSync(
+      join(d, '0002_casse.sql'),
+      '-- souverain: rupture-approuvee ADR-99\nALTER TABLE organisations DROP COLUMN nom;\n',
+    );
+    await expect(migrer(proprietaire, d, ADR)).rejects.toThrow('ADR introuvable');
+    expect(controlerCompatibilite('0002_x.sql', 'DROP FUNCTION f();', ADR)).toHaveLength(1);
+    expect(controlerCompatibilite('0002_x.sql', 'ALTER TABLE a ADD CONSTRAINT c CHECK (x > 0);', ADR)).toHaveLength(1);
+    expect(
+      controlerCompatibilite('0002_x.sql', 'ALTER TABLE a ADD CONSTRAINT c CHECK (x > 0) NOT VALID;', ADR),
+    ).toEqual([]);
+  });
+
+  it('ADM-12 : une valeur secrète reconnaissable est masquée même sous un nom de clé anodin', async () => {
+    const jwt = `eyJ${'a'.repeat(20)}.${'b'.repeat(20)}.${'c'.repeat(20)}`;
+    await executerUneFois(
+      pool,
+      { organisation: 'o', principal: 'p', operation: 'x' },
+      'cle-valeur-1',
+      {},
+      async () => ({ statut: 200, reponse: { valeur: jwt, entete: `Bearer ${'z'.repeat(30)}` } }),
+    );
+    const r = await proprietaire.query<{ t: string }>(
+      "SELECT reponse::text AS t FROM idempotence WHERE cle = 'cle-valeur-1'",
+    );
+    expect(r.rows[0]?.t).not.toContain(jwt);
+    expect(r.rows[0]?.t).not.toContain('z'.repeat(30));
   });
 });

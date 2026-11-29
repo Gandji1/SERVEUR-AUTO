@@ -8,12 +8,13 @@ export const MIGRATIONS = new URL('../../apps/api/migrations', import.meta.url).
 
 /**
  * Base isolée par fichier de test. `proprietaire` applique les migrations (propriétaire des tables) ;
- * `pool` est le pool applicatif, sous le rôle sans privilège souverain_app — celui de la production.
+ * `pool` est le pool applicatif, connecté directement sous le rôle sans privilège souverain_app.
  */
 export async function baseDeTest(): Promise<{
   pool: pg.Pool;
   proprietaire: pg.Pool;
   url: string;
+  urlApp: string;
   nom: string;
   fermer: () => Promise<void>;
 }> {
@@ -24,11 +25,15 @@ export async function baseDeTest(): Promise<{
   const url = inject('pgUrl').replace(/\/postgres$/, `/${nom}`);
   const proprietaire = creerPool(url);
   await migrer(proprietaire, MIGRATIONS);
-  const pool = creerPool(url, { role: 'souverain_app' });
+  // Mot de passe de test seulement ; en production il est posé par le déploiement (secret SOPS).
+  await proprietaire.query("ALTER ROLE souverain_app PASSWORD 'essai-app'");
+  const urlApp = url.replace('postgres:essai@', 'souverain_app:essai-app@');
+  const pool = creerPool(urlApp);
   return {
     pool,
     proprietaire,
     url,
+    urlApp,
     nom,
     fermer: async () => {
       await pool.end();

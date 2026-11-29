@@ -9,7 +9,11 @@ import type pg from 'pg';
  * sauf rupture approuvée par un ADR (en-tête « -- souverain: rupture-approuvee ADR-NN »), faite en deux temps.
  */
 const RUPTURES: readonly [RegExp, string][] = [
-  [/\bDROP\s+(TABLE|COLUMN|VIEW|INDEX(?!\s+CONCURRENTLY))\b/i, 'suppression'],
+  [/\bDROP\s+(TABLE|COLUMN|VIEW|SCHEMA|FUNCTION|TRIGGER|TYPE|INDEX(?!\s+CONCURRENTLY))\b/i, 'suppression'],
+  [
+    /\bADD\s+CONSTRAINT\b(?![^;]*\bNOT\s+VALID\b)(?![^;]*\bUSING\s+INDEX\b)/i,
+    "contrainte ajoutée sans NOT VALID (verrou et rejet de l'ancien code)",
+  ],
   [/\bRENAME\b/i, 'renommage'],
   [/\bALTER\s+COLUMN\s+\S+\s+(SET\s+DATA\s+)?TYPE\b/i, 'changement de type'],
   [/\bALTER\s+COLUMN\s+\S+\s+SET\s+NOT\s+NULL\b/i, 'contrainte NOT NULL sur colonne existante'],
@@ -19,9 +23,11 @@ const RUPTURES: readonly [RegExp, string][] = [
   ],
 ];
 
-export function controlerCompatibilite(nom: string, sql: string): string[] {
+export function controlerCompatibilite(nom: string, sql: string, adrExistants: ReadonlySet<string>): string[] {
   const sansCommentaires = sql.replace(/--[^\n]*/g, '');
-  if (/^--\s*souverain:\s*rupture-approuvee\s+ADR-\d{2}\b/m.test(sql)) return [];
+  const rupture = /^--\s*souverain:\s*rupture-approuvee\s+(ADR-\d{2})\b/m.exec(sql)?.[1];
+  if (rupture !== undefined)
+    return adrExistants.has(rupture) ? [] : [`${nom} : rupture approuvée par ${rupture}, ADR introuvable`];
   return RUPTURES.filter(([motif]) => motif.test(sansCommentaires)).map(
     ([, quoi]) => `${nom} : ${quoi} incompatible avec une mise à jour progressive (ENG-09)`,
   );
@@ -32,12 +38,18 @@ export function controlerCompatibilite(nom: string, sql: string): string[] {
  * « -- souverain: hors-transaction », requis par CREATE INDEX CONCURRENTLY). Une migration déjà appliquée
  * dont le contenu a changé est refusée (empreinte SHA-256). Verrou consultatif : un seul migrateur à la fois.
  */
-export async function migrer(pool: pg.Pool, dossier: string): Promise<string[]> {
+export async function migrer(
+  pool: pg.Pool,
+  dossier: string,
+  adrExistants: ReadonlySet<string> = new Set(),
+): Promise<string[]> {
   const fichiers = readdirSync(dossier)
     .filter((f) => /^\d{4}_[a-z0-9_]+\.sql$/.test(f))
     .sort();
   const lus = fichiers.map((nom) => ({ nom, sql: readFileSync(join(dossier, nom), 'utf8') }));
-  const refus = lus.flatMap(({ nom, sql }) => (nom === '0001_socle.sql' ? [] : controlerCompatibilite(nom, sql)));
+  const refus = lus.flatMap(({ nom, sql }) =>
+    nom === '0001_socle.sql' ? [] : controlerCompatibilite(nom, sql, adrExistants),
+  );
   if (refus.length > 0) throw new Error(refus.join('\n'));
   const c = await pool.connect();
   try {
