@@ -43,9 +43,12 @@ export const NOMS_SECRETS: ReadonlySet<string> = new Set([
   'apikey',
   'privatekey',
   'clepriv',
+  'secrete',
+  'secretes',
 ]);
 export const ABREVIATIONS_FINALES: ReadonlySet<string> = new Set(['pass', 'pwd', 'pw']);
-export const LOCUTIONS = /(^| )(api key|private key|cle privee|cle api|mot de passe|client secret|access key)( |$)/;
+export const LOCUTIONS =
+  /(^| )(api key|private key|cle privee|cle api|mot de passe|client secret|access key|pass word|pass phrase|encryption key|signing key|secret key|master key|auth key|cle secrete|cle de chiffrement|cle chiffrement|cle maitresse|cle de signature|cle signature)( |$)/;
 
 type Genre = 'nombre' | 'uuid' | 'reference' | 'empreinte' | 'horodatage' | 'booleen' | 'portees';
 export const METADONNEES: Readonly<Record<string, Genre>> = {
@@ -82,33 +85,42 @@ export const METADONNEES: Readonly<Record<string, Genre>> = {
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const REFERENCE = /^[a-z][a-z0-9+.-]{0,15}:[A-Za-z0-9/_.#-]{1,255}$/;
-const EMPREINTE = /^(sha256:)?([0-9a-f]{64}|[A-Za-z0-9+/_-]{43}=?)$/;
+const REFERENCE = /^(sops|vault|kms):[A-Za-z0-9_.-]+([/#][A-Za-z0-9_.-]+)+$/;
+const EMPREINTE = /^(sha256:)?[0-9a-f]{64}$/;
 const HORODATAGE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/;
 const PORTEE = /^[a-z]+:(lire|ecrire|gerer)$/;
 
-/** Formes reconnaissables (syntaxe commune à JavaScript et aux expressions de PostgreSQL). */
+/**
+ * Formes reconnaissables (syntaxe commune à JavaScript et aux expressions de PostgreSQL). Les espaces sont
+ * énumérés explicitement, Unicode compris : `\s` n'a pas le même sens dans les deux moteurs. Indicateur `u` :
+ * les quantificateurs comptent des caractères (points de code), comme PostgreSQL.
+ */
 export const VALEURS_SECRETES: readonly RegExp[] = [
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY/,
-  /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
-  /[Bb][Ee][Aa][Rr][Ee][Rr]\s+\S{16,}/,
-  /Basic\s+(?=[A-Za-z0-9+/]*[0-9+/=])[A-Za-z0-9+/]{8,}={0,2}/,
-  /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/,
-  /(ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{30,}/,
-  /github_pat_[A-Za-z0-9_]{40,}/,
-  /glpat-[A-Za-z0-9_-]{20,}/,
-  /xox[abprs]-[A-Za-z0-9-]{10,}/,
-  /sk-[A-Za-z0-9_-]{20,}/,
-  /AKIA[0-9A-Z]{16}/,
-  /AGE-SECRET-KEY-1[0-9A-Z]{50,}/,
-  /snk_[0-9a-f]{72}/,
-  /whsec_[A-Za-z0-9+/]{20,}/,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY/u,
+  /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/u,
+  /[Bb][Ee][Aa][Rr][Ee][Rr][\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+[^\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]{16,}/u,
+  /[Bb]asic[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+(?:[A-Za-z0-9+/]{4}){2,}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?(?![A-Za-z0-9+/=])/u,
+  /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/:@\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*:[^/@\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+@/u,
+  /[?&](access_token|token|api_key|apikey|key|secret|password|passwd|sig|signature)=[^&#\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]{8,}/u,
+  /(ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{30,}/u,
+  /github_pat_[A-Za-z0-9_]{40,}/u,
+  /glpat-[A-Za-z0-9_-]{20,}/u,
+  /xox[abprs]-[A-Za-z0-9-]{10,}/u,
+  /sk-[A-Za-z0-9_-]{20,}/u,
+  /sk_(live|test)_[A-Za-z0-9]{16,}/u,
+  /AIza[0-9A-Za-z_-]{35}/u,
+  /AKIA[0-9A-Z]{16}/u,
+  /AGE-SECRET-KEY-1[0-9A-Z]{50,}/u,
+  /snk_[0-9a-f]{72}/u,
+  /whsec_[A-Za-z0-9+/]{20,}/u,
 ];
 
 export function motsDeCle(cle: string): string[] {
   return cle
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .replace(/([A-Za-z])([0-9])/g, '$1_$2')
+    .replace(/([0-9])([A-Za-z])/g, '$1_$2')
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter((m) => m !== '');

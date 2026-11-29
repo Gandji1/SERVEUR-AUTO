@@ -145,14 +145,17 @@ CREATE CONSTRAINT TRIGGER appartenances_evenement AFTER INSERT OR UPDATE ON appa
 CREATE FUNCTION valeur_secrete(t text) RETURNS boolean LANGUAGE sql IMMUTABLE STRICT AS $$
   SELECT t ~ '-----BEGIN [A-Z0-9 ]*PRIVATE KEY'
       OR t ~ 'eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}'
-      OR t ~ '[Bb][Ee][Aa][Rr][Ee][Rr]\s+\S{16,}'
-      OR t ~ 'Basic\s+(?=[A-Za-z0-9+/]*[0-9+/=])[A-Za-z0-9+/]{8,}={0,2}'
-      OR t ~ '[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@'
+      OR t ~ '[Bb][Ee][Aa][Rr][Ee][Rr][\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+[^\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]{16,}'
+      OR t ~ '[Bb]asic[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+(?:[A-Za-z0-9+/]{4}){2,}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?(?![A-Za-z0-9+/=])'
+      OR t ~ '[A-Za-z][A-Za-z0-9+.-]*://[^/:@\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*:[^/@\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+@'
+      OR t ~ '[?&](access_token|token|api_key|apikey|key|secret|password|passwd|sig|signature)=[^&#\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]{8,}'
       OR t ~ '(ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{30,}'
       OR t ~ 'github_pat_[A-Za-z0-9_]{40,}'
       OR t ~ 'glpat-[A-Za-z0-9_-]{20,}'
       OR t ~ 'xox[abprs]-[A-Za-z0-9-]{10,}'
       OR t ~ 'sk-[A-Za-z0-9_-]{20,}'
+      OR t ~ 'sk_(live|test)_[A-Za-z0-9]{16,}'
+      OR t ~ 'AIza[0-9A-Za-z_-]{35}'
       OR t ~ 'AKIA[0-9A-Z]{16}'
       OR t ~ 'AGE-SECRET-KEY-1[0-9A-Z]{50,}'
       OR t ~ 'snk_[0-9a-f]{72}'
@@ -160,17 +163,19 @@ CREATE FUNCTION valeur_secrete(t text) RETURNS boolean LANGUAGE sql IMMUTABLE ST
 $$;
 
 CREATE FUNCTION mots_de_cle(k text) RETURNS text[] LANGUAGE sql IMMUTABLE STRICT AS $$
-  SELECT array_remove(regexp_split_to_array(lower(regexp_replace(regexp_replace(k,
-           '([a-z0-9])([A-Z])', '\1_\2', 'g'), '([A-Z]+)([A-Z][a-z])', '\1_\2', 'g')), '[^a-z0-9]+'), '')
+  SELECT array_remove(regexp_split_to_array(lower(
+           regexp_replace(regexp_replace(regexp_replace(regexp_replace(k,
+             '([a-z0-9])([A-Z])', '\1_\2', 'g'), '([A-Z]+)([A-Z][a-z])', '\1_\2', 'g'),
+             '([A-Za-z])([0-9])', '\1_\2', 'g'), '([0-9])([A-Za-z])', '\1_\2', 'g')), '[^a-z0-9]+'), '')
 $$;
 
 CREATE FUNCTION cle_designe_secret(k text) RETURNS boolean LANGUAGE sql IMMUTABLE STRICT AS $$
   SELECT cardinality(m) > 0 AND (
            m && ARRAY['password', 'passwords', 'passwd', 'passphrase', 'passwort', 'motdepasse', 'mdp', 'secret',
                       'secrets', 'token', 'tokens', 'jeton', 'jetons', 'credential', 'credentials', 'authorization',
-                      'cookie', 'cookies', 'bearer', 'tsig', 'apikey', 'privatekey', 'clepriv']
+                      'cookie', 'cookies', 'bearer', 'tsig', 'apikey', 'privatekey', 'clepriv', 'secrete', 'secretes']
         OR m[cardinality(m)] IN ('pass', 'pwd', 'pw')
-        OR array_to_string(m, ' ') ~ '(^| )(api key|private key|cle privee|cle api|mot de passe|client secret|access key)( |$)')
+        OR array_to_string(m, ' ') ~ '(^| )(api key|private key|cle privee|cle api|mot de passe|client secret|access key|pass word|pass phrase|encryption key|signing key|secret key|master key|auth key|cle secrete|cle de chiffrement|cle chiffrement|cle maitresse|cle de signature|cle signature)( |$)')
     FROM (SELECT mots_de_cle(k) AS m) s
 $$;
 
@@ -196,9 +201,9 @@ CREATE FUNCTION a_le_genre(v jsonb, g text) RETURNS boolean LANGUAGE sql IMMUTAB
                   OR (jsonb_typeof(v) = 'array' AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v) x
                         WHERE jsonb_typeof(x) <> 'string'
                            OR x #>> '{}' !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'))
-    WHEN 'reference' THEN jsonb_typeof(v) = 'string' AND v #>> '{}' ~ '^[a-z][a-z0-9+.-]{0,15}:[A-Za-z0-9/_.#-]{1,255}$'
+    WHEN 'reference' THEN jsonb_typeof(v) = 'string' AND v #>> '{}' ~ '^(sops|vault|kms):[A-Za-z0-9_.-]+([/#][A-Za-z0-9_.-]+)+$'
                           AND NOT valeur_secrete(v #>> '{}')
-    WHEN 'empreinte' THEN jsonb_typeof(v) = 'string' AND v #>> '{}' ~ '^(sha256:)?([0-9a-f]{64}|[A-Za-z0-9+/_-]{43}=?)$'
+    WHEN 'empreinte' THEN jsonb_typeof(v) = 'string' AND v #>> '{}' ~ '^(sha256:)?[0-9a-f]{64}$'
     WHEN 'horodatage' THEN jsonb_typeof(v) = 'string' AND v #>> '{}' ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$'
     WHEN 'portees' THEN jsonb_typeof(v) = 'array' AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v) x
                           WHERE jsonb_typeof(x) <> 'string' OR x #>> '{}' !~ '^[a-z]+:(lire|ecrire|gerer)$')
@@ -301,6 +306,19 @@ CREATE TRIGGER organisations_creation BEFORE INSERT ON organisations FOR EACH RO
 CREATE TRIGGER domaines_creation BEFORE INSERT ON domaines FOR EACH ROW EXECUTE FUNCTION identite_a_la_creation('id', 'cree_le');
 CREATE TRIGGER utilisateurs_creation BEFORE INSERT ON utilisateurs FOR EACH ROW EXECUTE FUNCTION identite_a_la_creation('id', 'cree_le');
 CREATE TRIGGER jetons_creation BEFORE INSERT ON jetons_inscription FOR EACH ROW EXECUTE FUNCTION identite_a_la_creation('id', 'cree_le');
+-- ADM-11 et ADM-13 : un événement enregistré est immuable, même pour le propriétaire des tables ; seule sa
+-- publication (publie_le, de NULL à une date) est permise. Sans cela, réécrire transaction_ecriture
+-- permettrait de valider un changement d'état sans événement.
+CREATE FUNCTION evenement_immuable() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  -- Toute la ligne hors publie_le, colonnes futures comprises.
+  IF to_jsonb(NEW) - 'publie_le' IS DISTINCT FROM to_jsonb(OLD) - 'publie_le'
+     OR OLD.publie_le IS NOT NULL OR NEW.publie_le IS NULL THEN
+    RAISE EXCEPTION 'ADM-13 : un événement est immuable ; seule sa publication est enregistrée, une fois' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER evenements_immuables BEFORE UPDATE ON evenements_sortants FOR EACH ROW EXECUTE FUNCTION evenement_immuable();
 CREATE TRIGGER evenements_creation BEFORE INSERT ON evenements_sortants FOR EACH ROW EXECUTE FUNCTION identite_a_la_creation('id', 'survenu_le');
 
 -- ADM-11 : une appartenance ne change que par son retrait logique, définitif ; ses autres colonnes sont figées.

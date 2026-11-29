@@ -871,7 +871,24 @@ describe('Défauts de la cinquième vérification — non-régression', () => {
   it('ADM-11 : identifiant et date de création immuables sur chaque table, même au propriétaire ; l’application n’a aucun droit sur ces colonnes', async () => {
     const ids = await lignes();
     for (const [table, id] of Object.entries(ids)) {
-      if (table === 'evenements_sortants') continue;
+      if (table === 'evenements_sortants') {
+        // ADM-13 : un événement ne change que par sa publication, une fois, même pour le propriétaire.
+        for (const set of [
+          'id = uuidv7()',
+          "survenu_le = '1990-01-01'",
+          'donnees = \'{"refait":1}\'',
+          'transaction_ecriture = pg_current_xact_id()',
+        ])
+          await expect(
+            proprietaire.query(`UPDATE evenements_sortants SET ${set} WHERE id = $1`, [id]),
+            set,
+          ).rejects.toThrow('un événement est immuable');
+        await proprietaire.query('UPDATE evenements_sortants SET publie_le = now() WHERE id = $1', [id]);
+        await expect(
+          proprietaire.query('UPDATE evenements_sortants SET publie_le = now() WHERE id = $1', [id]),
+        ).rejects.toThrow('un événement est immuable');
+        continue;
+      }
       await expect(proprietaire.query(`UPDATE ${table} SET id = uuidv7() WHERE id = $1`, [id]), table).rejects.toThrow(
         'identité immuable',
       );
@@ -1143,6 +1160,14 @@ describe('Défauts de la cinquième vérification — non-régression', () => {
       { password: '[masqué]' },
     ];
     for (const d of admis) await inserer(d);
+  });
+
+  it('ADM-12 : le sujet OIDC a la forme d’un identifiant (pas de texte libre)', async () => {
+    for (const sujet of ['sujet avec espaces', 'a'.repeat(256), 'sujet<script>'])
+      await expect(
+        pool.query("INSERT INTO utilisateurs (sujet_oidc, realm) VALUES ($1, 'plateforme')", [sujet]),
+        sujet,
+      ).rejects.toThrow('check constraint');
   });
 
   it('ADM-12 : un secret reconnaissable est refusé dans chaque colonne de texte libre', async () => {

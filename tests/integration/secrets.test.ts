@@ -177,6 +177,65 @@ describe('ADM-12 — règles jumelles TypeScript et SQL', () => {
     expect(ecarts.slice(0, 20)).toEqual([]);
   });
 
+  it('ADM-12 : corpus indépendant écrit à la main — verdict attendu fixé ici, vérifié sur les deux implémentations', async () => {
+    // Attendu écrit indépendamment des constantes du code : un retrait d'un seul côté ne peut pas passer inaperçu.
+    const corpus: [unknown, boolean][] = [
+      [{ password: 'x' }, false],
+      [{ passwd: 'x' }, false],
+      [{ passWord: 'x' }, false],
+      [{ Pass_Word: 'x' }, false],
+      [{ password1: 'x' }, false],
+      [{ pass_phrase: 'x' }, false],
+      [{ cle_secrete: 'x' }, false],
+      [{ encryption_key: 'x' }, false],
+      [{ signing_key: 'x' }, false],
+      [{ master_key: 'x' }, false],
+      [{ token_max: 5 }, true],
+      [{ token_max: 'cinq' }, false],
+      [{ jeton_id: '0190a0b0-0000-7000-8000-000000000001' }, true],
+      [{ password_ref: 'x:hunter2' }, false],
+      [{ secret_ref: 'pw:MySecretP4ssw0rd' }, false],
+      [{ secret_ref: 'sops:clusters/mere/pg.yaml#app' }, true],
+      [{ password_hash: 'A'.repeat(43) }, false],
+      [{ password_hash: 'a'.repeat(64) }, true],
+      [{ h: 'Basic dXNlcjpwYXNz' }, false],
+      [{ h: 'Basic configuration' }, true],
+      [{ u: 'redis://:motdepasse@h:6379' }, false],
+      [{ u: 'https://exemple.bni/chemin?access_token=abcdefghij' }, false],
+      [{ u: 'https://exemple.bni/chemin?page=2' }, true],
+      [{ k: `sk_live_${'a'.repeat(24)}` }, false],
+      [{ k: `AIza${'b'.repeat(35)}` }, false],
+      [{ b: 'Bearer abcdefghijklmnopqrstu' }, false],
+      [{ b: 'Bearer abcdefghijklmnopqrstu' }, false],
+      [{ b: 'Bearer﻿abcdefghijklmnopqrstu' }, false],
+      [{ b: 'Bearer court' }, true],
+      [{ passerelle: 'p', passage: 'p', bypass: 'p', secretariat: 's' }, true],
+      [{ allowPassThrough: true, cookie_consentement: false, tokens_par_minute: 60 }, true],
+    ];
+    const sql = await verdictsSql(corpus.map(([d]) => d));
+    corpus.forEach(([d, attendu], i) => {
+      expect(sansSecret(d), `TS ${JSON.stringify(d)}`).toBe(attendu);
+      expect(sql[i], `SQL ${JSON.stringify(d)}`).toBe(attendu);
+    });
+  });
+
+  it('ADM-12 : valeurs Unicode générées — même verdict des deux côtés', async () => {
+    const espaces = [' ', ' ', ' ', '　', '﻿', ' ', ' ', '\t'];
+    const docs = fc
+      .sample(
+        fc.tuple(
+          fc.constantFrom('Bearer', 'Basic', 'bearer'),
+          fc.constantFrom(...espaces),
+          fc.string({ unit: 'grapheme', minLength: 0, maxLength: 24 }),
+        ),
+        { numRuns: 300, seed: graine + 2 },
+      )
+      .map(([a, e, b]) => ({ v: `${a}${e}${b}` }))
+      .filter((d) => !JSON.stringify(d).includes('\\u0000'));
+    const sql = await verdictsSql(docs);
+    expect(docs.filter((d, i) => sansSecret(d) !== sql[i]).map((d) => JSON.stringify(d))).toEqual([]);
+  });
+
   it('ADM-12 : tout document masqué est admis par la base ; une clé invalide est refusée, jamais masquée', async () => {
     const masques: unknown[] = [];
     let refusees = 0;
