@@ -106,12 +106,17 @@ describe('S2-1 — un jeton ne vaut jamais plus que son parent ni que le rôle d
     const l = await b.locataire(['taches:lire']);
     const tous = [l.jeton, ...(await Promise.all([1, 2, 3].map(() => b.jetonDe(l, ['taches:lire']))))];
     // 4 jetons × 100 (rafale par jeton) = 400 lectures ; le seau de l'organisation n'en laisse passer que ≈ 300.
+    const debut = Date.now();
     const r = await Promise.all(
       tous.flatMap((j) => Array.from({ length: 100 }, () => requete(b.serveur, 'GET', '/api/v1/jobs', { jeton: j }))),
     );
+    const duree = (Date.now() - debut) / 1000;
     const ok = r.filter((x) => x.statut === 200).length;
     expect(ok).toBeGreaterThanOrEqual(300);
-    expect(ok).toBeLessThan(330);
+    // Borne haute : la rafale de l'organisation (300) plus ce que son seau a rendu pendant la mesure (60 par
+    // seconde) — jamais la somme des rafales des jetons (400).
+    expect(ok).toBeLessThanOrEqual(300 + Math.ceil(60 * duree) + 1);
+    expect(ok).toBeLessThan(400);
     expect(r.filter((x) => x.statut === 429).every((x) => x.corps['code'] === 'RATE_LIMITED')).toBe(true);
   });
 });
