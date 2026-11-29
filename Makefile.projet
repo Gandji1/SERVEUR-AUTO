@@ -35,7 +35,7 @@ outils:
 prerequis:
 	@node -e 'const [M]=process.versions.node.split(".").map(Number); if (M!==26) { console.error("Node 26 requis (ADR-12), trouvé " + process.versions.node); process.exit(1) }'
 	@test -d node_modules || { echo "dépendances absentes : make -f Makefile.projet setup"; exit 1; }
-	@docker info >/dev/null 2>&1 || { echo "Docker requis : les tests d’intégration utilisent un vrai PostgreSQL (ENG-06, ENG-07)"; exit 1; }
+	@infra/dev/docker.sh
 	@command -v java >/dev/null || { echo "Java requis pour TLC (T0-05)"; exit 1; }
 	@echo "$(TLA_SHA256)  $(TLA_JAR)" | sha256sum -c --quiet - || { echo "TLC absent ou altéré : make -f Makefile.projet outils"; exit 1; }
 	@for o in gitleaks osv-scanner; do test -x $(OUTILS)/$$o || { echo "outil absent : $$o (make -f Makefile.projet outils)"; exit 1; }; done

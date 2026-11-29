@@ -375,3 +375,13 @@ describe('ENG-06, ENG-10, SEC-05 — la porte elle-même ne peut pas être affai
     expect(r.stdout).toContain('orphelin : AUCUN');
   });
 });
+
+describe('ENG-06 — services réels disponibles pour les tests d’intégration', () => {
+  it('ENG-06 : la porte démarre Docker s’il est arrêté, et ne retire un verrou que si son processus est mort', () => {
+    const s = readFileSync(join(RACINE, 'infra/dev/docker.sh'), 'utf8');
+    expect(lancer('bash', ['-n', join(RACINE, 'infra/dev/docker.sh')]).status).toBe(0);
+    expect(s).toContain('kill -0');
+    expect(readFileSync(join(RACINE, 'Makefile.projet'), 'utf8')).toContain('@infra/dev/docker.sh');
+    expect(lancer(join(RACINE, 'infra/dev/docker.sh'), []).status).toBe(0);
+  });
+});
