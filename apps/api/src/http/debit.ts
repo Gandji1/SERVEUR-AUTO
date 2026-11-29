@@ -19,6 +19,8 @@ export const POLITIQUES = {
   lecture: { nom: 'lecture', capacite: 100, parSeconde: 20 },
   ecriture: { nom: 'ecriture', capacite: 20, parSeconde: 5 },
   anonyme: { nom: 'anonyme', capacite: 20, parSeconde: 2 },
+  /** Toute requête, avant la moindre lecture en base : borne la charge des jetons forgés au bon format. */
+  preAuthentification: { nom: 'pre-authentification', capacite: 1000, parSeconde: 200 },
   /** Seaux de l'organisation, partagés par tous ses jetons (multiplier les jetons ne multiplie pas le débit). */
   organisationLecture: { nom: 'organisation-lecture', capacite: 300, parSeconde: 60 },
   organisationEcriture: { nom: 'organisation-ecriture', capacite: 60, parSeconde: 15 },

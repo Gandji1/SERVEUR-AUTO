@@ -244,10 +244,44 @@ describe('API-04 — Idempotency-Key obligatoire, 202 et tâche suivie', () => {
     const statuts = r.map((x) => x.statut);
     // 409 : même clé en cours ; 429 : la rafale dépasse le seau d'écriture (20) — aucun des deux n'a d'effet.
     expect(statuts.every((s) => s === 201 || s === 409 || s === 429)).toBe(true);
+    expect(r.filter((x) => x.statut === 409).every((x) => x.corps['code'] === 'IDEMPOTENCY_IN_PROGRESS')).toBe(true);
+    expect(r.filter((x) => x.statut === 429).every((x) => x.corps['code'] === 'RATE_LIMITED')).toBe(true);
     expect(statuts.filter((s) => s === 201).length).toBeGreaterThanOrEqual(1);
     expect(r.filter((x) => x.statut === 201 && x.entetes['idempotent-replayed'] === undefined)).toHaveLength(1);
     const n = await b.pool.query<{ n: number }>("SELECT count(*)::int AS n FROM jetons_api WHERE nom = 'parallele'");
     expect(n.rows[0]?.n).toBe(1);
+  });
+
+  it('API-04 et E-22 : une réponse est conservée 24 h puis la clé resservit ; la purge retire les anciennes', async () => {
+    const { purgerIdempotence } = await import('../../apps/api/src/donnees/idempotence.js');
+    const l = await b.locataire();
+    const cle = randomUUID();
+    const corps = nouveauJeton('conservation');
+    expect((await requete(b.serveur, 'POST', jetons(l), { jeton: l.jeton, corps, cle })).statut).toBe(201);
+    // 23 h plus tard : toujours rejouée.
+    await b.proprietaire.query("UPDATE idempotence SET cree_le = now() - interval '23 hours' WHERE cle = $1", [cle]);
+    expect(
+      (await requete(b.serveur, 'POST', jetons(l), { jeton: l.jeton, corps, cle })).entetes['idempotent-replayed'],
+    ).toBe('true');
+    // 25 h plus tard : la clé est libre, nouvel effet.
+    await b.proprietaire.query("UPDATE idempotence SET cree_le = now() - interval '25 hours' WHERE cle = $1", [cle]);
+    const neuf = await requete(b.serveur, 'POST', jetons(l), { jeton: l.jeton, corps, cle });
+    expect(neuf.statut).toBe(201);
+    expect(neuf.entetes['idempotent-replayed']).toBeUndefined();
+    const n = await b.pool.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM jetons_api WHERE nom = 'conservation' AND organisation_id = $1",
+      [l.organisationId],
+    );
+    expect(n.rows[0]?.n).toBe(2);
+    // Purge : une réponse de plus de 24 h disparaît, une récente reste.
+    await b.proprietaire.query("UPDATE idempotence SET cree_le = now() - interval '25 hours' WHERE cle = $1", [cle]);
+    const recente = randomUUID();
+    await requete(b.serveur, 'POST', jetons(l), { jeton: l.jeton, corps: nouveauJeton('recente'), cle: recente });
+    expect(await purgerIdempotence(b.pool)).toBeGreaterThanOrEqual(1);
+    const reste = await b.pool.query<{ cle: string }>('SELECT cle FROM idempotence WHERE cle = ANY($1)', [
+      [cle, recente],
+    ]);
+    expect(reste.rows.map((x) => x.cle)).toEqual([recente]);
   });
 
   it('API-04 : opération longue — 202, Location vers la tâche, tâche suivie jusqu’à son terme', async () => {

@@ -531,6 +531,30 @@ describe('API-06 et ADM-10 — flux temps réel par WebSocket', () => {
     c.ws.close();
   });
 
+  it('API-06 : le rejeu (depuis) ne livre jamais les événements d’une autre organisation', async () => {
+    const z = await b.locataire();
+    const ref = await nouvelEvenement(l.organisationId);
+    for (let i = 0; i < 3; i++) await nouvelEvenement(z.organisationId, z.utilisateurId);
+    await publierTout();
+    const idRef =
+      (await b.pool.query<{ id: string }>('SELECT id FROM evenements_sortants WHERE agregat_id = $1', [ref])).rows[0]
+        ?.id ?? '';
+    const idZ =
+      (
+        await b.pool.query<{ id: string }>('SELECT id FROM evenements_sortants WHERE organisation_id = $1 LIMIT 1', [
+          z.organisationId,
+        ])
+      ).rows[0]?.id ?? '';
+    const avecRef = await ouvrir(l.jeton, `?depuis=${idRef}`);
+    const avecZ = await ouvrir(l.jeton, `?depuis=${idZ}`);
+    await new Promise((r) => setTimeout(r, 500));
+    expect(avecRef.messages.length).toBeGreaterThan(0);
+    for (const m of [...avecRef.messages, ...avecZ.messages]) expect(m['organisationId']).toBe(l.organisationId);
+    expect(avecZ.messages).toEqual([]);
+    avecRef.ws.close();
+    avecZ.ws.close();
+  });
+
   it('API-06 : mise à niveau refusée sans jeton (401), sans portée (403), d’une origine étrangère (403), paramètre inconnu (400)', async () => {
     const sansPortee = await b.jetonDe(l, ['taches:lire']);
     const cas: [string | undefined, string, Record<string, string>, number, string][] = [

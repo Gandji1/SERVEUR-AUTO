@@ -86,6 +86,17 @@ describe('API-06 — crochets sortants signés (Standard Webhooks)', () => {
     expect(verifierCrochet(secret, '{"a":1}', { ...e, 'webhook-signature': 'v1=abc' }, maintenant)).toBe(false);
     expect(verifierCrochet(secret, '{"a":1}', { ...e, 'webhook-timestamp': '1e9' }, maintenant)).toBe(false);
   });
+  it('API-06 : interopérabilité — vecteur de référence de la spécification Standard Webhooks, calculé hors du code', () => {
+    // Secret, identifiant, horodatage et corps de la documentation publique ; signature recalculée par une
+    // implémentation indépendante (Python hmac/sha256) : 'v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE='.
+    const secret = Buffer.from('MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw', 'base64');
+    const e = signerCrochet([secret], 'msg_p5jXN8AQM9LWM0D4loKWxJek', '{"test": 2432232314}', 1614265330 * 1000);
+    expect(e).toEqual({
+      'webhook-id': 'msg_p5jXN8AQM9LWM0D4loKWxJek',
+      'webhook-timestamp': '1614265330',
+      'webhook-signature': 'v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=',
+    });
+  });
   it('API-06 : pendant une rotation, l’ancien et le nouveau secret sont tous deux acceptés', () => {
     const nouveau = Buffer.alloc(32, 9);
     const e = signerCrochet([secret, nouveau], id, '{}', maintenant);

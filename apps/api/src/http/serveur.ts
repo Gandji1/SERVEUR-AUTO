@@ -170,6 +170,7 @@ class Garde implements CanActivate {
         ? new ErreurMetier('UNAUTHENTICATED', 401, 'jeton d’API requis (Authorization: Bearer)')
         : new ErreurMetier('TOKEN_INVALID', 401, 'jeton absent, invalide, expiré ou révoqué');
     }
+    await this.limiter(rep, `ip:${cleAdresse(req.ip)}`, POLITIQUES.preAuthentification, false);
     let principal: PrincipalJeton;
     try {
       principal = await authentifierJeton(this.config.pool, brut);

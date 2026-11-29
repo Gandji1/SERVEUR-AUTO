@@ -170,6 +170,21 @@ describe('S2-2 et S3-2 — flux temps réel', () => {
 });
 
 describe('S4 — durcissements', () => {
+  it('S4-4 : des jetons forgés au bon format sont bornés par adresse avant toute lecture en base', async () => {
+    await b.viderDebit();
+    const { fabriquerJeton } = await import('../../apps/api/src/domaine/jetons-api.js');
+    const r = await Promise.all(
+      Array.from({ length: 1100 }, () => requete(b.serveur, 'GET', '/api/v1/jobs', { jeton: fabriquerJeton() })),
+    );
+    // Refusées par le seau de pré-authentification (1000 en rafale), donc sans requête à la base.
+    const avantBase = r.filter(
+      (x) => x.statut === 429 && String(x.entetes['ratelimit-policy']).startsWith('"pre-authentification"'),
+    );
+    expect(avantBase.length).toBeGreaterThanOrEqual(50);
+    expect(r.every((x) => x.statut === 401 || x.statut === 429)).toBe(true);
+    await b.viderDebit();
+  });
+
   it('S4-3 : un identifiant mal formé répond 404, jamais 500', async () => {
     const l = await b.locataire();
     for (const url of [
