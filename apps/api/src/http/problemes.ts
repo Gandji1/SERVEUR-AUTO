@@ -89,6 +89,9 @@ export function normaliser(e: unknown): unknown {
   };
   if (o.code === '23514' && typeof o.constraint === 'string' && o.constraint.includes('sans_secret'))
     return new ErreurMetier('SECRET_REFUSED', 422, 'une valeur a la forme d’un secret : elle est refusée (ADM-12)');
+  // Conflit de sérialisation ou interblocage persistant après les reprises : la requête peut être rejouée.
+  if (o.code === '40001' || o.code === '40P01')
+    return new ErreurMetier('CONFLICT_RETRY', 503, 'conflit d’écriture concurrente : rejouez la requête');
   if (o.code === 'FST_ERR_CTP_EMPTY_JSON_BODY' || (e instanceof SyntaxError && o.statusCode === 400))
     return new ErreurMetier('MALFORMED_JSON', 400, 'corps JSON vide ou mal formé');
   const statut =

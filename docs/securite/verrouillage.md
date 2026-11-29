@@ -29,4 +29,7 @@ développement reste ouvert pour l'aperçu, et se verrouille à la fin. Règles 
 | Audit de sécurité par un tiers qualifié | SEC-08 | T6-02 |
 | Adresse cliente derrière la passerelle : l'API ne fait confiance à aucun en-tête X-Forwarded-For (`trustProxy: false`) ; derrière Caddy, la limitation anonyme par adresse porterait sur la passerelle. Déclarer les seules adresses des passerelles comme mandataires de confiance | API-05, PKI-08 | T2-05 |
 | Authentification OIDC (Keycloak, E-31) et matrice des droits (E-32) : d'ici là, seuls les jetons d'API authentifient ; une route sans portée déclarée est refusée | ADM-01, SEC-07 | T1-09 |
+| Sécurité au niveau des lignes (RLS) sur `organisation_id`, contexte posé par `transaction()` : aujourd'hui le cloisonnement tient aux clauses WHERE de l'API (relecture T1-08, S3-6) | ADM-01, INV-01 | T1-09 |
+| Intégrité des messages Valkey (ACL par rôle, TLS) : un client Valkey compromis pourrait injecter des événements dans les flux temps réel (relecture T1-08, S4-10) | API-06, ADM-10 | T2-03 |
+| Rotation du secret d'un crochet avec double signature pendant 24 h (le contrat le prévoit ; l'opération de rotation n'est pas encore exposée) | API-06 | T2-11 |
 | Propriétaire de la base en production : jamais superutilisateur (un superutilisateur peut `SET session_replication_role = replica` et contourner déclencheurs et contraintes) | ADM-11, ADM-12, ADM-13 | T2-03 |

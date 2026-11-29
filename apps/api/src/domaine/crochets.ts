@@ -22,7 +22,7 @@ export const TENTATIVES_MAX = 8;
 /** Attente après la tentative n (1 à 7) : ≈ 27,6 h au total, puis abandon. */
 export const DELAIS_S = [5, 300, 1800, 7200, 18_000, 36_000, 36_000] as const;
 /** Bail d'une tentative en cours : au-delà, une instance tombée est relayée. */
-export const BAIL_S = 60;
+export const BAIL_S = 120;
 /** Désactivation après ce nombre de remises consécutives abandonnées. */
 export const ABANDONS_AVANT_DESACTIVATION = 10;
 
@@ -65,29 +65,66 @@ function controlerTypes(types: readonly string[]): string[] {
   return uniques;
 }
 
+export const CROCHETS_MAX = 10;
+/** Livraisons prises au plus par organisation et par lot (équité entre locataires, S2-4). */
+export const PAR_ORGANISATION_ET_LOT = 3;
+/** Envois simultanés au plus par instance. */
+export const ENVOIS_SIMULTANES = 8;
+
+declare const verifiee: unique symbol;
+/** Destination vérifiée HORS transaction (aucune connexion à la base n'attend le DNS, S2-3). */
+export interface DestinationVerifiee {
+  readonly url: string;
+  readonly [verifiee]: true;
+}
+
 /**
- * Création : la destination est vérifiée dès l'écriture (E-14) — URL, résolution et plages ; un refus est
- * journalisé dans l'audit. Elle l'est de nouveau à chaque remise (un nom peut changer d'adresse).
+ * E-14 : la destination est vérifiée dès l'écriture — URL, résolution bornée, plages ; un refus est journalisé
+ * dans l'audit avec son détail, mais le client ne reçoit qu'un motif générique : la création d'un crochet ne
+ * sert pas d'oracle de résolution interne (S3-1). Elle est vérifiée de nouveau à chaque remise.
  */
+export async function verifierDestination(
+  cfg: ConfigCrochets,
+  x: Contexte,
+  organisationId: string,
+  url: string,
+): Promise<DestinationVerifiee> {
+  if (url.length > 2048)
+    throw new ErreurMetier('VALIDATION_FAILED', 400, 'URL trop longue', [{ chemin: 'url', code: 'TOO_LONG' }]);
+  try {
+    await verifierCible(url, cfg.politique, cfg.resoudre);
+  } catch (e) {
+    if (!(e instanceof ErreurSortie)) throw e;
+    await journaliserRefus(cfg.journal, x, organisationId, url, e);
+    throw new ErreurMetier(
+      'WEBHOOK_DESTINATION_REFUSED',
+      422,
+      'destination refusée : https public requis, adresse interne, réservée ou non résolue',
+    );
+  }
+  return { url } as DestinationVerifiee;
+}
+
+/** Origine seule (schéma, hôte, port) : le chemin d'une URL de crochet peut être une capacité (S3-4). */
+export const origineDe = (url: string): string => new URL(url).origin;
+
 export async function creerCrochet(
   c: Client,
   x: Contexte,
   cfg: ConfigCrochets,
-  n: { organisationId: string; url: string; types: readonly string[] },
+  n: { organisationId: string; destination: DestinationVerifiee; types: readonly string[] },
 ): Promise<{ crochet: Crochet; secret: string }> {
   const types = controlerTypes(n.types);
-  if (n.url.length > 2048)
-    throw new ErreurMetier('VALIDATION_FAILED', 400, 'URL trop longue', [{ chemin: 'url', code: 'TOO_LONG' }]);
-  try {
-    await verifierCible(n.url, cfg.politique, cfg.resoudre);
-  } catch (e) {
-    if (!(e instanceof ErreurSortie)) throw e;
-    await journaliserRefus(cfg.journal, x, n.organisationId, n.url, e);
-    throw new ErreurMetier('WEBHOOK_DESTINATION_REFUSED', 422, e.message);
-  }
+  const url = n.destination.url;
+  const nb = await c.query<{ n: number }>(
+    'SELECT count(*)::int AS n FROM crochets WHERE organisation_id = $1 AND supprime_le IS NULL',
+    [n.organisationId],
+  );
+  if ((nb.rows[0]?.n ?? 0) >= CROCHETS_MAX)
+    throw new ErreurMetier('WEBHOOK_QUOTA_EXCEEDED', 409, `au plus ${String(CROCHETS_MAX)} crochets par organisation`);
   const r = await c.query<{ id: string; cree_le: Date }>(
     'INSERT INTO crochets (organisation_id, url, types) VALUES ($1, $2, $3) RETURNING id, cree_le',
-    [n.organisationId, n.url, types],
+    [n.organisationId, url, types],
   );
   const l = r.rows[0];
   if (!l) throw new Error('crochet non créé');
@@ -96,7 +133,7 @@ export async function creerCrochet(
     agregatId: l.id,
     version: 1,
     type: 'crochet.cree',
-    donnees: { url: n.url, types },
+    donnees: { origine: origineDe(url), types },
     correlation: x.correlation,
     organisationId: n.organisationId,
   });
@@ -104,11 +141,11 @@ export async function creerCrochet(
     auteur: x.auteur,
     action: 'crochet.creer',
     ressource: `organisation/${n.organisationId}/crochet/${l.id}`,
-    apres: { url: n.url, types },
+    apres: { url, types },
     ...(x.adresse ? { adresse: x.adresse } : {}),
   });
   return {
-    crochet: { id: l.id, organisationId: n.organisationId, url: n.url, types, etat: 'ACTIF', creeLe: l.cree_le },
+    crochet: { id: l.id, organisationId: n.organisationId, url, types, etat: 'ACTIF', creeLe: l.cree_le },
     secret: secretAffiche(deriverSecret(cfg.cleMaitresse, l.id, 1)),
   };
 }
@@ -197,6 +234,8 @@ export async function livrerCrochets(
   lot = 20,
 ): Promise<{ livrees: number; reprises: number; abandonnees: number }> {
   const bilan = { livrees: 0, reprises: 0, abandonnees: 0 };
+  if (Math.ceil(lot / ENVOIS_SIMULTANES) * cfg.politique.delaiMs * 2 > BAIL_S * 1000)
+    throw new Error('lot trop grand pour le bail : une livraison pourrait être prise deux fois');
   // Tentatives épuisées dont le bail a expiré (panne pendant la dernière) : abandon.
   await pool.query(
     `UPDATE livraisons_crochet SET etat = 'ABANDONNEE', derniere_erreur = coalesce(derniere_erreur, 'LEASE_EXPIRED')
@@ -205,21 +244,29 @@ export async function livrerCrochets(
   );
   const prises = await transaction(pool, async (c) => {
     const r = await c.query<Prise>(
-      `WITH dues AS (
-         SELECT l.id FROM livraisons_crochet l
-          WHERE l.etat = 'EN_ATTENTE' AND l.prochaine_tentative <= now() AND l.tentatives < $1
-          ORDER BY l.prochaine_tentative LIMIT $2 FOR UPDATE SKIP LOCKED)
+      `WITH candidates AS (
+         SELECT c.id FROM (
+           SELECT l.id, l.prochaine_tentative,
+                  row_number() OVER (PARTITION BY k.organisation_id ORDER BY l.prochaine_tentative) AS rang
+             FROM livraisons_crochet l JOIN crochets k ON k.id = l.crochet_id
+            WHERE l.etat = 'EN_ATTENTE' AND l.prochaine_tentative <= now() AND l.tentatives < $1) c
+          -- Tourniquet : la première remise due de chaque organisation, puis la deuxième, etc.
+          WHERE c.rang <= $4 ORDER BY c.rang, c.prochaine_tentative LIMIT $2),
+       dues AS (
+         SELECT l.id FROM livraisons_crochet l WHERE l.id IN (SELECT id FROM candidates)
+           FOR UPDATE SKIP LOCKED)
        UPDATE livraisons_crochet l SET tentatives = l.tentatives + 1, prochaine_tentative = now() + make_interval(secs => $3)
          FROM dues, crochets k, evenements_sortants e
         WHERE l.id = dues.id AND k.id = l.crochet_id AND e.id = l.evenement_id
         RETURNING l.id, l.crochet_id, k.organisation_id, k.url, k.rotation,
                   (k.etat = 'ACTIF' AND k.supprime_le IS NULL) AS crochet_actif, l.tentatives,
                   e.id AS evenement_id, e.type, e.donnees, e.survenu_le`,
-      [TENTATIVES_MAX, lot, BAIL_S],
+      [TENTATIVES_MAX, lot, BAIL_S, PAR_ORGANISATION_ET_LOT],
     );
     return r.rows;
   });
-  for (const p of prises) {
+  // Envois concurrents bornés ; le bail couvre largement la durée d'un lot (aucune double prise, S2-4).
+  const traiter = async (p: Prise): Promise<void> => {
     const issue = await tenter(p, cfg);
     if (issue.genre === 'livree') {
       await pool.query(
@@ -249,7 +296,13 @@ export async function livrerCrochets(
         );
       await desactiverSiNecessaire(pool, p);
     }
-  }
+  };
+  const file = [...prises];
+  await Promise.all(
+    Array.from({ length: Math.min(ENVOIS_SIMULTANES, file.length) }, async () => {
+      for (let p = file.shift(); p !== undefined; p = file.shift()) await traiter(p);
+    }),
+  );
   return bilan;
 }
 

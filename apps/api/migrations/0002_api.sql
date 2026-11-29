@@ -34,6 +34,8 @@ CREATE TABLE jetons_api (
   id uuid PRIMARY KEY DEFAULT uuidv7() CHECK (coalesce(uuid_extract_version(id), 0) = 7),
   organisation_id uuid NOT NULL REFERENCES organisations (id),
   cree_par uuid NOT NULL REFERENCES utilisateurs (id),
+  -- API-05 : jeton créé par un autre jeton ; il ne lui survit pas (révocation en cascade, échéance bornée).
+  parent_id uuid REFERENCES jetons_api (id),
   nom text NOT NULL CHECK (length(nom) BETWEEN 1 AND 100),
   portees text[] NOT NULL CHECK (cardinality(portees) BETWEEN 1 AND 32
     AND array_to_string(portees, ',') ~ '^[a-z]+:(lire|ecrire|gerer)(,[a-z]+:(lire|ecrire|gerer))*$'),
@@ -78,6 +80,7 @@ CREATE TABLE livraisons_crochet (
   UNIQUE (crochet_id, evenement_id),
   CONSTRAINT livraisons_sans_secret CHECK (sans_secret(to_jsonb(derniere_erreur)))
 );
+CREATE INDEX jetons_api_par_parent ON jetons_api (parent_id) WHERE parent_id IS NOT NULL;
 CREATE INDEX livraisons_dues ON livraisons_crochet (prochaine_tentative) WHERE etat = 'EN_ATTENTE';
 CREATE INDEX livraisons_par_crochet ON livraisons_crochet (crochet_id, id);
 
@@ -123,7 +126,7 @@ CREATE TRIGGER jetons_api_revocation BEFORE UPDATE ON jetons_api FOR EACH ROW EX
 -- Droits du rôle applicatif : aucune modification de l'identité, de l'empreinte ou des portées d'un jeton.
 GRANT SELECT ON taches, jetons_api, crochets, livraisons_crochet TO souverain_app;
 GRANT INSERT (organisation_id, type, parametres, ressource_id) ON taches TO souverain_app;
-GRANT INSERT (organisation_id, cree_par, nom, portees, empreinte, expire_le) ON jetons_api TO souverain_app;
+GRANT INSERT (organisation_id, cree_par, parent_id, nom, portees, empreinte, expire_le) ON jetons_api TO souverain_app;
 GRANT INSERT (organisation_id, url, types) ON crochets TO souverain_app;
 GRANT INSERT (crochet_id, evenement_id) ON livraisons_crochet TO souverain_app;
 GRANT UPDATE (etat, tentatives, erreur_code, ressource_id, version, maj_le) ON taches TO souverain_app;

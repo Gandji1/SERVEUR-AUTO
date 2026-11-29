@@ -56,6 +56,10 @@ const RESERVEES_V4 = [
 const RESERVEES_V6 = [
   ['::', 128],
   ['::1', 128],
+  ['::', 96], // IPv4 compatible (dépréciée), ex. ::7f00:1
+  ['::ffff:0:0:0', 96], // SIIT
+  ['5f00::', 16], // SRv6
+  ['3fff::', 20], // documentation
   // ::ffff:0:0/96 (IPv4 projetée) n'est PAS listée : BlockList compare toute adresse IPv4 aux règles IPv6
   // projetées, et cette règle refuserait tout IPv4. Une adresse projetée est ramenée à son IPv4 (adresseAdmise).
   ['64:ff9b::', 96], // NAT64
@@ -72,6 +76,8 @@ const RESERVEES_V6 = [
 
 export interface PolitiqueSortie {
   readonly refusees: BlockList;
+  /** Plages internes du MOA déclarées (grappe, gestion, stockage, adresses publiques des nœuds). */
+  readonly plagesInternes: readonly string[];
   /** Adresses exactes admises malgré les plages refusées : réservé aux essais ; refusé en production. */
   readonly exceptionsPourEssai: readonly string[];
   readonly proxy?: { readonly hote: string; readonly port: number };
@@ -99,7 +105,14 @@ export function politiqueSortie(
       throw new Error(`plage interne invalide : ${p}`);
     refusees.addSubnet(m[1], Number(m[2]), famille === 4 ? 'ipv4' : 'ipv6');
   }
-  return { refusees, exceptionsPourEssai: [], delaiMs: 10_000, maxReponseOctets: 64 * 1024, ...options };
+  return {
+    refusees,
+    plagesInternes: [...plagesInternes],
+    exceptionsPourEssai: [],
+    delaiMs: 10_000,
+    maxReponseOctets: 64 * 1024,
+    ...options,
+  };
 }
 
 /** Adresse IPv4 embarquée dans une IPv6 projetée (::ffff:a.b.c.d ou ::ffff:hhhh:hhhh), sinon undefined. */
@@ -134,6 +147,34 @@ export interface Cible {
   readonly port: number;
 }
 
+/** Résolutions simultanées au plus (une zone qui ne répond jamais ne monopolise pas le résolveur, S2-3). */
+export const RESOLUTIONS_MAX = 16;
+let resolutionsEnCours = 0;
+
+/** Résolution bornée en durée (délai de la politique) et en nombre de résolutions simultanées. */
+async function resoudreBorne(hote: string, resoudre: Resolveur, delaiMs: number): Promise<readonly string[]> {
+  if (resolutionsEnCours >= RESOLUTIONS_MAX)
+    throw new ErreurSortie('EGRESS_RESOLUTION_FAILED', false, 'résolveur saturé');
+  resolutionsEnCours++;
+  let minuterie: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      resoudre(hote),
+      new Promise<never>((_ok, ko) => {
+        minuterie = setTimeout(() => {
+          ko(new ErreurSortie('EGRESS_RESOLUTION_FAILED', false, 'résolution trop lente'));
+        }, delaiMs);
+      }),
+    ]);
+  } catch (e) {
+    if (e instanceof ErreurSortie) throw e;
+    throw new ErreurSortie('EGRESS_RESOLUTION_FAILED', false, `résolution impossible : ${hote}`);
+  } finally {
+    clearTimeout(minuterie);
+    resolutionsEnCours--;
+  }
+}
+
 export async function verifierCible(
   brute: string,
   p: PolitiqueSortie,
@@ -154,11 +195,7 @@ export async function verifierCible(
   else {
     if (hote.endsWith('.') || !/^[a-z0-9.-]+$/i.test(hote))
       throw new ErreurSortie('EGRESS_URL_REFUSED', true, 'nom d’hôte refusé');
-    try {
-      adresses = await resoudre(hote);
-    } catch {
-      throw new ErreurSortie('EGRESS_RESOLUTION_FAILED', false, `résolution impossible : ${hote}`);
-    }
+    adresses = await resoudreBorne(hote, resoudre, p.delaiMs);
   }
   if (adresses.length === 0) throw new ErreurSortie('EGRESS_RESOLUTION_FAILED', false, `aucune adresse : ${hote}`);
   const refusee = adresses.find((a) => !adresseAdmise(a, p));
@@ -229,6 +266,8 @@ export async function envoyer(
             createConnection: () =>
               tls.connect({
                 socket,
+                // Sans nom (URL à adresse littérale), le certificat est vérifié contre l'adresse, pas contre le proxy.
+                host: c.adresse,
                 servername: isIP(c.url.hostname) === 0 ? c.url.hostname : '',
                 ...(p.ca !== undefined ? { ca: [...p.ca] } : {}),
               }),

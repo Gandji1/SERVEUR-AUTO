@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 
 /**
@@ -92,7 +92,12 @@ export function lireTable(source: string): TableDroits {
   return { version: 1, actions };
 }
 
-export const TABLE_DROITS: TableDroits = lireTable(readFileSync(new URL('../droits.yaml', import.meta.url), 'utf8'));
+// Depuis les sources (src/) comme depuis la compilation (dist/src/) : le fichier est à la racine du paquet.
+const SOURCE_TABLE = [new URL('../droits.yaml', import.meta.url), new URL('../../droits.yaml', import.meta.url)].find(
+  (u) => existsSync(u),
+);
+if (SOURCE_TABLE === undefined) throw new Error('contracts/droits.yaml introuvable');
+export const TABLE_DROITS: TableDroits = lireTable(readFileSync(SOURCE_TABLE, 'utf8'));
 
 /** Rôle tenu par un principal : rôle plateforme (organisation null) ou rôle dans une organisation. */
 export interface Attribution {

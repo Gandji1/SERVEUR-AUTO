@@ -395,13 +395,17 @@ describe('API-05 — jetons à portée limitée, expirables, révocables ; limit
     await b.viderDebit();
     const l = await b.locataire();
     const ecrire = () => requete(b.serveur, 'POST', jetons(l), { jeton: l.jeton, corps: nouveauJeton('debit') });
+    // Les jetons créés ici portent taches:lire, détenue par le jeton appelant.
     // En parallèle : le seau (20, 5 par seconde) n'a pas le temps de se remplir pendant la rafale.
     const r = await Promise.all(Array.from({ length: 30 }, ecrire));
     const permises = r.filter((x) => x.statut === 201);
     const refusees = r.filter((x) => x.statut === 429);
-    expect(permises.length + refusees.length).toBe(30);
-    expect(permises.length).toBeGreaterThanOrEqual(20);
-    expect(permises.length).toBeLessThanOrEqual(21);
+    // 503 CONFLICT_RETRY : conflit de sérialisation entre créations simultanées (quota), sans effet, à rejouer.
+    const conflits = r.filter((x) => x.statut === 503);
+    expect(conflits.every((x) => x.corps['code'] === 'CONFLICT_RETRY' && x.entetes['retry-after'] === '1')).toBe(true);
+    expect(permises.length + refusees.length + conflits.length).toBe(30);
+    expect(refusees.length).toBeGreaterThanOrEqual(9);
+    expect(permises.length + conflits.length).toBeLessThanOrEqual(21);
     expect(refusees[0]?.corps['code']).toBe('RATE_LIMITED');
     expect(Number(refusees[0]?.entetes['retry-after'])).toBeGreaterThanOrEqual(1);
     expect(r[0]?.entetes['ratelimit-policy']).toBe('"ecriture";q=20;w=4');
@@ -485,7 +489,7 @@ describe('API-05 — jetons à portée limitée, expirables, révocables ; limit
         crochets: {
           ...base.crochets,
           politique: {
-            ...politiqueSortie([], { proxy: { hote: 'squid', port: 3128 } }),
+            ...politiqueSortie(['10.0.0.0/8'], { proxy: { hote: 'squid', port: 3128 } }),
             exceptionsPourEssai: ['127.0.0.1'],
           },
         },
@@ -499,15 +503,39 @@ describe('API-05 — jetons à portée limitée, expirables, révocables ; limit
     expect(() => {
       controlerConfig({
         ...sansValkey,
-        crochets: { ...base.crochets, politique: politiqueSortie([], { proxy: { hote: 'squid', port: 3128 } }) },
+        crochets: {
+          ...base.crochets,
+          politique: politiqueSortie(['10.0.0.0/8'], { proxy: { hote: 'squid', port: 3128 } }),
+        },
       });
     }).toThrow('Valkey requis');
     expect(() => {
       controlerConfig({
         ...base,
-        crochets: { ...base.crochets, politique: politiqueSortie([], { proxy: { hote: 'squid', port: 3128 } }) },
+        crochets: {
+          ...base.crochets,
+          politique: politiqueSortie(['10.0.0.0/8'], { proxy: { hote: 'squid', port: 3128 } }),
+        },
       });
     }).not.toThrow();
+    // E-14 (S3-5) : sans plages internes du MOA déclarées, la garde de sortie ne protège pas ses machines.
+    expect(() => {
+      controlerConfig({
+        ...base,
+        crochets: { ...base.crochets, politique: politiqueSortie([], { proxy: { hote: 'squid', port: 3128 } }) },
+      });
+    }).toThrow('plages internes du MOA requises');
+    // Deux secrets distincts : la clé des curseurs n'est pas la clé maîtresse des crochets.
+    expect(() => {
+      controlerConfig({
+        ...base,
+        curseurs: { courante: { id: 'k1', cle: base.crochets.cleMaitresse } },
+        crochets: {
+          ...base.crochets,
+          politique: politiqueSortie(['10.0.0.0/8'], { proxy: { hote: 'squid', port: 3128 } }),
+        },
+      });
+    }).toThrow('doit différer de la clé maîtresse');
     expect(() => {
       controlerConfig({ ...b.config, curseurs: { courante: { id: 'k', cle: Buffer.alloc(8) } } });
     }).toThrow('trop courte');

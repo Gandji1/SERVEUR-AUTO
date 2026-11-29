@@ -19,6 +19,9 @@ export const POLITIQUES = {
   lecture: { nom: 'lecture', capacite: 100, parSeconde: 20 },
   ecriture: { nom: 'ecriture', capacite: 20, parSeconde: 5 },
   anonyme: { nom: 'anonyme', capacite: 20, parSeconde: 2 },
+  /** Seaux de l'organisation, partagés par tous ses jetons (multiplier les jetons ne multiplie pas le débit). */
+  organisationLecture: { nom: 'organisation-lecture', capacite: 300, parSeconde: 60 },
+  organisationEcriture: { nom: 'organisation-ecriture', capacite: 60, parSeconde: 15 },
 } as const satisfies Record<string, Politique>;
 
 export interface Decision {

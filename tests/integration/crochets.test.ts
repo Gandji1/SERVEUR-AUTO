@@ -102,6 +102,8 @@ const dns = new Map<string, string[]>([
   ['metadonnees.essai', ['169.254.169.254']],
 ]);
 const resoudre = (nom: string): Promise<string[]> => {
+  // Zone dont le serveur faisant autorité ne répond jamais (S2-3).
+  if (nom.endsWith('.lent.essai')) return new Promise(() => undefined);
   const a = dns.get(nom);
   return a === undefined ? Promise.reject(new Error('NXDOMAIN')) : Promise.resolve(a);
 };
@@ -146,16 +148,29 @@ const avancer = () =>
   b.proprietaire.query(
     "UPDATE livraisons_crochet SET prochaine_tentative = now() - interval '1 second' WHERE etat = 'EN_ATTENTE'",
   );
-const nouvelEvenement = async (org: string): Promise<string> =>
+const nouvelEvenement = async (org: string, createur?: string): Promise<string> =>
   transaction(b.pool, async (c) => {
     const { creerJeton } = await import('../../apps/api/src/domaine/jetons-api.js');
     const r = await creerJeton(
       c,
       { auteur: 'essai', correlation: 'x' },
-      { organisationId: org, creePar: l.utilisateurId, nom: 'evt', portees: ['taches:lire'], dureeJours: 1 },
+      {
+        organisationId: org,
+        creePar: createur ?? l.utilisateurId,
+        nom: 'evt',
+        portees: ['taches:lire'],
+        dureeJours: 1,
+      },
     );
     return r.public.id;
   });
+/** Remet tout ce qui est dû, lot après lot (au plus 3 livraisons par organisation et par lot : équité). */
+const toutLivrer = async (): Promise<void> => {
+  for (;;) {
+    const r = await livrerCrochets(b.pool, b.config.crochets, 50);
+    if (r.livrees + r.reprises + r.abandonnees === 0) return;
+  }
+};
 const livraisonDe = async (crochet: string) =>
   (
     await b.pool.query<{
@@ -310,7 +325,7 @@ describe('API-06 — crochets sortants signés', () => {
     dns.set('bascule.essai', ['10.9.9.9']);
     await nouvelEvenement(l.organisationId);
     await publierTout();
-    await livrerCrochets(b.pool, b.config.crochets);
+    await toutLivrer();
     expect(compteurs.get('/ok/bascule')).toBeUndefined();
     expect((await livraisonDe(String(c.corps['id'])))[0]).toMatchObject({
       etat: 'ABANDONNEE',
@@ -343,7 +358,7 @@ describe('API-06 — crochets sortants signés', () => {
     const id = String(c.corps['id']);
     for (let i = 0; i < ABANDONS_AVANT_DESACTIVATION; i++) await nouvelEvenement(l.organisationId);
     await publierTout();
-    await livrerCrochets(b.pool, b.config.crochets, 50);
+    await toutLivrer();
     const k = await b.pool.query<{ etat: string }>('SELECT etat FROM crochets WHERE id = $1', [id]);
     expect(k.rows[0]?.etat).toBe('DESACTIVE');
     const ev = await b.pool.query(
@@ -355,6 +370,95 @@ describe('API-06 — crochets sortants signés', () => {
     await nouvelEvenement(l.organisationId);
     await publierTout();
     expect((await livraisonDe(id)).length).toBe(ABANDONS_AVANT_DESACTIVATION);
+  });
+});
+
+describe('Relecture de sécurité — crochets (S2-3, S2-4, S3-1, S3-4)', () => {
+  it('S2-3 : une résolution qui ne répond jamais échoue dans le délai, sans retenir de connexion à la base', async () => {
+    await b.viderDebit();
+    const debut = Date.now();
+    const r = await Promise.all(
+      Array.from({ length: 12 }, (_v, i) =>
+        requete(b.serveur, 'POST', '/api/v1/webhooks', {
+          jeton: l.jeton,
+          corps: { url: `https://h${String(i)}.lent.essai/x`, types: ['*'] },
+        }),
+      ),
+    );
+    expect(r.every((x) => x.statut === 422 && x.corps['code'] === 'WEBHOOK_DESTINATION_REFUSED')).toBe(true);
+    expect(Date.now() - debut).toBeLessThan(politique.delaiMs + 1500);
+    // Pendant ce temps, le pool restait disponible : aucune connexion n'attendait le DNS.
+    expect(b.pool.waitingCount).toBe(0);
+  });
+
+  it('S3-1 : le refus ne révèle ni l’adresse résolue ni le nom (pas d’oracle de résolution interne) ; l’audit garde le détail', async () => {
+    const r = await requete(b.serveur, 'POST', '/api/v1/webhooks', {
+      jeton: l.jeton,
+      corps: { url: url('/x', 'interne.essai'), types: ['*'] },
+    });
+    expect(r.statut).toBe(422);
+    const texte = JSON.stringify(r.corps);
+    expect(texte).not.toContain('10.1.2.3');
+    expect(texte).not.toContain('interne.essai');
+    const a = await b.pool.query<{ motif: string }>(
+      "SELECT apres->>'motif' AS motif FROM journal_audit WHERE action = 'crochet.sortie_refusee' AND apres->>'url' LIKE '%interne.essai%' ORDER BY numero DESC LIMIT 1",
+    );
+    expect(a.rows[0]?.motif).toContain('10.1.2.3');
+  });
+
+  it('S3-4 : l’événement crochet.cree ne porte que l’origine de l’URL, jamais son chemin ni sa requête', async () => {
+    const autre = await b.locataire();
+    const c = await requete(b.serveur, 'POST', '/api/v1/webhooks', {
+      jeton: autre.jeton,
+      corps: { url: `${url('/services/T0/B1/capacite-secrete')}?k=v`, types: ['*'] },
+    });
+    expect(c.statut).toBe(201);
+    const ev = await b.pool.query<{ d: Record<string, unknown> }>(
+      "SELECT donnees AS d FROM evenements_sortants WHERE agregat_id = $1 AND type = 'crochet.cree'",
+      [c.corps['id']],
+    );
+    expect(ev.rows[0]?.d).toEqual({ origine: `https://crochet.essai:${String(port)}`, types: ['*'] });
+    expect(JSON.stringify(ev.rows[0]?.d)).not.toContain('capacite-secrete');
+  });
+
+  it('S2-4 : au plus 10 crochets par organisation', async () => {
+    const autre = await b.locataire();
+    for (let i = 0; i < 10; i++)
+      expect(
+        (
+          await requete(b.serveur, 'POST', '/api/v1/webhooks', {
+            jeton: autre.jeton,
+            corps: { url: url(`/ok/quota${String(i)}`), types: ['crochet.essai'] },
+          })
+        ).statut,
+      ).toBe(201);
+    const r = await requete(b.serveur, 'POST', '/api/v1/webhooks', {
+      jeton: autre.jeton,
+      corps: { url: url('/ok/quota10'), types: ['*'] },
+    });
+    expect(r).toMatchObject({ statut: 409, corps: { code: 'WEBHOOK_QUOTA_EXCEEDED' } });
+  });
+
+  it('S2-4 : équité — un locataire aux remises en panne n’affame pas les autres dans le même lot', async () => {
+    await toutLivrer();
+    const bruyant = await b.locataire();
+    const sobre = await b.locataire();
+    for (let i = 0; i < 5; i++)
+      await requete(b.serveur, 'POST', '/api/v1/webhooks', {
+        jeton: bruyant.jeton,
+        corps: { url: url(`/lent/${String(i)}`), types: ['acces.*'] },
+      });
+    await requete(b.serveur, 'POST', '/api/v1/webhooks', {
+      jeton: sobre.jeton,
+      corps: { url: url('/ok/sobre'), types: ['acces.*'] },
+    });
+    for (let i = 0; i < 4; i++) await nouvelEvenement(bruyant.organisationId, bruyant.utilisateurId);
+    await nouvelEvenement(sobre.organisationId, sobre.utilisateurId);
+    await publierTout();
+    // Lot de 4 : sans équité, les 20 remises « lentes » du bruyant, plus anciennes, le rempliraient.
+    const lot = await livrerCrochets(b.pool, { ...b.config.crochets, politique: { ...politique, delaiMs: 400 } }, 4);
+    expect(lot.livrees).toBe(1);
+    expect(compteurs.get('/ok/sobre')).toBe(1);
   });
 });
 

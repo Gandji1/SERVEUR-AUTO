@@ -3,6 +3,7 @@ import type { Duplex } from 'node:stream';
 import type { Redis } from 'iovalkey';
 import type pg from 'pg';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { ErreurMetier } from '../domaine/erreurs.js';
 import type { EvenementPublie } from '../donnees/evenements.js';
 
 /**
@@ -21,7 +22,11 @@ import type { EvenementPublie } from '../donnees/evenements.js';
 export const RECOUVREMENT_S = 120;
 export const TAMPON_MAX = 1024 * 1024;
 export const BATTEMENT_MS = 30_000;
-export const REJEU_MAX = 10_000;
+export const REJEU_MAX = 5_000;
+export const REJEU_PAGE = 200;
+/** Flux simultanés au plus, par jeton et par organisation (S3-2). */
+export const FLUX_PAR_JETON = 5;
+export const FLUX_PAR_ORGANISATION = 50;
 
 export const canalDe = (organisationId: string, espace = 'souverain'): string =>
   `${espace}:evenements:${organisationId}`;
@@ -57,7 +62,13 @@ export async function diffuser(valkey: Redis, e: EvenementPublie, espace = 'souv
 
 export interface Abonne {
   readonly organisationId: string;
+  readonly jetonId: string;
   readonly depuis?: string;
+  /**
+   * Revalidation du principal (jeton non révoqué ni expiré, organisation active, créateur membre) à chaque
+   * battement : une révocation ou une suspension ferme le flux (1008) en moins d'un battement.
+   */
+  readonly revalider: () => Promise<boolean>;
 }
 
 /**
@@ -69,6 +80,8 @@ export class RelaisTempsReel {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 4096, perMessageDeflate: false });
   private readonly parOrganisation = new Map<string, Set<WebSocket>>();
   private readonly vivants = new WeakSet<WebSocket>();
+  private readonly revalidations = new Map<WebSocket, () => Promise<boolean>>();
+  private readonly parJeton = new Map<string, number>();
   /** Connexions en cours de rejeu : le direct leur est mis en attente. */
   private readonly enRejeu = new Map<WebSocket, string[]>();
   private readonly battement: NodeJS.Timeout;
@@ -78,6 +91,7 @@ export class RelaisTempsReel {
     private readonly abonne: Redis,
     private readonly tamponMax = TAMPON_MAX,
     private readonly espace = 'souverain',
+    battementMs = BATTEMENT_MS,
   ) {
     this.abonne.on('message', (canal: string, brut: string) => {
       const org = canal.slice(`${this.espace}:evenements:`.length);
@@ -95,8 +109,15 @@ export class RelaisTempsReel {
         }
         this.vivants.delete(ws);
         ws.ping();
+        const revalider = this.revalidations.get(ws);
+        if (revalider !== undefined)
+          void revalider()
+            .catch(() => false)
+            .then((valide) => {
+              if (!valide) ws.close(1008, 'accès révoqué, expiré ou suspendu');
+            });
       }
-    }, BATTEMENT_MS);
+    }, battementMs);
     this.battement.unref();
   }
 
@@ -112,11 +133,43 @@ export class RelaisTempsReel {
   /** Mise à niveau d'une requête déjà authentifiée et autorisée. */
   async accepter(req: IncomingMessage, socket: Duplex, tete: Buffer, a: Abonne): Promise<void> {
     const org = a.organisationId;
+    if (
+      (this.parJeton.get(a.jetonId) ?? 0) >= FLUX_PAR_JETON ||
+      (this.parOrganisation.get(org)?.size ?? 0) >= FLUX_PAR_ORGANISATION
+    )
+      throw new ErreurMetier('TOO_MANY_STREAMS', 429, 'trop de flux temps réel simultanés');
+    this.parJeton.set(a.jetonId, (this.parJeton.get(a.jetonId) ?? 0) + 1);
+    const liberer = (): void => {
+      const n = (this.parJeton.get(a.jetonId) ?? 1) - 1;
+      if (n <= 0) this.parJeton.delete(a.jetonId);
+      else this.parJeton.set(a.jetonId, n);
+    };
+    try {
+      await this.accepterSansQuota(req, socket, tete, a, liberer);
+    } catch (e) {
+      liberer();
+      throw e;
+    }
+  }
+
+  private async accepterSansQuota(
+    req: IncomingMessage,
+    socket: Duplex,
+    tete: Buffer,
+    a: Abonne,
+    liberer: () => void,
+  ): Promise<void> {
+    const org = a.organisationId;
     let ensemble = this.parOrganisation.get(org);
     if (ensemble === undefined) {
       ensemble = new Set();
       this.parOrganisation.set(org, ensemble);
-      await this.abonne.subscribe(canalDe(org, this.espace));
+      const cree = ensemble;
+      // Abonnement en échec : l'ensemble vide est retiré, sinon les connexions suivantes resteraient muettes.
+      await this.abonne.subscribe(canalDe(org, this.espace)).catch((e: unknown) => {
+        if (cree.size === 0 && this.parOrganisation.get(org) === cree) this.parOrganisation.delete(org);
+        throw e;
+      });
     }
     const suivies = ensemble;
     // Une mise à niveau refusée par le protocole ferme la socket sans rappel : la promesse est alors rejetée
@@ -138,6 +191,7 @@ export class RelaisTempsReel {
       throw e;
     });
     this.vivants.add(ws);
+    this.revalidations.set(ws, a.revalider);
     ws.on('pong', () => {
       this.vivants.add(ws);
     });
@@ -147,6 +201,8 @@ export class RelaisTempsReel {
     ws.on('close', () => {
       suivies.delete(ws);
       this.enRejeu.delete(ws);
+      this.revalidations.delete(ws);
+      liberer();
       if (suivies.size === 0 && this.parOrganisation.get(org) === suivies) {
         this.parOrganisation.delete(org);
         void this.abonne.unsubscribe(canalDe(org, this.espace)).catch(() => undefined);
@@ -158,15 +214,28 @@ export class RelaisTempsReel {
     this.enRejeu.set(ws, enAttente);
     suivies.add(ws);
     try {
-      if (a.depuis !== undefined)
-        for (const m of await this.rejouer(org, a.depuis)) this.envoyer(ws, JSON.stringify(m));
+      // Rejeu par pages (mémoire bornée) ; il s'arrête si la connexion est fermée (client lent : 1013).
+      if (a.depuis !== undefined) {
+        let apres: { date: Date; id: string } | undefined;
+        for (let total = 0; total < REJEU_MAX && ws.readyState === ws.OPEN;) {
+          const page = await this.rejouer(org, a.depuis, apres);
+          for (const m of page.messages) this.envoyer(ws, JSON.stringify(m));
+          total += page.messages.length;
+          if (page.messages.length < REJEU_PAGE || page.dernier === undefined) break;
+          apres = page.dernier;
+        }
+      }
     } finally {
       this.enRejeu.delete(ws);
       for (const b of enAttente) this.envoyer(ws, b);
     }
   }
 
-  private async rejouer(org: string, depuis: string): Promise<MessageEvenement[]> {
+  private async rejouer(
+    org: string,
+    depuis: string,
+    apres?: { date: Date; id: string },
+  ): Promise<{ messages: MessageEvenement[]; dernier?: { date: Date; id: string } }> {
     const r = await this.pool.query<{
       id: string;
       type: string;
@@ -181,18 +250,23 @@ export class RelaisTempsReel {
         WHERE e.organisation_id = $1 AND e.publie_le IS NOT NULL
           AND e.survenu_le >= (SELECT r.survenu_le - make_interval(secs => $3) FROM evenements_sortants r
                                 WHERE r.id = $2 AND r.organisation_id = $1)
+          AND ($5::timestamptz IS NULL OR (e.survenu_le, e.id) > ($5::timestamptz, $6::uuid))
         ORDER BY e.survenu_le, e.id LIMIT $4`,
-      [org, depuis, RECOUVREMENT_S, REJEU_MAX],
+      [org, depuis, RECOUVREMENT_S, REJEU_PAGE, apres?.date ?? null, apres?.id ?? null],
     );
-    return r.rows.map((l) => ({
-      id: l.id,
-      type: l.type,
-      organisationId: org,
-      agregat: { type: l.agregat_type, id: l.agregat_id },
-      sequence: Number(l.sequence),
-      survenuLe: l.survenu_le.toISOString(),
-      donnees: l.donnees,
-    }));
+    const fin = r.rows.at(-1);
+    return {
+      messages: r.rows.map((l) => ({
+        id: l.id,
+        type: l.type,
+        organisationId: org,
+        agregat: { type: l.agregat_type, id: l.agregat_id },
+        sequence: Number(l.sequence),
+        survenuLe: l.survenu_le.toISOString(),
+        donnees: l.donnees,
+      })),
+      ...(fin !== undefined ? { dernier: { date: fin.survenu_le, id: fin.id } } : {}),
+    };
   }
 
   async fermer(): Promise<void> {
