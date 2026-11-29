@@ -26,8 +26,6 @@ export interface Noeud {
   readonly memoireUtiliseeGo: number;
 }
 
-export const CLIENTS = ['Boutique Karim', 'Université du Littoral', 'Mairie de Ouidah', 'Clinique Avenir'];
-
 export const APPLICATIONS: Application[] = [
   { id: 'a1', nom: 'boutiquekarim', client: 'Boutique Karim', classe: 'argent', region: 'mère', etat: 'EN_SERVICE' },
   { id: 'a2', nom: 'universite', client: 'Université du Littoral', classe: 'or', region: 'mère', etat: 'EN_SERVICE' },

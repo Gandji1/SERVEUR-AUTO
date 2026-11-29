@@ -1,6 +1,9 @@
 import { useEffect, useState, type ReactElement } from 'react';
 import { MACHINES } from '../../../contracts/src/machines.js';
-import { APPLICATIONS, CLIENTS, DOMAINES, NOEUDS } from './donnees/demonstration.js';
+import { APPLICATIONS, DOMAINES, NOEUDS } from './donnees/demonstration.js';
+import { SourceDemonstration } from './donnees/source.js';
+import { Clients } from './ecrans/Clients.js';
+import { Extensions } from './ecrans/Extensions.js';
 import { useTempsReel } from './donnees/temps-reel.js';
 import { Liste } from './ecrans/Liste.js';
 import { Tableau } from './ecrans/Tableau.js';
@@ -9,6 +12,7 @@ import { t, type Cle } from './messages.js';
 const ECRANS: readonly { readonly id: string; readonly cle: Cle }[] = [
   { id: 'tableau', cle: 'nav.tableau' },
   { id: 'clients', cle: 'nav.clients' },
+  { id: 'extensions', cle: 'nav.extensions' },
   { id: 'applications', cle: 'nav.applications' },
   { id: 'domaines', cle: 'nav.domaines' },
   { id: 'infrastructure', cle: 'nav.infrastructure' },
@@ -18,6 +22,9 @@ function ecranCourant(): string {
   const h = window.location.hash.replace(/^#\/?/, '');
   return ECRANS.some((e) => e.id === h) ? h : 'tableau';
 }
+
+// Démonstration (profil dev) : remplacée par la source API au ticket T1-10.
+const source = new SourceDemonstration();
 
 export function App(): ReactElement {
   const [ecran, setEcran] = useState(ecranCourant);
@@ -64,17 +71,14 @@ export function App(): ReactElement {
             {journal[0]}
           </div>
         ) : null}
-        {ecran === 'tableau' ? <Tableau flux={[...journal, ...flux]} /> : null}
-        {ecran === 'clients' ? (
-          <>
-            <h1>{t('nav.clients')}</h1>
-            <ul className="liste">
-              {CLIENTS.map((c) => (
-                <li key={c}>{c}</li>
-              ))}
-            </ul>
-          </>
+        {ecran === 'tableau' ? (
+          <Tableau
+            flux={[...journal, ...flux]}
+            clients={source.clients().filter((c) => c.etat !== 'SUPPRIMEE').length}
+          />
         ) : null}
+        {ecran === 'clients' ? <Clients source={source} surJournal={noter} /> : null}
+        {ecran === 'extensions' ? <Extensions source={source} surJournal={noter} /> : null}
         {ecran === 'applications' ? (
           <Liste
             titre="nav.applications"

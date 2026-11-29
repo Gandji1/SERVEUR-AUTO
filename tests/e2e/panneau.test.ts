@@ -60,7 +60,7 @@ describe('ADM-07 — interface en français, accessible au clavier, adaptative',
     expect(await page.getAttribute('html', 'lang')).toBe('fr');
     await page.keyboard.press('Tab');
     expect(await page.evaluate(() => document.activeElement?.textContent)).toBe('Aller au contenu');
-    for (let i = 0; i < 3; i++) await page.keyboard.press('Tab');
+    for (let i = 0; i < 4; i++) await page.keyboard.press('Tab'); // tableau, clients, extensions, applications
     expect(await page.evaluate(() => document.activeElement?.textContent)).toBe('Applications');
     await page.keyboard.press('Enter');
     await page.waitForSelector('h1:text("Applications")');
@@ -126,6 +126,35 @@ describe('ADM-10 et APP-18 — temps réel, aucune ressource extérieure', () =>
     const { page, externes } = await ouvrir();
     for (const e of ['applications', 'domaines', 'infrastructure', 'tableau']) await page.goto(`${base}#/${e}`);
     expect(externes).toEqual([]);
+    await page.close();
+  });
+});
+
+describe('ADM-08 et DNS-02 — écrans du super-administrateur (mode démonstration)', () => {
+  it('ADM-08 : créer un client — identifiant proposé, refus lisible d’un identifiant invalide, client listé', async () => {
+    const { page } = await ouvrir();
+    await page.goto(`${base}#/clients`);
+    await page.fill('#client-nom', 'Coopérative des Pêcheurs');
+    expect(await page.inputValue('#client-identifiant')).toBe('cooperative-des-pecheurs');
+    await page.click('button:text("Créer le client")');
+    await page.waitForSelector('th:text("Coopérative des Pêcheurs")');
+    await page.fill('#client-nom', 'Autre');
+    await page.fill('#client-identifiant', '-mauvais');
+    await page.click('button:text("Créer le client")');
+    expect(await page.textContent('[role="alert"]')).toContain('pas de tiret au début ni à la fin');
+    await page.close();
+  });
+
+  it('DNS-02 : une extension déléguée sur Internet est refusée pendant la saisie ; une extension libre est créée', async () => {
+    const { page } = await ouvrir();
+    await page.goto(`${base}#/extensions`);
+    await page.fill('#extension-nom', 'com');
+    expect(await page.textContent('#extension-verdict')).toContain('racine publique');
+    expect(await page.isDisabled('button:text("Créer l’extension")')).toBe(true);
+    await page.fill('#extension-nom', 'benin');
+    expect(await page.textContent('#extension-verdict')).toContain('.benin est libre');
+    await page.click('button:text("Créer l’extension")');
+    await page.waitForSelector('code:text(".benin")');
     await page.close();
   });
 });

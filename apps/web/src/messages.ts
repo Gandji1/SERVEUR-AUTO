@@ -2,9 +2,11 @@
 const fr = {
   'app.titre': 'SouverainNet — Administration',
   'app.evitement': 'Aller au contenu',
-  'app.demo': 'Aperçu — données de démonstration (profil dev). Aucune donnée réelle, aucune action envoyée.',
+  'app.demo':
+    'Aperçu — mode démonstration : les règles sont celles du serveur, les saisies restent dans ce navigateur.',
   'nav.tableau': 'Tableau de bord',
   'nav.clients': 'Clients',
+  'nav.extensions': 'Extensions',
   'nav.applications': 'Applications',
   'nav.domaines': 'Domaines',
   'nav.infrastructure': 'Infrastructure',

@@ -16,7 +16,7 @@ développement reste ouvert pour l'aperçu, et se verrouille à la fin. Règles 
 | Exceptions de sortie pour essai (`exceptionsPourEssai`, garde de sortie des crochets) : seule 127.0.0.1 est admise, par les tests d'intégration | T1-08, 2026-11-29 | `controlerConfig` refuse le démarrage en `prod` (test « le profil prod refuse les conforts de développement ») | bloqué en prod, testé |
 | Profil `dev` sans Valkey (limite de débit par instance) ni proxy de sortie (crochets en direct) | T1-08, 2026-11-29 | `controlerConfig` exige Valkey et le proxy de sortie (SVC-11) en `prod` (même test) | bloqué en prod, testé |
 | Aperçu local (`infra/dev/apercu.sh`) : organisation, propriétaire et jeton de démonstration semés au démarrage, clés tirées au hasard, écoute sur 127.0.0.1 | T1-08, 2026-11-29 | `semerDemonstration` refusée hors du profil dev ; sans profil déclaré l'API démarre en prod et exige toute sa configuration (tests/depot/apercu.test.ts) | bloqué en prod, testé |
-| Données de démonstration et source temps réel simulée du panneau (`apps/web/src/donnees/demonstration.ts`), bandeau « Aperçu » | T1-10, 2026-11-28 | Remplacées par l'API au ticket T1-09 ; le build de production refusera ce module (test à écrire en T1-09) | ouvert |
+| Données de démonstration, source `SourceDemonstration` (saisies gardées dans le navigateur, mêmes règles que l'API) et source temps réel simulée du panneau (`apps/web/src/donnees/`), bandeau « Aperçu » | T1-10, 2026-11-28 | Remplacées par l'API au ticket T1-09 ; le build de production refusera ce module (test à écrire en T1-09) | ouvert |
 
 ## Verrous à poser au lot L6 (dette de sécurité connue)
 

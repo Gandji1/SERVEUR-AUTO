@@ -269,3 +269,68 @@ button:disabled {
   justify-content: flex-end;
   gap: 8px;
 }
+
+.formulaire {
+  background: var(--surface);
+  border: 1px solid var(--bord);
+  border-radius: 8px;
+  padding: 16px;
+  margin-block: 16px 24px;
+  display: grid;
+  gap: 8px;
+}
+.formulaire h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+.formulaire p {
+  margin: 0;
+}
+.champs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+.champs label {
+  display: grid;
+  gap: 4px;
+  font-weight: 600;
+  min-width: 0;
+  flex: 1 1 14rem;
+}
+.champs input {
+  font: inherit;
+  padding: 8px 10px;
+  border: 1px solid var(--bord);
+  border-radius: 6px;
+  background: var(--fond);
+  color: var(--texte);
+  width: 100%;
+}
+.champs input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+.prefixe-saisie {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font-weight: 400;
+}
+button.principal {
+  background: var(--accent);
+  color: var(--accent-texte);
+  border: 0;
+  border-radius: 6px;
+  padding: 9px 16px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+button.principal:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.erreur {
+  color: var(--danger);
+}
