@@ -57,6 +57,7 @@ CREATE TABLE jetons_inscription (
   roles text[] NOT NULL,
   expire_le timestamptz NOT NULL,
   consomme_le timestamptz,
+  version bigint NOT NULL DEFAULT 1,
   cree_le timestamptz NOT NULL DEFAULT now()
 );
 
@@ -111,17 +112,40 @@ CREATE CONSTRAINT TRIGGER domaines_evenement AFTER INSERT OR UPDATE ON domaines
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION exiger_evenement('nom');
 CREATE CONSTRAINT TRIGGER utilisateurs_evenement AFTER INSERT OR UPDATE ON utilisateurs
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION exiger_evenement('utilisateur');
+CREATE CONSTRAINT TRIGGER jetons_evenement AFTER INSERT OR UPDATE ON jetons_inscription
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION exiger_evenement('jeton');
 
--- ADM-12 : aucun JSON stocké ne peut porter un secret en clair, même par écriture SQL directe : une clé qui
--- désigne un secret doit valoir « [masqué] », et aucune valeur n'a la forme d'une clé privée, d'un JWT, d'un
--- en-tête Bearer ou d'un jeton connu.
+-- ADM-13 et ADM-01 : une appartenance (donc un rôle) fait partie de l'état désiré de l'utilisateur : l'attribuer
+-- est une nouvelle version de l'utilisateur, avec son événement, dans la même transaction.
+CREATE FUNCTION exiger_version_utilisateur() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM evenements_sortants e JOIN utilisateurs u ON u.id = e.agregat_id AND u.version = e.sequence
+                  WHERE e.agregat_type = 'utilisateur' AND e.agregat_id = NEW.utilisateur_id
+                    AND e.transaction_ecriture = pg_current_xact_id()) THEN
+    RAISE EXCEPTION 'ADM-13 : appartenance de % attribuée sans nouvelle version de l''utilisateur', NEW.utilisateur_id
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER appartenances_evenement AFTER INSERT OR UPDATE ON appartenances
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION exiger_version_utilisateur();
+
+-- ADM-12 : aucun JSON stocké ne peut porter un secret en clair, même par écriture SQL directe :
+--  - une clé qui désigne un secret vaut exactement la chaîne « [masqué] » (un tableau, un nombre ou un objet sous
+--    une telle clé est refusé) ; les noms courts (pass, pwd) ne comptent que comme mot entier ou segment camelCase ;
+--  - une clé ne contient ni lettre grecque ou cyrillique, ni forme pleine chasse, ni caractère invisible
+--    (homoglyphes qui déjoueraient la reconnaissance du nom) ;
+--  - aucune valeur n'a la forme d'une clé privée, d'un JWT, d'un en-tête Bearer ou d'un jeton connu.
+-- Limite assumée : un jeton opaque sous un nom anodin n'est pas reconnaissable ; le masquage applicatif
+-- (masquerSecrets) et la revue de chaque nouvelle colonne restent la première ligne (ADM-12, contrôle I).
 CREATE FUNCTION sans_secret(j jsonb) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
   SELECT j IS NULL OR NOT (
-    jsonb_path_exists(j, 'strict $.** ? (@.type() == "object").keyvalue() ? (@.key like_regex "(mot_?de_?passe|password|passwd|secret|token|jeton|cle_?privee|private_?key|api_?key|cle_?api|credential|authorization|cookie|tsig|bearer)" flag "i" && @.value != "[masqué]")')
+    jsonb_path_exists(j, 'strict $.** ? (@.type() == "object").keyvalue() ? ((@.key like_regex "(mot[ _.-]?de[ _.-]?passe|password|passwd|passphrase|secret|token|jeton|cle[ _.-]?privee|private[ _.-]?key|api[ _.-]?key|cle[ _.-]?api|credential|authorization|cookie|tsig|bearer)" flag "i" || @.key like_regex "(^|[^A-Za-z0-9])(pass|pwd|mdp)([^A-Za-z0-9]|$)" flag "i" || @.key like_regex "[a-z0-9](Pass|Pwd|Mdp)([A-Z0-9_.-]|$)") && (@.value.type() != "string" || @.value != "[masqué]"))')
+    OR jsonb_path_exists(j, 'strict $.** ? (@.type() == "object").keyvalue() ? (@.key like_regex "[Ͱ-ϿЀ-ԯ＀-￯­​-‏ -‮⁠-⁤﻿]")')
     OR jsonb_path_exists(j, 'strict $.** ? (@.type() == "string" && (@ like_regex "-----BEGIN [A-Z ]*PRIVATE KEY-----" || @ like_regex "eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}" || @ like_regex "Bearer\\s+[^\\s]{16,}" flag "i" || @ like_regex "(ghp_|gho_|ghs_|AKIA|AGE-SECRET-KEY-1)[A-Za-z0-9]{16,}"))'));
 $$;
 ALTER TABLE organisations ADD CONSTRAINT organisations_sans_secret CHECK (sans_secret(quotas));
-ALTER TABLE evenements_sortants ADD CONSTRAINT evenements_sans_secret CHECK (sans_secret(donnees));
+ALTER TABLE evenements_sortants ADD CONSTRAINT evenements_sans_secret CHECK (sans_secret(donnees) AND sans_secret(to_jsonb(correlation)));
 ALTER TABLE idempotence ADD CONSTRAINT idempotence_sans_secret CHECK (sans_secret(reponse));
 
 -- ADM-13 : toute modification d'un agrégat produit exactement une nouvelle version (donc un événement) ;
@@ -139,6 +163,7 @@ END $$;
 CREATE TRIGGER organisations_version BEFORE INSERT OR UPDATE ON organisations FOR EACH ROW EXECUTE FUNCTION exiger_version();
 CREATE TRIGGER domaines_version BEFORE INSERT OR UPDATE ON domaines FOR EACH ROW EXECUTE FUNCTION exiger_version();
 CREATE TRIGGER utilisateurs_version BEFORE INSERT OR UPDATE ON utilisateurs FOR EACH ROW EXECUTE FUNCTION exiger_version();
+CREATE TRIGGER jetons_version BEFORE INSERT OR UPDATE ON jetons_inscription FOR EACH ROW EXECUTE FUNCTION exiger_version();
 
 -- ADM-11 : les objets référencés par l'audit ne sont jamais supprimés physiquement.
 CREATE FUNCTION interdire_suppression() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -148,6 +173,27 @@ END $$;
 CREATE TRIGGER organisations_logique BEFORE DELETE ON organisations FOR EACH STATEMENT EXECUTE FUNCTION interdire_suppression();
 CREATE TRIGGER domaines_logique BEFORE DELETE ON domaines FOR EACH STATEMENT EXECUTE FUNCTION interdire_suppression();
 CREATE TRIGGER utilisateurs_logique BEFORE DELETE ON utilisateurs FOR EACH STATEMENT EXECUTE FUNCTION interdire_suppression();
+-- TRUNCATE ne déclenche pas BEFORE DELETE : il est refusé à part, y compris en cascade depuis une table mère.
+CREATE TRIGGER organisations_sans_vidage BEFORE TRUNCATE ON organisations FOR EACH STATEMENT EXECUTE FUNCTION interdire_suppression();
+CREATE TRIGGER domaines_sans_vidage BEFORE TRUNCATE ON domaines FOR EACH STATEMENT EXECUTE FUNCTION interdire_suppression();
+CREATE TRIGGER utilisateurs_sans_vidage BEFORE TRUNCATE ON utilisateurs FOR EACH STATEMENT EXECUTE FUNCTION interdire_suppression();
+CREATE TRIGGER appartenances_sans_vidage BEFORE TRUNCATE ON appartenances FOR EACH STATEMENT EXECUTE FUNCTION interdire_suppression();
+CREATE TRIGGER jetons_sans_vidage BEFORE TRUNCATE ON jetons_inscription FOR EACH STATEMENT EXECUTE FUNCTION interdire_suppression();
+CREATE TRIGGER evenements_sans_vidage BEFORE TRUNCATE ON evenements_sortants FOR EACH STATEMENT EXECUTE FUNCTION interdire_suppression();
+
+-- ADM-11 : l'identité d'un objet (identifiant, date de création) est immuable : changer l'id reviendrait à
+-- effacer l'objet cité par l'audit sans suppression logique.
+CREATE FUNCTION identite_immuable() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.id IS DISTINCT FROM OLD.id OR NEW.cree_le IS DISTINCT FROM OLD.cree_le THEN
+    RAISE EXCEPTION 'ADM-11 : identité immuable (%)', TG_TABLE_NAME USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER organisations_identite BEFORE UPDATE ON organisations FOR EACH ROW EXECUTE FUNCTION identite_immuable();
+CREATE TRIGGER domaines_identite BEFORE UPDATE ON domaines FOR EACH ROW EXECUTE FUNCTION identite_immuable();
+CREATE TRIGGER utilisateurs_identite BEFORE UPDATE ON utilisateurs FOR EACH ROW EXECUTE FUNCTION identite_immuable();
+CREATE TRIGGER jetons_identite BEFORE UPDATE ON jetons_inscription FOR EACH ROW EXECUTE FUNCTION identite_immuable();
 
 -- ADM-06 : journal d'audit en ajout seul. Les entrées sont scellées après validation par un scelleur unique
 -- (verrou consultatif) qui attribue le rang dans l'ordre réel de validation et chaîne les empreintes sur le
@@ -169,7 +215,8 @@ CREATE TABLE journal_audit (
   CHECK ((rang IS NULL) = (empreinte IS NULL) AND (rang IS NULL) = (contenu_scelle IS NULL))
 );
 CREATE INDEX journal_audit_a_sceller ON journal_audit (numero) WHERE rang IS NULL;
-ALTER TABLE journal_audit ADD CONSTRAINT journal_audit_sans_secret CHECK (sans_secret(avant) AND sans_secret(apres));
+ALTER TABLE journal_audit ADD CONSTRAINT journal_audit_sans_secret
+  CHECK (sans_secret(avant) AND sans_secret(apres) AND sans_secret(jsonb_build_array(auteur, action, ressource)));
 
 CREATE FUNCTION journal_audit_immuable() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -219,7 +266,12 @@ END $$;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM souverain_app;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO souverain_app;
-GRANT SELECT, INSERT, UPDATE ON organisations, utilisateurs, domaines, jetons_inscription TO souverain_app;
+GRANT SELECT, INSERT ON organisations, utilisateurs, domaines, jetons_inscription TO souverain_app;
+-- Défense en profondeur d'ADM-11 : l'identité n'est même pas modifiable au niveau des droits.
+GRANT UPDATE (identifiant, nom, etat, quotas, version, supprime_le) ON organisations TO souverain_app;
+GRANT UPDATE (etat, version, supprime_le) ON utilisateurs TO souverain_app;
+GRANT UPDATE (etiquette, extension, organisation_id, etat, generation, echeance, version, supprime_le) ON domaines TO souverain_app;
+GRANT UPDATE (consomme_le, version) ON jetons_inscription TO souverain_app;
 GRANT SELECT, INSERT ON appartenances TO souverain_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON idempotence TO souverain_app;
 -- Un événement enregistré est immuable ; seul son marquage de publication change.
