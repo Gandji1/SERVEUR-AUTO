@@ -518,7 +518,13 @@ describe('API-05 — jetons à portée limitée, expirables, révocables ; limit
   it('API-05 et verrouillage : le profil prod refuse les conforts de développement', async () => {
     const { VerificateurOidc } = await import('../../apps/api/src/http/oidc.js');
     const oidc = new VerificateurOidc([
-      { issuer: 'https://id.essai/realms/plateforme', realm: 'plateforme', audience: 'souverain-api' },
+      {
+        issuer: 'https://id.essai/realms/plateforme',
+        realm: 'plateforme',
+        audience: 'souverain-api',
+        clients: ['panneau'],
+        acr: ['2'],
+      },
     ]);
     const base = { ...b.config, profil: 'prod' as const, oidc };
     expect(() => {
@@ -536,6 +542,40 @@ describe('API-05 — jetons à portée limitée, expirables, révocables ; limit
     expect(() => {
       controlerConfig(base);
     }).toThrow('proxy de sortie requis');
+    // E-31 (S2-1, S3-2) : en production, https, clients admis et niveau d'authentification obligatoires.
+    const prodProxy = {
+      ...base.crochets,
+      politique: politiqueSortie(['10.0.0.0/8'], { proxy: { hote: 'squid', port: 3128 } }),
+    };
+    const cas: [ConstructorParameters<typeof VerificateurOidc>[0][number], string][] = [
+      [
+        { issuer: 'http://id.essai/realms/plateforme', realm: 'plateforme', audience: 'a', clients: ['p'], acr: ['2'] },
+        'https requis',
+      ],
+      [
+        {
+          issuer: 'https://id.essai/realms/plateforme',
+          jwks: 'http://kc.svc/certs',
+          realm: 'plateforme',
+          audience: 'a',
+          clients: ['p'],
+          acr: ['2'],
+        },
+        'https requis',
+      ],
+      [
+        { issuer: 'https://id.essai/realms/plateforme', realm: 'plateforme', audience: 'a', acr: ['2'] },
+        'clients admis',
+      ],
+      [
+        { issuer: 'https://id.essai/realms/plateforme', realm: 'plateforme', audience: 'a', clients: ['p'] },
+        'niveau d’authentification',
+      ],
+    ];
+    for (const [e, motif] of cas)
+      expect(() => {
+        controlerConfig({ ...base, oidc: new VerificateurOidc([e]), crochets: prodProxy });
+      }, motif).toThrow(motif);
     const { oidc: _o, ...sansOidc } = base;
     expect(_o).toBeDefined();
     expect(() => {

@@ -5,6 +5,7 @@
  */
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { recontrolerExtensions } from '../../apps/api/src/domaine/extensions.js';
 import { executerSuivante } from '../../apps/api/src/domaine/taches.js';
 import { transaction } from '../../apps/api/src/donnees/base.js';
 import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
@@ -203,15 +204,15 @@ describe('E-31 — jetons Keycloak validés par l’API', () => {
       [{ issuer: `${KC}/realms/${REALM}`, realm: 'plateforme', audience: AUDIENCE }],
       () => Date.now() + 360_000,
     );
-    await expect(decale.verifier(j('sa1'))).rejects.toThrow('expiré');
-    const long = `long-${suffixe}`;
+    await expect(decale.verifier(j('sa1'))).rejects.toMatchObject({ motif: 'expiré', code: 'OIDC_TOKEN_INVALID' });
+    const long = `plateforme-long-${suffixe}`;
     await creerRealm(long, 600);
     try {
       const c = await creerCompte(long, 'compte-long');
       const v = new VerificateurOidc([{ issuer: `${KC}/realms/${long}`, realm: 'plateforme', audience: AUDIENCE }]);
-      await expect(v.verifier(await jetonDe(long, 'compte-long', c.mdp))).rejects.toThrow(
-        'durée de vie supérieure à 5 min',
-      );
+      await expect(v.verifier(await jetonDe(long, 'compte-long', c.mdp))).rejects.toMatchObject({
+        motif: 'durée de vie supérieure à 5 min (E-31)',
+      });
     } finally {
       await adminJson(`/${long}`, 'DELETE');
     }
@@ -224,6 +225,27 @@ describe('E-31 — jetons Keycloak validés par l’API', () => {
     const l = await b.locataire();
     expect((await requete(b.serveur, 'GET', '/api/v1/extensions', { jeton: l.jeton })).statut).toBe(401);
     expect((await requete(b.serveur, 'GET', '/api/v1/extensions')).statut).toBe(401);
+  });
+});
+
+describe('E-31 — client émetteur et niveau d’authentification exigés', () => {
+  it('E-31 : un jeton d’un client non admis, ou d’un niveau d’authentification insuffisant, est refusé', async () => {
+    const charge = JSON.parse(Buffer.from(j('sa1').split('.')[1] ?? '', 'base64url').toString()) as {
+      acr: string;
+      azp: string;
+    };
+    const base = { issuer: `${KC}/realms/${REALM}`, realm: 'plateforme' as const, audience: AUDIENCE };
+    await expect(
+      new VerificateurOidc([{ ...base, clients: ['autre-client'] }]).verifier(j('sa1')),
+    ).rejects.toMatchObject({ motif: 'client émetteur' });
+    // Mot de passe seul : l'acr de Keycloak vaut « 1 » ; le second facteur (WebAuthn) est exigé en production.
+    expect(charge.acr).toBe('1');
+    await expect(new VerificateurOidc([{ ...base, acr: ['2'] }]).verifier(j('sa1'))).rejects.toMatchObject({
+      motif: 'niveau d’authentification insuffisant',
+    });
+    await expect(
+      new VerificateurOidc([{ ...base, clients: [charge.azp], acr: [charge.acr] }]).verifier(j('sa1')),
+    ).resolves.toMatchObject({ sujet: comptes['sa1']?.sujet });
   });
 });
 
@@ -285,9 +307,30 @@ describe('ADM-01 et E-32 — droits de la plateforme', () => {
     });
     expect(r.statut).toBe(202);
     expect(r.entetes['location']).toMatch(/^\/api\/v1\/jobs\//);
+    // La tâche se suit avec le jeton de la plateforme ; un jeton de locataire ne la voit pas.
+    expect((await requete(b.serveur, 'GET', String(r.entetes['location']), { jeton: j('op1') })).corps['etat']).toBe(
+      'EN_FILE',
+    );
+    const l = await b.locataire();
+    expect((await requete(b.serveur, 'GET', String(r.entetes['location']), { jeton: l.jeton })).statut).toBe(404);
     await executerSuivante(b.pool, executantsOrganisation);
     const o = await b.pool.query<{ etat: string }>('SELECT etat FROM organisations WHERE id = $1', [id]);
     expect(o.rows[0]?.etat).toBe('SUSPENDUE');
+    expect((await requete(b.serveur, 'GET', String(r.entetes['location']), { jeton: j('op1') })).corps['etat']).toBe(
+      'REUSSIE',
+    );
+    // ADM-06 : la demande et son exécution sont attribuées à l'opérateur, avec le motif.
+    const op = comptes['op1']?.sujet ?? '';
+    const demande = await b.pool.query<{ auteur: string; motif: string }>(
+      "SELECT auteur, apres->>'motif' AS motif FROM journal_audit WHERE action = 'organisation.demande_suspendre' AND ressource = $1",
+      [`organisation/${id}`],
+    );
+    expect(demande.rows).toEqual([{ auteur: `oidc:${op}`, motif: 'impayé' }]);
+    const execution = await b.pool.query<{ auteur: string }>(
+      "SELECT auteur FROM journal_audit WHERE action = 'organisation.suspendue' AND ressource = $1",
+      [`organisation/${id}`],
+    );
+    expect(execution.rows[0]?.auteur).toMatch(new RegExp(`^oidc:${op} \\(tâche [0-9a-f-]{36}\\)$`));
     expect(
       (await requete(b.serveur, 'POST', `/api/v1/organizations/${id}/actions/supprimer`, { jeton: j('sa1') })).corps[
         'code'
@@ -299,7 +342,12 @@ describe('ADM-01 et E-32 — droits de la plateforme', () => {
       ],
     ).toBe('FORBIDDEN');
     expect(
-      (await requete(b.serveur, 'POST', `/api/v1/organizations/${id}/actions/reactiver`, { jeton: j('aud1') })).statut,
+      (
+        await requete(b.serveur, 'POST', `/api/v1/organizations/${id}/actions/reactiver`, {
+          jeton: j('aud1'),
+          corps: {},
+        })
+      ).statut,
     ).toBe(403);
   });
 
@@ -326,5 +374,25 @@ describe('ADM-01 et E-32 — droits de la plateforme', () => {
         })
       ).corps['code'],
     ).toBe('CURSOR_INVALID');
+  });
+});
+
+describe('INV-02 — recontrôle des extensions existantes', () => {
+  it('INV-02 : une extension devenue publique est signalée (audit et alerte), jamais retirée d’office', async () => {
+    const nom = `recheck${suffixe}`;
+    expect((await requete(b.serveur, 'POST', '/api/v1/extensions', { jeton: j('sa1'), corps: { nom } })).statut).toBe(
+      201,
+    );
+    const alertes: string[] = [];
+    expect(await recontrolerExtensions(b.pool, new Set(['com', nom]), (n) => alertes.push(n))).toEqual([nom]);
+    expect(alertes).toEqual([nom]);
+    const a = await b.pool.query(
+      "SELECT 1 FROM journal_audit WHERE action = 'extension.collision_publique' AND ressource = $1",
+      [`extension/${nom}`],
+    );
+    expect(a.rowCount).toBe(1);
+    const e = await b.pool.query<{ etat: string }>('SELECT etat FROM extensions WHERE nom = $1', [nom]);
+    expect(e.rows[0]?.etat).toBe('ACTIVE');
+    expect(await recontrolerExtensions(b.pool, new Set(['com']))).toEqual([]);
   });
 });

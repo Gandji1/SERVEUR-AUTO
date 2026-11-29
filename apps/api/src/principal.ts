@@ -18,6 +18,7 @@ import { creerJeton, PORTEES } from './domaine/jetons-api.js';
 import { creerOrganisation } from './domaine/organisations.js';
 import { creerPool, transaction } from './donnees/base.js';
 import { enregistrerEvenement } from './donnees/evenements.js';
+import { recontrolerExtensions } from './domaine/extensions.js';
 import { purgerIdempotence } from './donnees/idempotence.js';
 import { migrer } from './donnees/migrations.js';
 import { creerServeur, type ConfigApi, type Profil } from './http/serveur.js';
@@ -144,10 +145,18 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
     });
   }, 3_600_000);
   purge.unref();
+  // INV-02 : recontrôle quotidien des extensions existantes contre l'instantané de la racine publique.
+  const recontrole = setInterval(() => {
+    void recontrolerExtensions(pool, undefined, (nom) => {
+      config.journal?.('alerte', 'extension en collision avec la racine publique', { extension: nom });
+    }).catch(() => undefined);
+  }, 86_400_000);
+  recontrole.unref();
   return {
     adresse: `http://${hote}:${port}`,
     fermer: async () => {
       clearInterval(purge);
+      clearInterval(recontrole);
       await serveur.fermer();
       valkey?.disconnect();
       abonne?.disconnect();

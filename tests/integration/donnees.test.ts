@@ -1263,3 +1263,55 @@ describe('Défauts de la septième vérification — non-régression', () => {
     expect(Math.abs((r.rows[0]?.s.getTime() ?? 0) - Date.now())).toBeLessThan(60_000);
   });
 });
+
+describe('Défauts de la huitième vérification — non-régression', () => {
+  it('ADM-13 : le rôle applicatif ne peut pas créer de table temporaire (masquage d’une table du schéma)', async () => {
+    await expect(pool.query('CREATE TEMP TABLE evenements_sortants (x int)')).rejects.toThrow('permission denied');
+  });
+
+  it('ADM-13 et ADM-01 : une table temporaire homonyme ne trompe pas les déclencheurs (search_path épinglé)', async () => {
+    const id = await creer('adm-huit');
+    const u = randomUUIDv7();
+    await transaction(pool, async (c) => {
+      await c.query("INSERT INTO utilisateurs (id, sujet_oidc, realm) VALUES ($1, $2, 'plateforme')", [u, `s-${u}`]);
+      await c.query(
+        "INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation) VALUES ('utilisateur', $1, 1, 'utilisateur.cree', '{}', 'x')",
+        [u],
+      );
+    });
+    const c = await proprietaire.connect();
+    try {
+      await c.query(
+        'CREATE TEMP TABLE evenements_sortants (agregat_type text, agregat_id uuid, sequence bigint, transaction_ecriture xid8)',
+      );
+      for (const [sql, p] of [
+        ["UPDATE organisations SET nom = 'masque', version = version + 1 WHERE id = $1", id],
+        ["INSERT INTO appartenances (utilisateur_id, role) VALUES ($1, 'super_administrateur')", u],
+      ] as const) {
+        await c.query('BEGIN');
+        try {
+          await c.query(sql, [p]);
+          await c.query(
+            "INSERT INTO pg_temp.evenements_sortants SELECT 'organisation', $1::uuid, 2, pg_current_xact_id()",
+            [id],
+          );
+          await c.query(
+            "INSERT INTO pg_temp.evenements_sortants SELECT 'utilisateur', $1::uuid, 1, pg_current_xact_id()",
+            [u],
+          );
+          await expect(c.query('COMMIT')).rejects.toThrow(/sans événement|sans nouvelle version/);
+        } finally {
+          await c.query('ROLLBACK').catch(() => undefined);
+        }
+      }
+    } finally {
+      await c.query('DROP TABLE IF EXISTS pg_temp.evenements_sortants').catch(() => undefined);
+      c.release();
+    }
+    const r = await pool.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM appartenances WHERE utilisateur_id = $1 AND role = 'super_administrateur'",
+      [u],
+    );
+    expect(r.rows[0]?.n).toBe(0);
+  });
+});

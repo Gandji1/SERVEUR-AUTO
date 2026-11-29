@@ -99,7 +99,7 @@ CREATE INDEX evenements_a_publier ON evenements_sortants (agregat_type, agregat_
 
 -- ADM-13 : toute version d'un agrégat (insertion ou modification) doit avoir son événement dans la même
 -- transaction ; contrôle différé à la validation.
-CREATE FUNCTION exiger_evenement() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION exiger_evenement() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   -- L'événement doit avoir été écrit dans CETTE transaction : un événement inséré à l'avance ne compte pas.
   IF NOT EXISTS (SELECT 1 FROM evenements_sortants
@@ -120,7 +120,7 @@ CREATE CONSTRAINT TRIGGER jetons_evenement AFTER INSERT OR UPDATE ON jetons_insc
 
 -- ADM-13 et ADM-01 : une appartenance (donc un rôle) fait partie de l'état désiré de l'utilisateur : l'attribuer
 -- est une nouvelle version de l'utilisateur, avec son événement, dans la même transaction.
-CREATE FUNCTION exiger_version_utilisateur() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION exiger_version_utilisateur() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM evenements_sortants e JOIN utilisateurs u ON u.id = e.agregat_id AND u.version = e.sequence
                   WHERE e.agregat_type = 'utilisateur' AND e.agregat_id = NEW.utilisateur_id
@@ -142,7 +142,7 @@ CREATE CONSTRAINT TRIGGER appartenances_evenement AFTER INSERT OR UPDATE ON appa
 --  3. exception typée : dernier mot de métadonnée (id, ref, max, empreinte…) ET valeur du type attendu ;
 --  4. une valeur ou une clé qui a la forme d'un secret connu est refusée quel que soit son nom.
 -- Toute colonne de texte ou JSON porte ce contrôle ou une énumération (test « couverture des colonnes »).
-CREATE FUNCTION valeur_secrete(t text) RETURNS boolean LANGUAGE sql IMMUTABLE STRICT AS $$
+CREATE FUNCTION valeur_secrete(t text) RETURNS boolean LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, public, pg_temp AS $$
   SELECT t ~ '-----BEGIN [A-Z0-9 ]*PRIVATE KEY'
       OR t ~ 'eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}'
       OR t ~ '[Bb][Ee][Aa][Rr][Ee][Rr][\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+[^\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]{16,}'
@@ -162,14 +162,14 @@ CREATE FUNCTION valeur_secrete(t text) RETURNS boolean LANGUAGE sql IMMUTABLE ST
       OR t ~ 'whsec_[A-Za-z0-9+/]{20,}'
 $$;
 
-CREATE FUNCTION mots_de_cle(k text) RETURNS text[] LANGUAGE sql IMMUTABLE STRICT AS $$
+CREATE FUNCTION mots_de_cle(k text) RETURNS text[] LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, public, pg_temp AS $$
   SELECT array_remove(regexp_split_to_array(lower(
            regexp_replace(regexp_replace(regexp_replace(regexp_replace(k,
              '([a-z0-9])([A-Z])', '\1_\2', 'g'), '([A-Z]+)([A-Z][a-z])', '\1_\2', 'g'),
              '([A-Za-z])([0-9])', '\1_\2', 'g'), '([0-9])([A-Za-z])', '\1_\2', 'g')), '[^a-z0-9]+'), '')
 $$;
 
-CREATE FUNCTION cle_designe_secret(k text) RETURNS boolean LANGUAGE sql IMMUTABLE STRICT AS $$
+CREATE FUNCTION cle_designe_secret(k text) RETURNS boolean LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, public, pg_temp AS $$
   SELECT cardinality(m) > 0 AND (
            m && ARRAY['password', 'passwords', 'passwd', 'passphrase', 'passwort', 'motdepasse', 'mdp', 'secret',
                       'secrets', 'token', 'tokens', 'jeton', 'jetons', 'credential', 'credentials', 'authorization',
@@ -179,7 +179,7 @@ CREATE FUNCTION cle_designe_secret(k text) RETURNS boolean LANGUAGE sql IMMUTABL
     FROM (SELECT mots_de_cle(k) AS m) s
 $$;
 
-CREATE FUNCTION genre_metadonnee(mot text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+CREATE FUNCTION genre_metadonnee(mot text) RETURNS text LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, public, pg_temp AS $$
   SELECT CASE
     WHEN mot IN ('id', 'ids') THEN 'uuid'
     WHEN mot IN ('ref', 'refs', 'reference') THEN 'reference'
@@ -192,7 +192,7 @@ CREATE FUNCTION genre_metadonnee(mot text) RETURNS text LANGUAGE sql IMMUTABLE A
   END
 $$;
 
-CREATE FUNCTION a_le_genre(v jsonb, g text) RETURNS boolean LANGUAGE sql IMMUTABLE STRICT AS $$
+CREATE FUNCTION a_le_genre(v jsonb, g text) RETURNS boolean LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, public, pg_temp AS $$
   SELECT CASE g
     WHEN 'nombre' THEN jsonb_typeof(v) = 'number'
     WHEN 'booleen' THEN jsonb_typeof(v) = 'boolean'
@@ -211,12 +211,12 @@ CREATE FUNCTION a_le_genre(v jsonb, g text) RETURNS boolean LANGUAGE sql IMMUTAB
   END
 $$;
 
-CREATE FUNCTION paire_secrete(k text, v jsonb) RETURNS boolean LANGUAGE sql IMMUTABLE STRICT AS $$
+CREATE FUNCTION paire_secrete(k text, v jsonb) RETURNS boolean LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, public, pg_temp AS $$
   SELECT v <> '"[masqué]"'::jsonb AND cle_designe_secret(k)
      AND NOT coalesce(a_le_genre(v, genre_metadonnee((mots_de_cle(k))[cardinality(mots_de_cle(k))])), false)
 $$;
 
-CREATE FUNCTION sans_secret(j jsonb) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+CREATE FUNCTION sans_secret(j jsonb) RETURNS boolean LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, public, pg_temp AS $$
   SELECT j IS NULL OR (
     NOT EXISTS (SELECT 1 FROM jsonb_path_query(j, 'strict $.** ? (@.type() == "string")') s
                  WHERE valeur_secrete(s #>> '{}'))
@@ -239,7 +239,7 @@ ALTER TABLE idempotence ADD CONSTRAINT idempotence_sans_secret CHECK (sans_secre
 
 -- ADM-13 : toute modification d'un agrégat produit exactement une nouvelle version (donc un événement) ;
 -- une insertion commence en version 1. Sans cela, la contrainte différée serait contournable.
-CREATE FUNCTION exiger_version() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION exiger_version() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   IF TG_OP = 'INSERT' AND NEW.version <> 1 THEN
     RAISE EXCEPTION 'ADM-13 : une insertion commence en version 1' USING ERRCODE = '23514';
@@ -255,7 +255,7 @@ CREATE TRIGGER utilisateurs_version BEFORE INSERT OR UPDATE ON utilisateurs FOR 
 CREATE TRIGGER jetons_version BEFORE INSERT OR UPDATE ON jetons_inscription FOR EACH ROW EXECUTE FUNCTION exiger_version();
 
 -- ADM-11 : les objets référencés par l'audit ne sont jamais supprimés physiquement.
-CREATE FUNCTION interdire_suppression() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION interdire_suppression() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   RAISE EXCEPTION 'ADM-11 : suppression logique seulement (%)', TG_TABLE_NAME USING ERRCODE = '42501';
 END $$;
@@ -275,7 +275,7 @@ CREATE TRIGGER evenements_sans_vidage BEFORE TRUNCATE ON evenements_sortants FOR
 
 -- ADM-11 : l'identité d'un objet (identifiant, date de création) est immuable : changer l'id reviendrait à
 -- effacer l'objet cité par l'audit sans suppression logique.
-CREATE FUNCTION identite_immuable() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION identite_immuable() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   IF NEW.id IS DISTINCT FROM OLD.id OR NEW.cree_le IS DISTINCT FROM OLD.cree_le THEN
     RAISE EXCEPTION 'ADM-11 : identité immuable (%)', TG_TABLE_NAME USING ERRCODE = '42501';
@@ -285,7 +285,7 @@ END $$;
 -- ADM-11 : à la création, la date est celle de la transaction (jamais fournie) et l'horodatage du UUID v7 est
 -- celui de l'instant présent (± 1 min) : ni date antidatée, ni identifiant daté de 1970 qui fausserait l'ordre.
 -- Arguments : « id » contrôle l'identifiant ; tout autre argument nomme une colonne de date forcée à now().
-CREATE FUNCTION identite_a_la_creation() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION identite_a_la_creation() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE a text;
 BEGIN
   -- PL/pgSQL n'évalue pas AND en court-circuit : NEW.id n'est lu que si la table a un identifiant.
@@ -314,7 +314,7 @@ CREATE TRIGGER jetons_creation BEFORE INSERT ON jetons_inscription FOR EACH ROW 
 -- ADM-11 et ADM-13 : un événement enregistré est immuable, même pour le propriétaire des tables ; seule sa
 -- publication (publie_le, de NULL à une date) est permise. Sans cela, réécrire transaction_ecriture
 -- permettrait de valider un changement d'état sans événement.
-CREATE FUNCTION evenement_immuable() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION evenement_immuable() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   -- Toute la ligne hors publie_le, colonnes futures comprises.
   IF to_jsonb(NEW) - 'publie_le' IS DISTINCT FROM to_jsonb(OLD) - 'publie_le'
@@ -327,7 +327,7 @@ CREATE TRIGGER evenements_immuables BEFORE UPDATE ON evenements_sortants FOR EAC
 CREATE TRIGGER evenements_creation BEFORE INSERT ON evenements_sortants FOR EACH ROW EXECUTE FUNCTION identite_a_la_creation('id', 'survenu_le');
 
 -- ADM-11 : une appartenance ne change que par son retrait logique, définitif ; ses autres colonnes sont figées.
-CREATE FUNCTION appartenance_retrait_seul() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION appartenance_retrait_seul() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   IF (NEW.utilisateur_id, NEW.organisation_id, NEW.role, NEW.cree_le) IS DISTINCT FROM
      (OLD.utilisateur_id, OLD.organisation_id, OLD.role, OLD.cree_le)
@@ -369,7 +369,7 @@ ALTER TABLE journal_audit ADD CONSTRAINT journal_audit_sans_secret
   CHECK (sans_secret(avant) AND sans_secret(apres) AND sans_secret(jsonb_build_array(auteur, action, ressource))
          AND (contenu_scelle IS NULL OR sans_secret(contenu_scelle::jsonb)));
 
-CREATE FUNCTION journal_audit_immuable() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION journal_audit_immuable() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   IF TG_OP = 'UPDATE' AND OLD.rang IS NULL AND NEW.rang IS NOT NULL
      AND (OLD.id, OLD.auteur, OLD.action, OLD.ressource, OLD.avant::text, OLD.apres::text, OLD.adresse, OLD.date)
@@ -416,6 +416,11 @@ DO $$ BEGIN
 END $$;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM souverain_app;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+-- ADM-13 : aucune table temporaire ne peut masquer une table du schéma (les fonctions épinglent aussi leur
+-- search_path, pg_temp en dernier) : le droit TEMPORARY est retiré à PUBLIC sur la base.
+DO $$ BEGIN
+  EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
+END $$;
 GRANT USAGE ON SCHEMA public TO souverain_app;
 -- ADM-11 : insertion par colonne — la date de création, la suppression et la consommation ne sont jamais
 -- fournies par l'application (le déclencheur identite_a_la_creation les force aussi pour le propriétaire).

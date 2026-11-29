@@ -114,7 +114,7 @@ CREATE TRIGGER crochets_sans_vidage BEFORE TRUNCATE ON crochets FOR EACH STATEME
 CREATE TRIGGER livraisons_sans_vidage BEFORE TRUNCATE ON livraisons_crochet FOR EACH STATEMENT EXECUTE FUNCTION interdire_suppression();
 
 -- API-05 : une révocation est définitive (même pour le propriétaire des tables).
-CREATE FUNCTION revocation_definitive() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION revocation_definitive() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   IF OLD.revoque_le IS NOT NULL AND NEW.revoque_le IS DISTINCT FROM OLD.revoque_le THEN
     RAISE EXCEPTION 'API-05 : un jeton révoqué le reste' USING ERRCODE = '42501';

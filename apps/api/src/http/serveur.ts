@@ -43,8 +43,9 @@ import { creerTache, lireTache, type Tache } from '../domaine/taches.js';
 import { creerExtension, listerExtensions } from '../domaine/extensions.js';
 import { changerEtatOrganisation, creerOrganisation, type Contexte } from '../domaine/organisations.js';
 import { autoriser, type Attribution, type Role } from '@souverainnet/contracts';
-import { VerificateurOidc } from './oidc.js';
+import { refusProdOidc, VerificateurOidc } from './oidc.js';
 import type { Client } from '../donnees/base.js';
+import { auditer } from '../donnees/audit.js';
 import { enregistrerEvenement } from '../donnees/evenements.js';
 import { executerUneFois } from '../donnees/idempotence.js';
 import { entetesDebit, LimiteurDebit, POLITIQUES, type Politique } from './debit.js';
@@ -105,6 +106,7 @@ export function controlerConfig(c: ConfigApi): void {
   const refus: string[] = [];
   if (c.valkey === undefined || c.abonneValkey === undefined) refus.push('Valkey requis (débit partagé, temps réel)');
   if (c.oidc === undefined) refus.push('vérification des jetons Keycloak requise (E-31)');
+  else refus.push(...refusProdOidc(c.oidc));
   if (c.crochets.politique.exceptionsPourEssai.length > 0) refus.push('exceptions de sortie réservées aux essais');
   if (c.crochets.politique.proxy === undefined) refus.push('proxy de sortie requis (SVC-11, E-14)');
   if (c.crochets.politique.plagesInternes.length === 0)
@@ -194,8 +196,11 @@ class Garde implements CanActivate {
     const req = ctx.switchToHttp().getRequest<Requete>();
     const rep = ctx.switchToHttp().getResponse<FastifyReply>();
     const action = this.reflecteur.get<string | undefined>(PLATEFORME, ctx.getHandler());
-    if (action !== undefined) return this.plateforme(req, rep, action);
     const portee = this.reflecteur.get<Portee | undefined>(PORTEE, ctx.getHandler());
+    // Route mixte (plateforme et locataire) : le genre du jeton décide ; un JWT relève toujours de la plateforme.
+    const brutJwt = jeton(req.headers.authorization);
+    if (action !== undefined && (portee === undefined || (brutJwt !== undefined && VerificateurOidc.estJwt(brutJwt))))
+      return this.plateforme(req, rep, action);
     if (portee === undefined) throw new ErreurMetier('FORBIDDEN', 403, 'route sans portée déclarée');
     const brut = jeton(req.headers.authorization);
     // Sans jeton bien formé, l'appelant est limité AVANT toute requête à la base (S4-4).
@@ -250,6 +255,9 @@ class Garde implements CanActivate {
       throw e;
     }
     if (j.realm !== 'plateforme') throw new ErreurMetier('FORBIDDEN', 403, 'réservé aux comptes de la plateforme');
+    const lecture = req.method === 'GET' || req.method === 'HEAD';
+    // Débit du compte AVANT la lecture en base (un compte non provisionné ne fait pas lire la base sans limite).
+    await this.limiter(rep, `oidc:${j.sujet}`, lecture ? POLITIQUES.lecture : POLITIQUES.ecriture);
     const u = await this.config.pool.query<{ id: string; roles: Role[] }>(
       `SELECT u.id, array(SELECT a.role FROM appartenances a WHERE a.utilisateur_id = u.id
                            AND a.organisation_id IS NULL AND a.supprime_le IS NULL) AS roles
@@ -258,8 +266,6 @@ class Garde implements CanActivate {
     );
     const l = u.rows[0];
     if (!l) throw new ErreurMetier('ACCOUNT_NOT_PROVISIONED', 403, 'compte de la plateforme inconnu ou suspendu');
-    const lecture = req.method === 'GET' || req.method === 'HEAD';
-    await this.limiter(rep, `oidc:${j.sujet}`, lecture ? POLITIQUES.lecture : POLITIQUES.ecriture);
     const attributions = l.roles.map((role) => ({ role, organisationId: null }));
     const d = autoriser(attributions, action, { organisationId: null });
     if (!d.permis) throw new ErreurMetier('FORBIDDEN', 403, `droit requis : ${action}`);
@@ -538,7 +544,13 @@ class ControleurTaches {
 
   @Get('jobs/:tacheId')
   @Exige('taches:lire')
+  @Plateforme('tache.lire')
   async lire(@Req() req: Requete, @Param('tacheId') id: string): Promise<unknown> {
+    // Compte de la plateforme : ses tâches sont celles de la plateforme (organisation NULL), jamais d'un locataire.
+    if (req.souverain?.plateforme !== undefined) {
+      identifiant(id, 'JOB_NOT_FOUND');
+      return enTache(await lireTache(this.config.pool, id, null));
+    }
     const x = contexteDe(req);
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id))
       throw new ErreurMetier('JOB_NOT_FOUND', 404, 'tâche introuvable');
@@ -847,23 +859,26 @@ class ControleurActionsOrganisation {
     nom: keyof typeof ACTIONS_ORGANISATION,
   ): Promise<unknown> {
     identifiant(id, 'ORGANIZATION_NOT_FOUND');
-    validerCorps('agirSurOrganisation', corps ?? {});
-    const r = await idempotentPlateforme(
-      this.config,
-      req,
-      `agirSurOrganisation:${nom}`,
-      corps ?? null,
-      async (c, x) => {
-        const o = await c.query('SELECT 1 FROM organisations WHERE id = $1 AND supprime_le IS NULL', [id]);
-        if (o.rowCount !== 1) throw new ErreurMetier('ORGANIZATION_NOT_FOUND', 404, 'organisation introuvable');
-        const tacheId = await creerTache(c, x, {
-          organisationId: null,
-          type: ACTIONS_ORGANISATION[nom].action,
-          ressourceId: id,
-        });
-        return { statut: 202, reponse: { tacheId, etat: 'EN_FILE', ressourceId: id } };
-      },
-    );
+    const { motif } = validerCorps('agirSurOrganisation', corps) as { motif?: string };
+    const r = await idempotentPlateforme(this.config, req, `agirSurOrganisation:${nom}`, corps, async (c, x) => {
+      const o = await c.query('SELECT 1 FROM organisations WHERE id = $1 AND supprime_le IS NULL', [id]);
+      if (o.rowCount !== 1) throw new ErreurMetier('ORGANIZATION_NOT_FOUND', 404, 'organisation introuvable');
+      // ADM-06 : la demande est attribuée à son auteur humain, avec son motif ; l'exécutant agit en son nom.
+      const tacheId = await creerTache(c, x, {
+        organisationId: null,
+        type: ACTIONS_ORGANISATION[nom].action,
+        ressourceId: id,
+        parametres: { demandeur: x.auteur, correlation: x.correlation, ...(motif !== undefined ? { motif } : {}) },
+      });
+      await auditer(c, {
+        auteur: x.auteur,
+        action: `organisation.demande_${nom}`,
+        ressource: `organisation/${id}`,
+        apres: { tache: tacheId, ...(motif !== undefined ? { motif } : {}) },
+        ...(x.adresse ? { adresse: x.adresse } : {}),
+      });
+      return { statut: 202, reponse: { tacheId, etat: 'EN_FILE', ressourceId: id } };
+    });
     return envoyer(rep, r, `/api/v1/jobs/${(r.reponse as { tacheId: string }).tacheId}`);
   }
 }

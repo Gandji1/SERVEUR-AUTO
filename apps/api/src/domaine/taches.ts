@@ -117,11 +117,11 @@ const enTache = (l: LigneTache): Tache => ({
 });
 
 /** Lecture cloisonnée : la tâche d'une autre organisation est introuvable (404), pas interdite (aucune fuite). */
-export async function lireTache(pool: pg.Pool, id: string, organisationId: string): Promise<Tache> {
-  const r = await pool.query<LigneTache>('SELECT * FROM taches WHERE id = $1 AND organisation_id = $2', [
-    id,
-    organisationId,
-  ]);
+export async function lireTache(pool: pg.Pool, id: string, organisationId: string | null): Promise<Tache> {
+  const r = await pool.query<LigneTache>(
+    'SELECT * FROM taches WHERE id = $1 AND organisation_id IS NOT DISTINCT FROM $2',
+    [id, organisationId],
+  );
   const l = r.rows[0];
   if (!l) throw new ErreurMetier('JOB_NOT_FOUND', 404, 'tâche introuvable');
   return enTache(l);
@@ -156,7 +156,13 @@ export async function executerSuivante(
     return { ...l, etat: 'EN_COURS' as const };
   });
   if (prise === undefined) return undefined;
-  const xi = { ...x, correlation: prise.id.replaceAll('-', '') };
+  // L'exécutant agit au nom du demandeur s'il est connu (ADM-06) ; sinon au nom du système.
+  const demandeur = typeof prise.parametres['demandeur'] === 'string' ? prise.parametres['demandeur'] : undefined;
+  const correlation = typeof prise.parametres['correlation'] === 'string' ? prise.parametres['correlation'] : undefined;
+  const xi: Contexte = {
+    auteur: demandeur !== undefined ? `${demandeur} (tâche ${prise.id})` : x.auteur,
+    correlation: correlation ?? prise.id.replaceAll('-', ''),
+  };
   const ex = executants[prise.type];
   for (;;) {
     try {

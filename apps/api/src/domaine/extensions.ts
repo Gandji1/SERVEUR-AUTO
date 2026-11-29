@@ -71,3 +71,25 @@ export async function listerExtensions(c: Client | pg.Pool): Promise<Extension[]
     voisines: controlerExtension(l.nom, RACINE).voisines,
   }));
 }
+
+/**
+ * INV-02 et E-13 : une extension libre aujourd'hui peut être déléguée demain sur Internet. Au rafraîchissement
+ * de l'instantané, chaque extension existante est recontrôlée ; une collision est signalée (audit et alerte),
+ * jamais corrigée d'office (retirer une extension est une décision humaine). Renvoie les extensions en collision.
+ */
+export async function recontrolerExtensions(
+  pool: pg.Pool,
+  racine: ReadonlySet<string> = RACINE,
+  alerter: (nom: string) => void = () => undefined,
+): Promise<string[]> {
+  const r = await pool.query<{ nom: string }>("SELECT nom FROM extensions WHERE etat = 'ACTIVE' ORDER BY nom");
+  const collisions = r.rows.map((l) => l.nom).filter((n) => racine.has(n));
+  for (const nom of collisions) {
+    alerter(nom);
+    await pool.query(
+      "INSERT INTO journal_audit (auteur, action, ressource, apres) VALUES ('systeme:extensions', 'extension.collision_publique', $1, $2)",
+      [`extension/${nom}`, JSON.stringify({ nom })],
+    );
+  }
+  return collisions;
+}
