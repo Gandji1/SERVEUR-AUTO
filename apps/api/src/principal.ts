@@ -16,12 +16,14 @@
  *                              mot de passe seul — 0, 1, mot-de-passe — est refusé au démarrage)
  *   SOUVERAIN_PANNEAU_ORIGINE  origine du panneau (https://admin.<domaine>) : active la connexion (ADM-05)
  *   SOUVERAIN_OIDC_JETON       point d'échange du code (facultatif : interne à la grappe)
+ *   SOUVERAIN_ALERTES_URL      adresse des astreintes : toute alerte y est POSTée (SEC-07 ; obligatoire en prod)
  */
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Redis } from 'iovalkey';
 import { creerJeton, PORTEES } from './domaine/jetons-api.js';
 import { creerOrganisation } from './domaine/organisations.js';
+import { alerteurHttp } from './alertes.js';
 import { creerPool, transaction } from './donnees/base.js';
 import { enregistrerEvenement } from './donnees/evenements.js';
 import { recontrolerExtensions } from './domaine/extensions.js';
@@ -218,6 +220,15 @@ export function demarrerPublieur(
   };
 }
 
+/** SEC-07 : adresse des astreintes ; obligatoire en production (l'emploi du secours doit alerter quelqu'un). */
+export function adresseAstreintes(env: Env, profil: Profil): string | undefined {
+  const url = env['SOUVERAIN_ALERTES_URL'];
+  if (url !== undefined && url !== '') return url;
+  if (profil === 'prod')
+    throw new Error('profil prod refusé : SOUVERAIN_ALERTES_URL requise (alerte d’emploi du secours, SEC-07)');
+  return undefined;
+}
+
 export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>; adresse: string }> {
   const brut = env['SOUVERAIN_PROFIL'] ?? 'prod';
   if (brut !== 'dev' && brut !== 'prod') throw new Error('SOUVERAIN_PROFIL : dev ou prod');
@@ -229,6 +240,7 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
     await proprietaire.end();
   }
   const urlApp = exiger(env, 'SOUVERAIN_PG_APP');
+  const urlAlertes = adresseAstreintes(env, profil);
   const pool = creerPool(urlApp, {
     journal: (e) => {
       process.stderr.write(`base : ${e.name}\n`);
@@ -237,6 +249,17 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
   const urlValkey = env['SOUVERAIN_VALKEY'];
   const valkey = urlValkey === undefined ? undefined : new Redis(urlValkey, { maxRetriesPerRequest: 1 });
   const abonne = urlValkey === undefined ? undefined : new Redis(urlValkey);
+  const local = (niveau: string, message: string, champs?: Record<string, unknown>): void => {
+    process.stderr.write(`${JSON.stringify({ niveau, message, ...champs })}\n`);
+  };
+  const astreintes =
+    urlAlertes === undefined
+      ? undefined
+      : alerteurHttp(urlAlertes, {
+          echec: (m) => {
+            local('erreur', 'alerte non remise aux astreintes', { alerte: m });
+          },
+        });
   const proxy = env['SOUVERAIN_PROXY_SORTIE'];
   const [hoteProxy, portProxy] = proxy?.split(':') ?? [];
   const config: ConfigApi = {
@@ -256,7 +279,8 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
       ),
     },
     journal: (niveau, message, champs) => {
-      process.stderr.write(`${JSON.stringify({ niveau, message, ...champs })}\n`);
+      local(niveau, message, champs);
+      astreintes?.envoyer(niveau, message, champs);
     },
   };
   const serveur = await creerServeur(config);

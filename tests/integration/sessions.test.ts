@@ -171,6 +171,8 @@ beforeAll(async () => {
     ['op1', ['operateur']],
     ['op2', ['operateur']],
     ['sa2', ['super_administrateur']],
+    // Troisième titulaire : retirer le rôle de sa2 laisse les 2 super-administrateurs exigés (CNT-01).
+    ['sa3', ['super_administrateur']],
     ['inconnu', null],
   ] as const) {
     const mdp = randomBytes(12).toString('hex');
