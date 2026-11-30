@@ -8,7 +8,7 @@ import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { alerteurHttp } from '../../apps/api/src/alertes.js';
 import { ceremonie } from '../../apps/api/src/domaine/secours.js';
-import { adresseAstreintes } from '../../apps/api/src/principal.js';
+import { adresseAstreintes, demarrerPublieur, puitsAstreintes } from '../../apps/api/src/principal.js';
 import { banc, requete } from './api-base.js';
 
 let recepteur: Server;
@@ -96,4 +96,56 @@ describe('SEC-07 — canal d’alerte vers les astreintes', () => {
     expect(adresseAstreintes({ SOUVERAIN_ALERTES_URL: url }, 'prod')).toBe(url);
     expect(() => alerteurHttp('ftp://x')).toThrow('adresse des astreintes invalide');
   });
+
+  it('SEC-07 : alerte d’activation PERSISTANTE — récepteur en panne : l’événement attend ; rétabli : alerte reçue', async () => {
+    recus.length = 0;
+    const b = await banc();
+    let arreter: () => Promise<void> = () => Promise.resolve();
+    try {
+      const parts: string[] = [];
+      await ceremonie(b.proprietaire, ['A a', 'B b', 'C c', 'D d', 'E e'], (_d, p) => {
+        parts.push(p);
+        return Promise.resolve();
+      });
+      const r = await requete(b.serveur, 'POST', '/api/v1/secours/activation', {
+        corps: { parts: parts.slice(0, 3) },
+        cle: randomUUID(),
+      });
+      expect(r.statut).toBe(201);
+      echecsAvant = 1_000_000; // astreintes injoignables
+      arreter = demarrerPublieur(
+        b.pool,
+        b.valkey,
+        b.espace,
+        b.config.crochets,
+        () => undefined,
+        50,
+        puitsAstreintes(url),
+      );
+      await new Promise((ok) => setTimeout(ok, 600));
+      const enAttente = await b.pool.query<{ n: string }>(
+        "SELECT count(*) AS n FROM evenements_sortants WHERE type = 'secours.active' AND publie_le IS NULL",
+      );
+      expect(enAttente.rows[0]?.n).toBe('1');
+      echecsAvant = 0; // rétablies
+      await expect
+        .poll(() => recus.map((x) => String(x['message'])), { timeout: 10_000 })
+        .toContainEqual(expect.stringContaining('compte de secours ACTIVÉ'));
+      await expect
+        .poll(
+          async () =>
+            (
+              await b.pool.query<{ n: string }>(
+                "SELECT count(*) AS n FROM evenements_sortants WHERE type = 'secours.active' AND publie_le IS NULL",
+              )
+            ).rows[0]?.n,
+          { timeout: 10_000 },
+        )
+        .toBe('0');
+    } finally {
+      echecsAvant = 0;
+      await arreter();
+      await b.fermer();
+    }
+  }, 120_000);
 });

@@ -27,8 +27,9 @@ import { fileURLToPath } from 'node:url';
 import { Redis } from 'iovalkey';
 import { creerJeton, PORTEES } from './domaine/jetons-api.js';
 import { creerOrganisation } from './domaine/organisations.js';
-import { alerteurHttp } from './alertes.js';
-import { ancrer, entrepotDossier, verifierAncre } from './donnees/ancre-audit.js';
+import { alerteurHttp, remettreAlerte } from './alertes.js';
+import type { EvenementPublie } from './donnees/evenements.js';
+import { dossierAncre, entrepotDossier, surveillerAudit } from './donnees/ancre-audit.js';
 import { collecterConnexions, type ConfigCollecte } from './domaine/connexions-idp.js';
 import { creerPool, transaction } from './donnees/base.js';
 import { enregistrerEvenement } from './donnees/evenements.js';
@@ -202,12 +203,16 @@ export function demarrerPublieur(
   crochets: ConfigCrochets,
   alerter: (e: unknown) => void,
   intervalleMs = 500,
+  /** SEC-07 : remise persistante des alertes portées par des événements (ex. secours.active). */
+  astreintes?: (e: EvenementPublie) => Promise<void>,
 ): () => Promise<void> {
   let enCours: Promise<void> = Promise.resolve();
   let arrete = false;
   const tour = async (): Promise<void> => {
     while (!arrete) {
       const n = await publier(pool, async (e) => {
+        // Alerte d'abord : en cas d'échec, l'événement reste à publier et sera représenté (au moins une fois).
+        await astreintes?.(e);
         await planifierLivraisons(pool, e);
         if (valkey !== undefined) await diffuser(valkey, e, espace);
       });
@@ -255,6 +260,18 @@ export function configurationCollecte(env: Env, profil: Profil): ConfigCollecte 
   };
 }
 
+/** SEC-07 : les événements du secours deviennent des alertes remises aux astreintes avec accusé de réception. */
+export const puitsAstreintes =
+  (url: string) =>
+  async (e: EvenementPublie): Promise<void> => {
+    if (!e.type.startsWith('secours.')) return;
+    const message =
+      e.type === 'secours.active'
+        ? 'compte de secours ACTIVÉ : une session de super-administration de 1 h est ouverte'
+        : `compte de secours : ${e.type}`;
+    await remettreAlerte(url, message, { evenement: e.id, type: e.type, ...e.donnees });
+  };
+
 export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>; adresse: string }> {
   const brut = env['SOUVERAIN_PROFIL'] ?? 'prod';
   if (brut !== 'dev' && brut !== 'prod') throw new Error('SOUVERAIN_PROFIL : dev ou prod');
@@ -268,9 +285,7 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
   const urlApp = exiger(env, 'SOUVERAIN_PG_APP');
   const urlAlertes = adresseAstreintes(env, profil);
   const collecte = configurationCollecte(env, profil);
-  const dossierAncre = env['SOUVERAIN_ANCRE_AUDIT'];
-  if (profil === 'prod' && (dossierAncre === undefined || dossierAncre === ''))
-    throw new Error('profil prod refusé : SOUVERAIN_ANCRE_AUDIT requis (copie hors site du journal, ADM-06)');
+  const dossier = dossierAncre(env, profil === 'prod');
   const pool = creerPool(urlApp, {
     journal: (e) => {
       process.stderr.write(`base : ${e.name}\n`);
@@ -343,27 +358,15 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
     }).catch(() => undefined);
   }, 86_400_000);
   recontrole.unref();
-  // ADM-06 : ancre hors site du journal (chaque minute) et comparaison base ↔ ancre (toutes les 10 min).
-  const entrepot = dossierAncre === undefined || dossierAncre === '' ? undefined : entrepotDossier(dossierAncre);
+  // ADM-06 : ancre hors site, comparaison base ↔ ancre et chaîne, chaque minute ; écart ou panne → alerte.
+  const entrepot = dossier === undefined ? undefined : entrepotDossier(dossier);
   const ancrage = setInterval(() => {
     if (entrepot === undefined) return;
-    void ancrer(pool, entrepot).catch((e: unknown) => {
-      config.journal?.('alerte', 'ancre hors site du journal d’audit en échec', {
-        nom: e instanceof Error ? e.name : '',
-      });
+    void surveillerAudit(pool, entrepot, (m, champs) => {
+      config.journal?.('alerte', m, champs);
     });
   }, 60_000);
   ancrage.unref();
-  const controleAncre = setInterval(() => {
-    if (entrepot === undefined) return;
-    void verifierAncre(pool, entrepot).then(
-      (ecart) => {
-        if (ecart !== null) config.journal?.('alerte', 'journal d’audit : écart avec l’ancre hors site', { ...ecart });
-      },
-      () => undefined,
-    );
-  }, 600_000);
-  controleAncre.unref();
   const collecteConnexions = setInterval(() => {
     if (collecte === undefined) return;
     void collecterConnexions(pool, collecte).catch((e: unknown) => {
@@ -376,9 +379,17 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
   const arreterExecutant = demarrerExecutant(pool, EXECUTANTS, (e: unknown) => {
     config.journal?.('alerte', 'exécutant des tâches en échec', { nom: e instanceof Error ? e.name : '' });
   });
-  const arreterPublieur = demarrerPublieur(pool, valkey, 'souverain', config.crochets, (e: unknown) => {
-    config.journal?.('alerte', 'publication des événements en échec', { nom: e instanceof Error ? e.name : '' });
-  });
+  const arreterPublieur = demarrerPublieur(
+    pool,
+    valkey,
+    'souverain',
+    config.crochets,
+    (e: unknown) => {
+      config.journal?.('alerte', 'publication des événements en échec', { nom: e instanceof Error ? e.name : '' });
+    },
+    500,
+    urlAlertes === undefined ? undefined : puitsAstreintes(urlAlertes),
+  );
   return {
     adresse: `http://${hote}:${port}`,
     fermer: async () => {
@@ -386,7 +397,6 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
       clearInterval(scellement);
       clearInterval(recontrole);
       clearInterval(ancrage);
-      clearInterval(controleAncre);
       clearInterval(collecteConnexions);
       await arreterExecutant();
       await arreterPublieur();

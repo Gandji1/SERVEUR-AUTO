@@ -219,6 +219,12 @@ describe('SEC-07 — moindre privilège : la base seule ouvre une session de sec
     ).rejects.toThrow(/permission denied/);
   });
 
+  it('SEC-07 (S2) : une révocation de session de secours est définitive, même pour le rôle applicatif', async () => {
+    await expect(
+      b.pool.query('UPDATE sessions_secours SET revoque_le = NULL WHERE revoque_le IS NOT NULL'),
+    ).rejects.toThrow();
+  });
+
   it('SEC-07 : la fonction d’activation refuse une preuve qui ne vient pas du secret reconstitué', async () => {
     const compter = async (): Promise<string | undefined> =>
       (await b.proprietaire.query<{ n: string }>('SELECT count(*) AS n FROM sessions_secours')).rows[0]?.n;

@@ -58,3 +58,25 @@ export function alerteurHttp(url: string, o: OptionsAlertes = {}): { envoyer: Jo
     },
   };
 }
+
+/**
+ * SEC-07 — remise SYNCHRONE d'une alerte (une tentative) : lève une erreur si les astreintes ne l'ont pas
+ * acceptée. Utilisée par le publieur pour les événements secours.* de la file sortante : l'événement n'est
+ * marqué publié qu'après accusé de réception, donc l'alerte survit à une panne du récepteur ou du processus.
+ */
+export async function remettreAlerte(url: string, message: string, champs: Record<string, unknown>): Promise<void> {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      source: 'souverainnet-api',
+      niveau: 'alerte',
+      message,
+      champs: masquerSecrets(champs),
+      date: new Date().toISOString(),
+    }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!r.ok) throw new Error(`astreintes : alerte refusée (${String(r.status)})`);
+}

@@ -133,3 +133,91 @@ describe('ADM-06 — journal des connexions', () => {
     await expect(collecterConnexions(pool, { ...config, secret: 'faux' })).rejects.toThrow('jeton refusé');
   });
 });
+
+describe('ADM-06 — réussites, déconnexions, adresse et pagination', () => {
+  const SIMPLE = `plateforme-cnx2-${randomBytes(4).toString('hex')}`;
+  const mdpAgent = `Aa1-${randomBytes(10).toString('hex')}`;
+  let cfg2: ConfigCollecte;
+  beforeAll(async () => {
+    // Realm d'essai minimal (mot de passe direct admis ICI SEULEMENT, pour produire des connexions réussies).
+    await adminJson('', 'POST', {
+      realm: SIMPLE,
+      enabled: true,
+      sslRequired: 'none',
+      eventsEnabled: true,
+      enabledEventTypes: ['LOGIN', 'LOGIN_ERROR', 'LOGOUT'],
+      clients: [
+        { clientId: 'essai', publicClient: true, directAccessGrantsEnabled: true, standardFlowEnabled: false },
+        {
+          clientId: 'souverain-collecteur-audit',
+          publicClient: false,
+          serviceAccountsEnabled: true,
+          standardFlowEnabled: false,
+          defaultClientScopes: ['kc-admin-api'],
+        },
+      ],
+      users: [
+        {
+          username: 'service-account-souverain-collecteur-audit',
+          enabled: true,
+          serviceAccountClientId: 'souverain-collecteur-audit',
+          clientRoles: { 'realm-management': ['view-events'] },
+        },
+        {
+          username: 'agent',
+          enabled: true,
+          emailVerified: true,
+          email: 'agent@essai.invalid',
+          firstName: 'A',
+          lastName: 'A',
+          credentials: [{ type: 'password', value: mdpAgent }],
+        },
+      ],
+    });
+    const cl = (await adminJson(`/${SIMPLE}/clients?clientId=souverain-collecteur-audit`)) as { id: string }[];
+    const sec = (await adminJson(`/${SIMPLE}/clients/${cl[0]?.id ?? ''}/client-secret`)) as { value: string };
+    cfg2 = { base: KC, realm: SIMPLE, client: 'souverain-collecteur-audit', secret: sec.value };
+  }, 60_000);
+  afterAll(async () => {
+    await adminJson(`/${SIMPLE}`, 'DELETE').catch(() => undefined);
+  }, 60_000);
+
+  it('ADM-06 : connexion réussie et déconnexion journalisées avec l’adresse ; pagination sans perte', async () => {
+    const jeton = async (): Promise<{ refresh_token: string }> =>
+      (await (
+        await fetch(`${KC}/realms/${SIMPLE}/protocol/openid-connect/token`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            grant_type: 'password',
+            client_id: 'essai',
+            username: 'agent',
+            password: mdpAgent,
+          }),
+        })
+      ).json()) as { refresh_token: string };
+    const sessions = [await jeton(), await jeton(), await jeton()];
+    await fetch(`${KC}/realms/${SIMPLE}/protocol/openid-connect/logout`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: 'essai', refresh_token: sessions[0]?.refresh_token ?? '' }),
+    });
+    let n = 0;
+    for (let i = 0; i < 20 && n < 4; i++) {
+      n += await collecterConnexions(pool, cfg2, 2); // pages de 2 : 4 événements exigent plusieurs pages
+      if (n < 4) await new Promise((r) => setTimeout(r, 250));
+    }
+    expect(n).toBe(4);
+    const r = await proprietaire.query<{ action: string; adresse: string | null }>(
+      'SELECT action, host(adresse) AS adresse FROM journal_audit WHERE auteur = $1 ORDER BY date',
+      [`idp:${SIMPLE}`],
+    );
+    expect(r.rows.map((l) => l.action).sort()).toEqual([
+      'connexion.reussie',
+      'connexion.reussie',
+      'connexion.reussie',
+      'deconnexion',
+    ]);
+    expect(r.rows.every((l) => l.adresse !== null && /^\d+\.\d+\.\d+\.\d+$/.test(l.adresse))).toBe(true);
+  }, 60_000);
+});
