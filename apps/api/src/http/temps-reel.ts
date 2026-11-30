@@ -7,11 +7,12 @@ import { ErreurMetier } from '../domaine/erreurs.js';
 import type { EvenementPublie } from '../donnees/evenements.js';
 
 /**
- * API-06 et ADM-10 : flux temps réel des événements d'UNE organisation (celle du principal), par WebSocket.
+ * API-06 et ADM-10 : flux temps réel des événements d'UNE organisation (celle du jeton), ou de toute la plateforme
+ * (session du panneau d'un rôle ayant `evenement.suivre` en portée globale), par WebSocket.
  *
  * - Diffusion : le publieur (modèle M3) envoie chaque événement publié sur le canal Valkey de son organisation
- *   (ADR-09) ; chaque instance de l'API relaie aux connexions abonnées à ce canal. Un événement de la plateforme
- *   (organisation NULL) n'est jamais diffusé.
+ *   (ADR-09) et sur celui de la plateforme ; chaque instance de l'API relaie aux connexions abonnées. Un
+ *   événement de la plateforme (organisation NULL) ne va QUE sur le canal de la plateforme.
  * - Reprise : `depuis` = identifiant du dernier événement reçu ; les événements publiés de l'organisation
  *   survenus depuis (moins une marge de RECOUVREMENT_S, car l'ordre de validation peut différer de l'ordre des
  *   horodatages) sont rejoués avant le direct. Remise « au moins une fois » : le client dédoublonne par
@@ -30,18 +31,24 @@ export const FLUX_PAR_ORGANISATION = 50;
 
 export const canalDe = (organisationId: string, espace = 'souverain'): string =>
   `${espace}:evenements:${organisationId}`;
+/**
+ * ADM-10 : flux de la plateforme (rôles ayant `evenement.suivre` en portée globale) — TOUS les événements, ceux
+ * de la plateforme (organisation NULL) comme ceux des organisations. Clé non UUID : aucune collision possible.
+ */
+export const PLATEFORME = 'plateforme';
 
 export interface MessageEvenement {
   readonly id: string;
   readonly type: string;
-  readonly organisationId: string;
+  /** null : événement de la plateforme (flux de la plateforme seulement). */
+  readonly organisationId: string | null;
   readonly agregat: { readonly type: string; readonly id: string };
   readonly sequence: number;
   readonly survenuLe: string;
   readonly donnees: Record<string, unknown>;
 }
 
-const enMessage = (e: EvenementPublie & { organisationId: string }): MessageEvenement => ({
+const enMessage = (e: EvenementPublie): MessageEvenement => ({
   id: e.id,
   type: e.type,
   organisationId: e.organisationId,
@@ -53,14 +60,13 @@ const enMessage = (e: EvenementPublie & { organisationId: string }): MessageEven
 
 /** À brancher comme puits du publieur : diffuse l'événement d'une organisation. */
 export async function diffuser(valkey: Redis, e: EvenementPublie, espace = 'souverain'): Promise<void> {
-  if (e.organisationId === null) return;
-  await valkey.publish(
-    canalDe(e.organisationId, espace),
-    JSON.stringify(enMessage({ ...e, organisationId: e.organisationId })),
-  );
+  const brut = JSON.stringify(enMessage(e));
+  if (e.organisationId !== null) await valkey.publish(canalDe(e.organisationId, espace), brut);
+  await valkey.publish(canalDe(PLATEFORME, espace), brut);
 }
 
 export interface Abonne {
+  /** Organisation suivie, ou PLATEFORME pour le flux de la plateforme. */
   readonly organisationId: string;
   readonly jetonId: string;
   readonly depuis?: string;
@@ -244,21 +250,22 @@ export class RelaisTempsReel {
       sequence: string;
       survenu_le: Date;
       donnees: Record<string, unknown>;
-      organisation_id: string;
+      organisation_id: string | null;
     }>(
+      // Flux de la plateforme ($1 NULL) : tous les événements ; sinon, ceux de l'organisation seule.
       `SELECT e.id, e.type, e.agregat_type, e.agregat_id, e.sequence, e.survenu_le, e.donnees, e.organisation_id
          FROM evenements_sortants e
-        WHERE e.organisation_id = $1 AND e.publie_le IS NOT NULL
+        WHERE ($1::uuid IS NULL OR e.organisation_id = $1) AND e.publie_le IS NOT NULL
           AND e.survenu_le >= (SELECT r.survenu_le - make_interval(secs => $3) FROM evenements_sortants r
-                                WHERE r.id = $2 AND r.organisation_id = $1)
+                                WHERE r.id = $2 AND ($1::uuid IS NULL OR r.organisation_id = $1))
           AND ($5::timestamptz IS NULL OR (e.survenu_le, e.id) > ($5::timestamptz, $6::uuid))
         ORDER BY e.survenu_le, e.id LIMIT $4`,
-      [org, depuis, RECOUVREMENT_S, REJEU_PAGE, apres?.date ?? null, apres?.id ?? null],
+      [org === PLATEFORME ? null : org, depuis, RECOUVREMENT_S, REJEU_PAGE, apres?.date ?? null, apres?.id ?? null],
     );
     const fin = r.rows.at(-1); // la pagination avance sur les lignes lues, filtrées ou non
     // Défense en profondeur : une ligne d'une autre organisation n'est jamais remise, même si le filtre SQL
     // venait à manquer ; l'organisation du message est celle de la ligne, pas celle de la connexion.
-    const lignes = r.rows.filter((l) => l.organisation_id === org);
+    const lignes = org === PLATEFORME ? r.rows : r.rows.filter((l) => l.organisation_id === org);
     return {
       lues: r.rows.length,
       messages: lignes.map((l) => ({

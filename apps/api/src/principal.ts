@@ -28,6 +28,10 @@ import { sceller } from './donnees/audit.js';
 import { purgerIdempotence } from './donnees/idempotence.js';
 import { migrer } from './donnees/migrations.js';
 import { executerSuivante, type Executant } from './domaine/taches.js';
+import { livrerCrochets, planifierLivraisons, type ConfigCrochets } from './domaine/crochets.js';
+import { publier } from './donnees/evenements.js';
+import { diffuser } from './http/temps-reel.js';
+import type { Redis as ClientValkey } from 'iovalkey';
 import { VerificateurOidc } from './http/oidc.js';
 import {
   creerServeur,
@@ -177,6 +181,42 @@ export function demarrerExecutant(
   };
 }
 
+/**
+ * Modèle M3 et API-06 : publieur des événements (au moins une fois, ordre par agrégat) — chaque événement est
+ * planifié pour les crochets de son organisation et diffusé en temps réel (ADM-10) ; puis les livraisons dues
+ * des crochets partent. Plusieurs instances coexistent (SKIP LOCKED, baux). Renvoie la fonction d'arrêt.
+ */
+export function demarrerPublieur(
+  pool: Parameters<typeof publier>[0],
+  valkey: ClientValkey | undefined,
+  espace: string,
+  crochets: ConfigCrochets,
+  alerter: (e: unknown) => void,
+  intervalleMs = 500,
+): () => Promise<void> {
+  let enCours: Promise<void> = Promise.resolve();
+  let arrete = false;
+  const tour = async (): Promise<void> => {
+    while (!arrete) {
+      const n = await publier(pool, async (e) => {
+        await planifierLivraisons(pool, e);
+        if (valkey !== undefined) await diffuser(valkey, e, espace);
+      });
+      if (n === 0) break;
+    }
+    if (!arrete) await livrerCrochets(pool, crochets);
+  };
+  const minuterie = setInterval(() => {
+    enCours = enCours.then(tour).catch(alerter);
+  }, intervalleMs);
+  minuterie.unref();
+  return async () => {
+    arrete = true;
+    clearInterval(minuterie);
+    await enCours;
+  };
+}
+
 export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>; adresse: string }> {
   const brut = env['SOUVERAIN_PROFIL'] ?? 'prod';
   if (brut !== 'dev' && brut !== 'prod') throw new Error('SOUVERAIN_PROFIL : dev ou prod');
@@ -251,6 +291,9 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
   const arreterExecutant = demarrerExecutant(pool, EXECUTANTS, (e: unknown) => {
     config.journal?.('alerte', 'exécutant des tâches en échec', { nom: e instanceof Error ? e.name : '' });
   });
+  const arreterPublieur = demarrerPublieur(pool, valkey, 'souverain', config.crochets, (e: unknown) => {
+    config.journal?.('alerte', 'publication des événements en échec', { nom: e instanceof Error ? e.name : '' });
+  });
   return {
     adresse: `http://${hote}:${port}`,
     fermer: async () => {
@@ -258,6 +301,7 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
       clearInterval(scellement);
       clearInterval(recontrole);
       await arreterExecutant();
+      await arreterPublieur();
       await serveur.fermer();
       valkey?.disconnect();
       abonne?.disconnect();

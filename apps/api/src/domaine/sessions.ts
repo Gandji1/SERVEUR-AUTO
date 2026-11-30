@@ -186,6 +186,21 @@ export async function validerSession(
   return { session: l.id, utilisateurId: l.utilisateur_id, sujet: l.sujet_oidc };
 }
 
+/**
+ * Contrôle SANS prolonger l'activité (flux temps réel, ADM-10) : un onglet ouvert sur le flux ne garde pas une
+ * session vivante au-delà de 15 min d'inactivité de son titulaire.
+ */
+export async function sessionEncoreValide(pool: pg.Pool, sessionId: string, maintenant: Date): Promise<boolean> {
+  const r = await pool.query(
+    `SELECT 1 FROM sessions s JOIN utilisateurs u ON u.id = s.utilisateur_id
+      WHERE s.id = $1 AND s.revoque_le IS NULL AND s.expire_max > $2::timestamptz
+        AND s.derniere_activite > $2::timestamptz - make_interval(secs => $3)
+        AND u.etat = 'ACTIF' AND u.supprime_le IS NULL`,
+    [sessionId, maintenant, INACTIVITE_S],
+  );
+  return r.rowCount === 1;
+}
+
 export interface SessionPublique {
   readonly id: string;
   readonly creeLe: Date;

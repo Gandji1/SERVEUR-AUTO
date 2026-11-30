@@ -51,6 +51,7 @@ import {
   listerSessions,
   ouvrirSession,
   revoquerSession,
+  sessionEncoreValide,
   TEMOIN_CONNEXION,
   TEMOIN_SESSION,
   temoinConnexion,
@@ -75,7 +76,7 @@ import {
   controlerTrousseau,
 } from './pagination.js';
 import { correlationDe, enProbleme, TYPE_PROBLEME } from './problemes.js';
-import { RelaisTempsReel } from './temps-reel.js';
+import { PLATEFORME as FLUX_PLATEFORME, RelaisTempsReel } from './temps-reel.js';
 import { validerCorps } from './validation.js';
 import { entetesVersion } from './versions.js';
 
@@ -1465,6 +1466,42 @@ async function mettreANiveau(
     if (v === undefined) throw new ErreurMetier('NOT_FOUND', 404, 'ressource ou route inconnue');
     entetesVersion(v, (config.horloge ?? (() => new Date()))());
     const origine = req.headers.origin;
+    const params = [...url.searchParams.keys()];
+    if (params.some((p) => p !== 'depuis') || url.searchParams.getAll('depuis').length > 1)
+      throw new ErreurMetier('FILTER_UNKNOWN', 400, 'seul le paramètre depuis est admis');
+    const depuisBrut = url.searchParams.get('depuis') ?? undefined;
+    if (
+      depuisBrut !== undefined &&
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(depuisBrut)
+    )
+      throw new ErreurMetier('VALIDATION_FAILED', 400, 'depuis doit être un identifiant d’événement');
+    // ADM-05 et ADM-10 : session du panneau (témoin, sans en-tête Authorization) → flux de la plateforme.
+    const temoin = lireTemoin(req.headers.cookie, TEMOIN_SESSION);
+    if (req.headers.authorization === undefined && temoin !== undefined && config.connexion !== undefined) {
+      // CSWSH : un témoin est envoyé par le navigateur quelle que soit la page ; seule l'origine du panneau.
+      if (origine !== config.connexion.origine)
+        throw new ErreurMetier('ORIGIN_REFUSED', 403, 'origine non admise pour le flux temps réel');
+      const horloge = config.horloge ?? (() => new Date());
+      const s = await validerSession(config.pool, temoin, horloge()).catch(async (e: unknown) => {
+        await limiteur.consommer(`ip:${cleAdresse(req.socket.remoteAddress ?? '')}`, POLITIQUES.anonyme);
+        throw e;
+      });
+      const peutSuivre = async (): Promise<boolean> => {
+        const l = await compteActif(config.pool, s.sujet);
+        const roles = (l?.roles ?? []).map((role) => ({ role, organisationId: null }));
+        return l !== undefined && autoriser(roles, 'evenement.suivre', { organisationId: null }).permis;
+      };
+      if (!(await peutSuivre())) throw new ErreurMetier('FORBIDDEN', 403, 'droit requis : evenement.suivre');
+      const d = await limiteur.consommer(`oidc:${s.sujet}`, POLITIQUES.lecture);
+      if (!d.permis) throw new ErreurMetier('RATE_LIMITED', 429, 'trop de requêtes');
+      await relais.accepter(req, socket, tete, {
+        organisationId: FLUX_PLATEFORME,
+        jetonId: `session:${s.session}`,
+        ...(depuisBrut !== undefined ? { depuis: depuisBrut } : {}),
+        revalider: async () => (await sessionEncoreValide(config.pool, s.session, horloge())) && (await peutSuivre()),
+      });
+      return;
+    }
     if (origine !== undefined && !(config.originesTempsReel ?? []).includes(origine))
       throw new ErreurMetier('ORIGIN_REFUSED', 403, 'origine non admise pour le flux temps réel');
     const brut = jeton(req.headers.authorization);
@@ -1481,12 +1518,7 @@ async function mettreANiveau(
     const d = await limiteur.consommer(`jeton:${principal.id}`, POLITIQUES.lecture);
     if (!d.permis) throw new ErreurMetier('RATE_LIMITED', 429, 'trop de requêtes');
     exigerPortee(principal, 'evenements:lire');
-    const params = [...url.searchParams.keys()];
-    if (params.some((p) => p !== 'depuis') || url.searchParams.getAll('depuis').length > 1)
-      throw new ErreurMetier('FILTER_UNKNOWN', 400, 'seul le paramètre depuis est admis');
-    const depuis = url.searchParams.get('depuis') ?? undefined;
-    if (depuis !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(depuis))
-      throw new ErreurMetier('VALIDATION_FAILED', 400, 'depuis doit être un identifiant d’événement');
+    const depuis = depuisBrut;
     const jetonBrut = brut;
     await relais.accepter(req, socket, tete, {
       organisationId: principal.organisationId,

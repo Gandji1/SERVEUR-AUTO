@@ -18,6 +18,21 @@ function Tuile(props: {
   );
 }
 
+/** ADM-10 : activité en temps réel (flux WebSocket de la plateforme). */
+function Flux(props: { readonly flux: readonly string[] }): ReactElement {
+  return (
+    <section aria-labelledby="flux">
+      <h2 id="flux">{t('tableau.temps_reel')}</h2>
+      <ol className="liste flux" aria-live="polite">
+        {props.flux.length === 0 ? <li className="discret">En attente d'événements…</li> : null}
+        {props.flux.map((m, i) => (
+          <li key={`${String(i)}-${m}`}>{m}</li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
 export function Tableau(props: {
   readonly flux: readonly string[];
   readonly clients: number | undefined;
@@ -31,6 +46,7 @@ export function Tableau(props: {
           <Tuile titre={t('nav.clients')} valeur={props.clients === undefined ? '…' : String(props.clients)} />
           <Tuile titre="Sites, capacité, énergie" valeur="—" detail={t('tableau.non_mesure')} />
         </div>
+        <Flux flux={props.flux} />
       </>
     );
   const capacite = capaciteApresPanne(NOEUDS);
@@ -72,15 +88,7 @@ export function Tableau(props: {
             ))}
           </ul>
         </section>
-        <section aria-labelledby="flux">
-          <h2 id="flux">{t('tableau.temps_reel')}</h2>
-          <ol className="liste flux" aria-live="polite">
-            {props.flux.length === 0 ? <li className="discret">En attente d'événements…</li> : null}
-            {props.flux.map((m, i) => (
-              <li key={`${String(i)}-${m}`}>{m}</li>
-            ))}
-          </ol>
-        </section>
+        <Flux flux={props.flux} />
       </div>
     </>
   );

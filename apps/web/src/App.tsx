@@ -44,7 +44,12 @@ export function App(): ReactElement {
   // Démonstration : rôle simulé, droits de la vraie table. Hors démonstration, le serveur décide.
   const [role, setRole] = useState<RolePlateforme>(() => (DEMONSTRATION ? roleMemorise() : 'super_administrateur'));
   const peut = DEMONSTRATION ? (action: string): boolean => permis(role, action) : undefined;
-  const flux = useTempsReel(undefined);
+  // ADM-10 : flux de la plateforme sur la même origine (témoin de session) ; fictif en démonstration.
+  const flux = useTempsReel(
+    DEMONSTRATION
+      ? undefined
+      : `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/api/v1/events`,
+  );
   const [nbClients, setNbClients] = useState<number | undefined>();
   useEffect(() => {
     if (ecran !== 'tableau') return;

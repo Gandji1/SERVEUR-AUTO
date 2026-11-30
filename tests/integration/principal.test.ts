@@ -4,7 +4,10 @@
  */
 import { randomBytes } from 'node:crypto';
 import type pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Redis } from 'iovalkey';
+import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { politiqueSortie } from '../../apps/api/src/http/sortie.js';
+import { canalDe, PLATEFORME } from '../../apps/api/src/http/temps-reel.js';
 import { creerOrganisation, type Contexte } from '../../apps/api/src/domaine/organisations.js';
 import { creerTache, lireTache } from '../../apps/api/src/domaine/taches.js';
 import { transaction } from '../../apps/api/src/donnees/base.js';
@@ -13,6 +16,7 @@ import {
   CLIENT_PANNEAU,
   configurationIdentite,
   demarrerExecutant,
+  demarrerPublieur,
   EXECUTANTS,
 } from '../../apps/api/src/principal.js';
 import { baseDeTest } from './base.js';
@@ -106,5 +110,39 @@ describe('E-31 et ADM-05 — configuration d’identité depuis l’environnemen
         SOUVERAIN_PANNEAU_ORIGINE: 'https://admin.exemple.invalid/panneau',
       }),
     ).toThrow('SOUVERAIN_PANNEAU_ORIGINE');
+  });
+});
+
+describe('API-06 et ADM-10 — publieur du point d’entrée', () => {
+  it('API-06 : les événements sont publiés (une fois) et diffusés sur le canal de la plateforme', async () => {
+    const espace = `essai-${randomBytes(4).toString('hex')}`;
+    const valkey = new Redis(inject('valkeyUrl'), { maxRetriesPerRequest: 1 });
+    const abonne = new Redis(inject('valkeyUrl'));
+    const recus: string[] = [];
+    abonne.on('message', (_c: string, m: string) => recus.push(m));
+    await abonne.subscribe(canalDe(PLATEFORME, espace));
+    const arreter = demarrerPublieur(
+      pool,
+      valkey,
+      espace,
+      { cleMaitresse: randomBytes(32), journal: pool, politique: politiqueSortie([]) },
+      () => undefined,
+      50,
+    );
+    try {
+      const org = await transaction(pool, (c) => creerOrganisation(c, ctx(), 'principal-pub', 'principal-pub'));
+      await attendre(async () =>
+        recus.some((m) => (JSON.parse(m) as { organisationId: string }).organisationId === org),
+      );
+      const r = await pool.query<{ n: string }>(
+        'SELECT count(*) AS n FROM evenements_sortants WHERE organisation_id = $1 AND publie_le IS NULL',
+        [org],
+      );
+      expect(r.rows[0]?.n).toBe('0');
+    } finally {
+      await arreter();
+      abonne.disconnect();
+      valkey.disconnect();
+    }
   });
 });

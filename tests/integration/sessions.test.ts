@@ -6,6 +6,9 @@
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { WebSocket } from 'ws';
+import { publier } from '../../apps/api/src/donnees/evenements.js';
+import { diffuser } from '../../apps/api/src/http/temps-reel.js';
 import { transaction } from '../../apps/api/src/donnees/base.js';
 import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
 import { VerificateurOidc } from '../../apps/api/src/http/oidc.js';
@@ -19,6 +22,7 @@ const RETOUR = `${ORIGINE}/api/v1/connexion/retour`;
 let admin = '';
 let b: Banc;
 let bAutre: Banc;
+let adresseWs = '';
 let decalageMs = 0;
 const comptes: Record<string, { sujet: string; mdp: string; id: string }> = {};
 
@@ -42,7 +46,7 @@ interface Reponse {
 async function appel(
   methode: 'GET' | 'POST',
   url: string,
-  o: { cookie?: string; origine?: string | null; cle?: boolean; banc?: Banc } = {},
+  o: { cookie?: string; origine?: string | null; cle?: boolean; banc?: Banc; corps?: unknown } = {},
 ): Promise<Reponse> {
   const entetes: Record<string, string> = { 'user-agent': 'essai-navigateur/1.0' };
   if (o.cookie !== undefined) entetes['cookie'] = o.cookie;
@@ -53,7 +57,12 @@ async function appel(
   const r = await (o.banc ?? b).serveur.app
     .getHttpAdapter()
     .getInstance()
-    .inject({ method: methode, url, headers: entetes });
+    .inject({
+      method: methode,
+      url,
+      headers: o.corps !== undefined ? { ...entetes, 'content-type': 'application/json' } : entetes,
+      ...(o.corps !== undefined ? { payload: JSON.stringify(o.corps) } : {}),
+    });
   let corps: Record<string, unknown> = {};
   try {
     corps = r.json<Record<string, unknown>>();
@@ -152,8 +161,11 @@ beforeAll(async () => {
       oidc,
       connexion: { issuer, client: 'souverain-panneau', redirection: RETOUR, origine: ORIGINE },
       horloge: () => new Date(Date.now() + decalageMs),
+      battementTempsReel: 150,
     },
   });
+  await b.serveur.app.listen(0, '127.0.0.1');
+  adresseWs = (await b.serveur.app.getUrl()).replace('http', 'ws');
   for (const [login, roles] of [
     ['sa1', ['super_administrateur']],
     ['op1', ['operateur']],
@@ -582,5 +594,69 @@ describe('ADM-05 — sessions du panneau', () => {
     const { cookie } = await connexion('sa1');
     expect((await appel('GET', '/api/v1/extensions', { cookie: `${cookie}; ${cookie}` })).statut).toBe(401);
     expect((await appel('GET', '/api/v1/extensions', { cookie: '__Host-souverain-session=abc' })).statut).toBe(401);
+  });
+});
+
+describe('ADM-10 et ADM-05 — flux temps réel de la plateforme par la session du panneau', () => {
+  const ouvrir = (cookie: string, origin?: string): Promise<WebSocket> =>
+    new Promise((ok, ko) => {
+      const ws = new WebSocket(`${adresseWs}/api/v1/events`, {
+        headers: { cookie, ...(origin !== undefined ? { origin } : {}) },
+      });
+      ws.once('open', () => {
+        ok(ws);
+      });
+      ws.once('unexpected-response', (_q, rep) => {
+        ko(Object.assign(new Error('refus'), { statut: rep.statusCode }));
+      });
+      ws.once('error', ko);
+    });
+  const fermeture = (ws: WebSocket): Promise<number> => new Promise((ok) => ws.once('close', ok));
+  const publierTout = async (): Promise<void> => {
+    while ((await publier(b.pool, (e) => diffuser(b.valkey, e, b.espace))) > 0);
+  };
+
+  it('ADM-10 : la session reçoit en direct les événements de la plateforme et des organisations', async () => {
+    const { cookie } = await connexion('sa1');
+    await publierTout();
+    const ws = await ouvrir(cookie, ORIGINE);
+    const recus: { type: string; organisationId: string | null }[] = [];
+    ws.on('message', (m: Buffer) =>
+      recus.push(JSON.parse(m.toString()) as { type: string; organisationId: string | null }),
+    );
+    const ident = `flux-${randomBytes(3).toString('hex')}`;
+    expect(
+      (await appel('POST', '/api/v1/organizations', { cookie, corps: { nom: ident, identifiant: ident } })).statut,
+    ).toBe(201);
+    await publierTout();
+    await expect.poll(() => recus.map((x) => x.type), { timeout: 5000 }).toContain('organisation.creee');
+    expect(recus.find((x) => x.type === 'organisation.creee')?.organisationId).toMatch(/^[0-9a-f-]{36}$/);
+    ws.close();
+  });
+
+  it('ADM-10 : origine étrangère ou absente refusée (détournement de WebSocket entre sites)', async () => {
+    const { cookie } = await connexion('sa1');
+    await expect(ouvrir(cookie, 'https://attaquant.invalid')).rejects.toMatchObject({ statut: 403 });
+    await expect(ouvrir(cookie)).rejects.toMatchObject({ statut: 403 });
+  });
+
+  it('ADM-05 : session révoquée → flux fermé (1008) en moins d’un battement', async () => {
+    const { cookie } = await connexion('sa1');
+    const ws = await ouvrir(cookie, ORIGINE);
+    const ferme = fermeture(ws);
+    expect((await appel('POST', '/api/v1/deconnexion', { cookie })).statut).toBe(200);
+    expect(await ferme).toBe(1008);
+  });
+
+  it('ADM-05 : le flux ne prolonge pas la session — 15 min sans activité du titulaire la ferment', async () => {
+    const { cookie } = await connexion('sa1');
+    const ws = await ouvrir(cookie, ORIGINE);
+    const ferme = fermeture(ws);
+    try {
+      decalageMs = 15 * 60_000 + 1000;
+      expect(await ferme).toBe(1008);
+    } finally {
+      decalageMs = 0;
+    }
   });
 });

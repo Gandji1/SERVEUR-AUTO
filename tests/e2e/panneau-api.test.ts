@@ -15,7 +15,8 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { transaction } from '../../apps/api/src/donnees/base.js';
 import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
 import { VerificateurOidc } from '../../apps/api/src/http/oidc.js';
-import { demarrerExecutant, EXECUTANTS } from '../../apps/api/src/principal.js';
+import { demarrerExecutant, demarrerPublieur, EXECUTANTS } from '../../apps/api/src/principal.js';
+import { connect } from 'node:net';
 import { banc, type Banc } from '../integration/api-base.js';
 
 const KC = inject('keycloakUrl');
@@ -30,6 +31,7 @@ let frontal: Server;
 let navigateur: Browser;
 let origine = '';
 let arreterExecutant: () => Promise<void> = () => Promise.resolve();
+let arreterPublieur: () => Promise<void> = () => Promise.resolve();
 const mdp = randomBytes(12).toString('hex');
 
 async function adminJson(chemin: string, methode = 'GET', corps?: unknown): Promise<unknown> {
@@ -179,11 +181,28 @@ beforeAll(async () => {
     await c.query("INSERT INTO appartenances (utilisateur_id, role) VALUES ($1, 'super_administrateur')", [id]);
   });
   arreterExecutant = demarrerExecutant(b.pool, EXECUTANTS, () => undefined, 100);
+  arreterPublieur = demarrerPublieur(b.pool, b.valkey, b.espace, b.config.crochets, () => undefined, 100);
+  // ADM-10 : le frontal relaie aussi les mises à niveau WebSocket vers l'API (même origine, témoin compris).
+  await b.serveur.app.listen(0, '127.0.0.1');
+  const portApi = Number(new URL(await b.serveur.app.getUrl()).port);
+  frontal.on('upgrade', (req: IncomingMessage, socket, tete: Buffer) => {
+    const amont = connect(portApi, '127.0.0.1', () => {
+      const lignes = [`${req.method ?? 'GET'} ${req.url ?? '/'} HTTP/1.1`];
+      for (let i = 0; i < req.rawHeaders.length; i += 2)
+        lignes.push(`${req.rawHeaders[i] ?? ''}: ${req.rawHeaders[i + 1] ?? ''}`);
+      amont.write(`${lignes.join('\r\n')}\r\n\r\n`);
+      amont.write(tete);
+      socket.pipe(amont).pipe(socket);
+    });
+    amont.on('error', () => socket.destroy());
+    socket.on('error', () => amont.destroy());
+  });
   navigateur = await chromium.launch({ args: ['--no-proxy-server'] });
 }, 240_000);
 afterAll(async () => {
   await navigateur.close();
   await arreterExecutant();
+  await arreterPublieur();
   frontal.close();
   await b.fermer();
   await adminJson(`/${REALM}`, 'DELETE').catch(() => undefined);
@@ -245,6 +264,20 @@ describe('T1-10 et ADM-05 — panneau de production sur l’API réelle', () => 
     expect(r.rowCount).toBe(1);
     await page.close();
   }, 90_000);
+
+  it('ADM-10 : le tableau de bord reçoit en temps réel la création d’un client faite ailleurs', async () => {
+    const page = await seConnecter();
+    await page.goto(`${origine}/#/tableau`);
+    await page.waitForSelector('h1:text("Tableau de bord")');
+    // Un autre onglet (autre session) crée un client : le premier le voit arriver sans recharger.
+    const autre = await seConnecter();
+    await autre.goto(`${origine}/#/clients`);
+    await autre.fill('#client-nom', 'Mairie en direct');
+    await autre.click('button:text("Créer le client")');
+    await page.locator('ol.flux li', { hasText: 'Client créé' }).first().waitFor({ timeout: 20_000 });
+    await autre.close();
+    await page.close();
+  }, 120_000);
 
   it('ADM-05 : « Mes sessions » marque la session courante ; la déconnexion la révoque et mène à Keycloak', async () => {
     const page = await seConnecter();
