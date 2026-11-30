@@ -162,6 +162,23 @@ public final class TemporisationEssai {
     verifier(tp.attenteRestante(d, "198.18.0.10", mp.maintenant) == 0, "succès efface le couple");
     verifier(tp.attenteRestante(d, "198.18.0.9", mp.maintenant) == 900, "les autres couples restent");
 
+    // Le plafond compte des ÉCHECS, pas des adresses : 3 adresses × 3 échecs = 9 échecs ; une 4e adresse à
+    // 1 échec porte le compte à 10 → bloquée. (Compté en adresses, il ne serait atteint qu'à 10 adresses.)
+    Memoire mq = new Memoire();
+    Temporisation tq = new Temporisation(mq, "r");
+    String g = nom("gina");
+    for (String x : new String[] {"198.19.0.1", "198.19.0.2", "198.19.0.3"})
+      for (int i = 0; i < 3; i++) tq.echec(g, x, mq.maintenant);
+    tq.echec(g, "198.19.0.4", mq.maintenant);
+    verifier(tq.attenteRestante(g, "198.19.0.4", mq.maintenant) == 900, "plafond en échecs (4 adresses, 10 échecs)");
+    Memoire mq2 = new Memoire();
+    Temporisation tq2 = new Temporisation(mq2, "r");
+    for (String x : new String[] {"198.19.0.1", "198.19.0.2", "198.19.0.3"})
+      for (int i = 0; i < 3; i++) tq2.echec(g, x, mq2.maintenant);
+    verifier(tq2.attenteRestante(g, "198.19.0.4", mq2.maintenant) == 0, "9 échecs : adresse sans échec admise");
+    tq2.echec(g, "198.19.0.5", mq2.maintenant - 0);
+    verifier(tq2.attenteRestante(g, "198.19.0.5", mq2.maintenant) == 900, "10e échec : bloquée");
+
     // Concurrence : une seule tentative en vol par couple ; libérée à la fin, ou expirée après 30 s.
     Memoire mr = new Memoire();
     Temporisation tr = new Temporisation(mr, "r");

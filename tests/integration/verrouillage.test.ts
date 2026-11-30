@@ -178,6 +178,11 @@ describe('ADM-04 et E-32 — temporisation et verrouillage', () => {
     // Sans remise à zéro, ces deux échecs seraient le 5e et le 6e : le second serait temporisé.
     expect(await tenter('succes', 'mauvais', '198.51.100.60')).toBe('refuse');
     expect(await tenter('succes', 'mauvais', '198.51.100.60')).toBe('refuse');
+    expect(await tenter('succes', 'mauvais', '198.51.100.60')).toBe('refuse');
+    expect(await tenter('succes', 'mauvais', '198.51.100.60')).toBe('refuse');
+    // Après remise à zéro, c'est le 5e échec du couple : la tentative suivante est temporisée.
+    expect(await tenter('succes', 'mauvais', '198.51.100.60')).toBe('refuse');
+    expect(await tenter('succes', 'mauvais', '198.51.100.60')).toBe('temporise');
   });
 
   it('ADM-04 : 40 tentatives simultanées depuis une adresse ne vérifient pas plus de 5 mots de passe', async () => {
