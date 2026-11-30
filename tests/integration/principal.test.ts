@@ -26,7 +26,7 @@ let fermer: () => Promise<void>;
 beforeAll(async () => {
   ({ pool, fermer } = await baseDeTest());
 }, 120_000);
-afterAll(async () => fermer());
+afterAll(async () => fermer(), 60_000);
 
 const ctx = (): Contexte => ({ auteur: 'essai:principal', correlation: randomBytes(16).toString('hex') });
 
@@ -134,11 +134,14 @@ describe('API-06 et ADM-10 — publieur du point d’entrée', () => {
       await attendre(async () =>
         recus.some((m) => (JSON.parse(m) as { organisationId: string }).organisationId === org),
       );
-      const r = await pool.query<{ n: string }>(
-        'SELECT count(*) AS n FROM evenements_sortants WHERE organisation_id = $1 AND publie_le IS NULL',
-        [org],
-      );
-      expect(r.rows[0]?.n).toBe('0');
+      // La diffusion a lieu pendant la publication, avant la validation qui marque publie_le : on attend les deux.
+      await attendre(async () => {
+        const r = await pool.query<{ n: string }>(
+          'SELECT count(*) AS n FROM evenements_sortants WHERE organisation_id = $1 AND publie_le IS NULL',
+          [org],
+        );
+        return r.rows[0]?.n === '0';
+      });
     } finally {
       await arreter();
       abonne.disconnect();
