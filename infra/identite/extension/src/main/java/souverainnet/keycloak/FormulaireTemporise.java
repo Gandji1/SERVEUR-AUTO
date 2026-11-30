@@ -6,6 +6,7 @@ import org.keycloak.authentication.AuthenticationFlowContext;
 import org.keycloak.authentication.AuthenticationFlowError;
 import org.keycloak.authentication.authenticators.browser.UsernamePasswordForm;
 import org.keycloak.models.KeycloakSession;
+import java.util.Map;
 import org.keycloak.models.SingleUseObjectProvider;
 
 /**
@@ -28,7 +29,23 @@ public final class FormulaireTemporise extends UsernamePasswordForm {
     String login = formulaire.getFirst("username");
     if (login == null || login.isBlank()) return super.validateForm(contexte, formulaire);
     String adresse = contexte.getConnection().getRemoteAddr();
-    Temporisation t = new Temporisation(contexte.getSession().getProvider(SingleUseObjectProvider.class), contexte.getRealm().getId());
+    SingleUseObjectProvider p = contexte.getSession().getProvider(SingleUseObjectProvider.class);
+    Temporisation t = new Temporisation(new Temporisation.Magasin() {
+      @Override
+      public Map<String, String> lire(String cle) {
+        return p.get(cle);
+      }
+
+      @Override
+      public void ecrire(String cle, long dureeS, Map<String, String> valeur) {
+        p.put(cle, dureeS, valeur);
+      }
+
+      @Override
+      public void effacer(String cle) {
+        p.remove(cle);
+      }
+    }, contexte.getRealm().getId());
     if (t.attenteRestante(login, adresse, maintenant()) > 0) {
       contexte.getEvent().detail("username", login).error("souverain_temporisation");
       Response r = challenge(contexte, MESSAGE, null);

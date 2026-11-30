@@ -16,3 +16,9 @@ cp -r "$S/resources/." "$T/classes/"
 # Archive reproductible : dates fixées.
 (cd "$T/classes" && find . -exec touch -d '2026-01-01T00:00:00Z' {} + && jar --create --date=2026-01-01T00:00:00Z --file "$OLDPWD/build/keycloak/souverainnet-keycloak.jar" .)
 sha256sum build/keycloak/souverainnet-keycloak.jar
+# Essais de la politique (horloge et magasin maîtrisés) : « construire.sh --essais ».
+if [ "${1:-}" = "--essais" ]; then
+  mkdir -p "$T/essais"
+  javac --release 21 -Xlint:all -Werror -cp "$T/classes" -d "$T/essais" infra/identite/extension/src/test/java/souverainnet/keycloak/*.java 2>&1 | grep -v '^Picked up' || true
+  java -cp "$T/classes:$T/essais" -ea souverainnet.keycloak.TemporisationEssai 2>&1 | grep -v '^Picked up'
+fi

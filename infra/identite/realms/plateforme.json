@@ -18,7 +18,7 @@
   "webAuthnPolicyUserVerificationRequirement": "required",
   "webAuthnPolicyPasswordlessUserVerificationRequirement": "required",
   "browserFlow": "souverain-navigateur",
-  "directGrantFlow": "direct grant",
+  "directGrantFlow": "souverain-refus-direct",
   "requiredActions": [
     {
       "alias": "webauthn-register",
@@ -52,6 +52,22 @@
           "userSetupAllowed": false
         }
       ]
+    },
+    {
+      "alias": "souverain-refus-direct",
+      "description": "ADM-04, E-31 : aucun mot de passe direct (grant password) sur le realm, quel que soit le client",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "deny-access-authenticator",
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        }
+      ]
     }
   ],
   "clients": [
@@ -62,7 +78,10 @@
       "directAccessGrantsEnabled": false,
       "implicitFlowEnabled": false,
       "serviceAccountsEnabled": false,
-      "attributes": { "pkce.code.challenge.method": "S256", "post.logout.redirect.uris": "+" },
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "+"
+      },
       "redirectUris": ["https://admin.${DOMAINE_PLATEFORME}/connexion/retour"],
       "webOrigins": ["+"],
       "protocolMappers": [
@@ -70,7 +89,10 @@
           "name": "audience-api",
           "protocol": "openid-connect",
           "protocolMapper": "oidc-audience-mapper",
-          "config": { "included.custom.audience": "souverain-api", "access.token.claim": "true" }
+          "config": {
+            "included.custom.audience": "souverain-api",
+            "access.token.claim": "true"
+          }
         }
       ]
     }

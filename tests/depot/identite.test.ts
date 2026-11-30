@@ -1,4 +1,5 @@
 /** ADM-02, ADM-04, ADM-05, E-31, E-32 — configuration de production du realm « plateforme » (versionnée). */
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
@@ -58,4 +59,35 @@ describe('E-31 et ADM-02 à ADM-05 — realm plateforme de production', () => {
     }
     expect(realm['registrationAllowed']).toBe(false);
   });
+
+  it('ADM-04 et E-31 : le mot de passe direct est refusé sur tout le realm (flux qui refuse tout accès)', () => {
+    const flux = realm.authenticationFlows.find((f) => f.alias === realm['directGrantFlow']);
+    expect(flux?.authenticationExecutions.map((e) => [e.authenticator, e.requirement])).toEqual([
+      ['deny-access-authenticator', 'REQUIRED'],
+    ]);
+  });
+
+  it('E-32 : en production, X-Forwarded-For n’est lu que depuis les mandataires de confiance, https seul', () => {
+    const conf = readFileSync(new URL('../../infra/identite/keycloak.conf', import.meta.url), 'utf8');
+    const lignes = new Map(
+      conf
+        .split('\n')
+        .filter((l) => /^[a-z-]+=/.test(l))
+        .map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]),
+    );
+    expect(lignes.get('proxy-headers')).toBe('xforwarded');
+    expect(lignes.get('proxy-trusted-addresses')).toMatch(/^\$\{[A-Z_]+\}$/);
+    expect(lignes.get('http-enabled')).toBe('false');
+    expect(lignes.get('hostname-strict')).toBe('true');
+  });
+
+  it('ADM-04 et E-32 : essais de la politique de temporisation (horloge et magasin maîtrisés, Java)', () => {
+    const sortie = execFileSync('infra/identite/extension/construire.sh', ['--essais'], {
+      cwd: new URL('../..', import.meta.url),
+      encoding: 'utf8',
+      timeout: 240_000,
+    });
+    expect(sortie).toMatch(/^ESSAIS OK (\d+)$/m);
+    expect(Number(/^ESSAIS OK (\d+)$/m.exec(sortie)?.[1])).toBeGreaterThanOrEqual(30);
+  }, 300_000);
 });
