@@ -10,7 +10,8 @@ import { executerSuivante } from '../../apps/api/src/domaine/taches.js';
 import { transaction } from '../../apps/api/src/donnees/base.js';
 import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
 import { VerificateurOidc } from '../../apps/api/src/http/oidc.js';
-import { executantsOrganisation } from '../../apps/api/src/http/serveur.js';
+import { executantsOrganisation, routesPlateforme } from '../../apps/api/src/http/serveur.js';
+import { autoriser, type Role } from '../../contracts/src/droits.js';
 import { banc, requete, type Banc } from './api-base.js';
 
 const KC = inject('keycloakUrl');
@@ -136,6 +137,7 @@ beforeAll(async () => {
     ['sa1', ['super_administrateur']],
     ['op1', ['operateur']],
     ['aud1', ['auditeur']],
+    ['sup1', ['support']],
     ['sansrole', []],
   ] as const) {
     const c = await creerCompte(REALM, login);
@@ -464,4 +466,73 @@ describe('ADM-06 — journal d’audit consultable et exportable', () => {
     expect(a.rowCount).toBe(1);
     expect((await requete(b.serveur, 'GET', '/api/v1/audit/export', { jeton: j('op1') })).statut).toBe(403);
   });
+});
+
+describe('ADM-01 — matrice rôles × routes de la plateforme, éprouvée contre l’API réelle', () => {
+  const ROLES: readonly (readonly [string, readonly Role[]])[] = [
+    ['sa1', ['super_administrateur']],
+    ['op1', ['operateur']],
+    ['sup1', ['support']],
+    ['aud1', ['auditeur']],
+    ['sansrole', []],
+  ];
+  const ID = '0190a0b0-0000-7000-8000-0000000000ff';
+
+  // Liaison route → action, écrite à la main (indépendante du code) : une route rebranchée sur une action plus
+  // large (ex. suspendre gardé par organisation.lire) est détectée ; toute route nouvelle doit être ajoutée ici.
+  const ATTENDU: Readonly<Record<string, string>> = {
+    'GET /api/v1/audit': 'audit.lire',
+    'GET /api/v1/audit/export': 'audit.exporter',
+    'GET /api/v1/sessions': 'session.gerer',
+    'POST /api/v1/sessions/:sessionId/actions/revoquer': 'session.gerer',
+    'GET /api/v1/utilisateurs/:utilisateurId/sessions': 'session.administrer',
+    'POST /api/v1/utilisateurs/:utilisateurId/sessions/:sessionId/actions/revoquer': 'session.administrer',
+    'POST /api/v1/deconnexion': 'session.gerer',
+    'GET /api/v1/extensions': 'extension.lire',
+    'POST /api/v1/extensions': 'extension.gerer',
+    'GET /api/v1/organizations': 'organisation.lire',
+    'POST /api/v1/organizations': 'organisation.creer',
+    'POST /api/v1/organizations/:organisationId/actions/suspendre': 'organisation.suspendre',
+    'POST /api/v1/organizations/:organisationId/actions/reactiver': 'organisation.reactiver',
+    'POST /api/v1/organizations/:organisationId/actions/supprimer': 'organisation.supprimer',
+    'GET /api/v1/jobs/:tacheId': 'tache.lire',
+  };
+
+  it('ADM-01 : chaque route de plateforme est gardée par l’action attendue, et aucune route n’échappe à la liste', () => {
+    expect(Object.fromEntries(routesPlateforme().map((r) => [`${r.methode} ${r.chemin}`, r.action]))).toEqual(ATTENDU);
+  });
+
+  it('ADM-01 : l’inventaire couvre chaque route de plateforme, toutes gardées par une action connue de la table', () => {
+    const routes = routesPlateforme();
+    expect(routes.length).toBeGreaterThanOrEqual(15);
+    for (const r of routes) {
+      const d = autoriser([{ role: 'super_administrateur', organisationId: null }], r.action, {
+        organisationId: null,
+        propre: r.propre,
+      });
+      expect(d.permis, `${r.methode} ${r.chemin} : action ${r.action} inconnue de la table`).toBe(true);
+    }
+  });
+
+  for (const r of routesPlateforme())
+    it(`ADM-01 : ${r.methode} ${r.chemin} (${r.action}) — chaque rôle obtient exactement son droit`, async () => {
+      const url = r.chemin.replace(/:[A-Za-z]+/g, ID);
+      for (const [compte, roles] of ROLES) {
+        await b.viderDebit();
+        const d = autoriser(
+          roles.map((role) => ({ role, organisationId: null })),
+          r.action,
+          { organisationId: null, propre: r.propre },
+        );
+        const rep = await requete(b.serveur, r.methode, url, {
+          jeton: j(compte),
+          ...(r.methode === 'POST' ? { corps: {} } : {}),
+        });
+        const code = rep.corps['code'];
+        if (!d.permis) expect([rep.statut, code], `${compte} doit être refusé`).toEqual([403, 'FORBIDDEN']);
+        else if (d.conditions.some((c) => !r.conditionsGerees.includes(c)))
+          expect([rep.statut, code], `${compte} : approbation requise`).toEqual([403, 'APPROVAL_REQUIRED']);
+        else expect(rep.statut, `${compte} doit passer la garde (${String(code)})`).not.toBe(403);
+      }
+    });
 });

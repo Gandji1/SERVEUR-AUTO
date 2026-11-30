@@ -1351,6 +1351,53 @@ export interface Serveur {
   fermer(): Promise<void>;
 }
 
+/** Contrôleurs de l'API (source unique : le module et l'inventaire des routes en dérivent). */
+const CONTROLEURS = [
+  ControleurAudit,
+  ControleurSecours,
+  ControleurConnexion,
+  ControleurPlateforme,
+  ControleurActionsOrganisation,
+  ControleurOrganisations,
+  ControleurTaches,
+  ControleurCrochets,
+] as const;
+
+export interface RoutePlateforme {
+  readonly methode: 'GET' | 'POST';
+  readonly chemin: string;
+  readonly action: string;
+  readonly propre: boolean;
+  readonly conditionsGerees: readonly Condition[];
+}
+
+/**
+ * ADM-01 : inventaire, tiré des métadonnées réelles des contrôleurs, de chaque route de la plateforme et de
+ * l'action de la table des droits qui la garde (un test l'éprouve rôle par rôle contre l'API).
+ */
+export function routesPlateforme(): RoutePlateforme[] {
+  const routes: RoutePlateforme[] = [];
+  for (const c of CONTROLEURS) {
+    const base = String(Reflect.getMetadata('path', c) ?? '');
+    const proto = c.prototype as unknown as Record<string, unknown>;
+    for (const nom of Object.getOwnPropertyNames(proto)) {
+      const h = proto[nom];
+      if (typeof h !== 'function' || nom === 'constructor') continue;
+      const action = Reflect.getMetadata(PLATEFORME, h) as string | undefined;
+      const m = Reflect.getMetadata('method', h) as number | undefined;
+      if (action === undefined || m === undefined) continue;
+      routes.push({
+        methode: m === 0 ? 'GET' : 'POST',
+        chemin: `/${base}/${String(Reflect.getMetadata('path', h) ?? '')}`.replace(/\/+/g, '/').replace(/\/$/, ''),
+        action,
+        propre: Reflect.getMetadata(PROPRE, h) === true,
+        conditionsGerees: (Reflect.getMetadata(CONDITIONS_GEREES, h) as readonly Condition[] | undefined) ?? [],
+      });
+    }
+  }
+  return routes;
+}
+
 /** Construit l'application ; `ecouter` est laissé à l'appelant (tests : injection sans port ouvert). */
 export async function creerServeur(config: ConfigApi): Promise<Serveur> {
   controlerConfig(config);
@@ -1366,16 +1413,7 @@ export async function creerServeur(config: ConfigApi): Promise<Serveur> {
   );
 
   @Module({
-    controllers: [
-      ControleurAudit,
-      ControleurSecours,
-      ControleurConnexion,
-      ControleurPlateforme,
-      ControleurActionsOrganisation,
-      ControleurOrganisations,
-      ControleurTaches,
-      ControleurCrochets,
-    ],
+    controllers: [...CONTROLEURS],
     providers: [
       { provide: CONFIG, useValue: config },
       { provide: LIMITEUR, useValue: limiteur },
