@@ -27,6 +27,14 @@
       "enabled": true,
       "defaultAction": false,
       "priority": 10
+    },
+    {
+      "alias": "CONFIGURE_RECOVERY_AUTHN_CODES",
+      "name": "Recovery Authentication Codes",
+      "providerId": "CONFIGURE_RECOVERY_AUTHN_CODES",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 20
     }
   ],
   "authenticationFlows": [
@@ -100,10 +108,10 @@
           "userSetupAllowed": false
         },
         {
-          "authenticator": "webauthn-authenticator",
+          "flowAlias": "souverain-second-facteur",
           "requirement": "REQUIRED",
           "priority": 20,
-          "authenticatorFlow": false,
+          "authenticatorFlow": true,
           "userSetupAllowed": false
         }
       ]
@@ -119,6 +127,36 @@
           "authenticator": "deny-access-authenticator",
           "requirement": "REQUIRED",
           "priority": 10,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        }
+      ]
+    },
+    {
+      "alias": "souverain-second-facteur",
+      "description": "ADM-02, ADM-03, E-24 : clé de sécurité, ou code de secours à usage unique, ou enrôlement sur invitation",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "webauthn-authenticator",
+          "requirement": "ALTERNATIVE",
+          "priority": 10,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "auth-recovery-authn-code-form",
+          "requirement": "ALTERNATIVE",
+          "priority": 20,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "souverain-enrolement-invite",
+          "requirement": "ALTERNATIVE",
+          "priority": 30,
           "authenticatorFlow": false,
           "userSetupAllowed": false
         }

@@ -40,6 +40,9 @@ public final class CleObligatoire implements Authenticator {
       return;
     }
     if (invitationValide(u.getFirstAttribute(INVITATION), System.currentTimeMillis() / 1000)) {
+      // E-24 §1-2 : à l'enrôlement, la clé puis les 10 codes de secours à usage unique.
+      u.addRequiredAction("webauthn-register");
+      u.addRequiredAction("CONFIGURE_RECOVERY_AUTHN_CODES");
       contexte.success();
       return;
     }

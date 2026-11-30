@@ -167,6 +167,7 @@ const verificateurApi = (): VerificateurOidc =>
 
 describe('ADM-02 et E-31 — second facteur obligatoire (clé de sécurité), par exécution', () => {
   let jetonCle = '';
+  let codes: string[] = [];
 
   it('ADM-02 : mot de passe puis clé enrôlée hors bande → jeton « cle-securite » accepté par l’API', async () => {
     const page = await pageAvecCle();
@@ -176,6 +177,13 @@ describe('ADM-02 et E-31 — second facteur obligatoire (clé de sécurité), pa
     // Enrôlement sur invitation : la clé virtuelle s'enregistre, puis l'invitation est retirée.
     await page.waitForSelector('#registerWebAuthn', { timeout: 20_000 });
     await page.click('#registerWebAuthn');
+    // E-24 §2 : codes de secours à usage unique remis à l'enrôlement, affichés une seule fois.
+    await page.waitForSelector('#kc-recovery-codes-list', { timeout: 20_000 });
+    codes = (await page.locator('#kc-recovery-codes-list li').allInnerTexts()).map((c) =>
+      c.replace(/^\d+:\s*/, '').trim(),
+    );
+    await page.check('#kcRecoveryCodesConfirmationCheck');
+    await page.click('#saveRecoveryAuthnCodesBtn');
     await page.waitForURL(`${RETOUR}**`, { timeout: 30_000 });
     const code = new URL(page.url()).searchParams.get('code') ?? '';
     jetonCle = await echanger(code, d.verificateur);
@@ -196,6 +204,46 @@ describe('ADM-02 et E-31 — second facteur obligatoire (clé de sécurité), pa
     }[];
     expect(u[0]?.attributes?.['souverain_enrolement_jusqua']).toBeUndefined();
     await page.close();
+  }, 120_000);
+
+  it('ADM-03 et E-24 : au moins 10 codes de secours distincts ; clé perdue → un code ouvre la session, une seule fois', async () => {
+    expect(codes.length).toBeGreaterThanOrEqual(10);
+    expect(new Set(codes).size).toBe(codes.length);
+    const utiliser = async (code: string): Promise<boolean> => {
+      // Navigateur SANS la clé (perdue) : « essayer autrement », puis le code de secours.
+      const page = await (await navigateur.newContext()).newPage();
+      const d = demande();
+      await page.goto(d.url);
+      await motDePasse(page, 'enrole');
+      await page.click('#try-another-way');
+      await page.waitForLoadState('networkidle');
+      // Choix « code de secours » : le formulaire dont l'exécution est celle du formulaire de code de secours.
+      const executions = (await adminJson(`/${REALM}/authentication/flows/souverain-second-facteur/executions`)) as {
+        id: string;
+        providerId?: string;
+      }[];
+      const id = executions.find((e) => e.providerId === 'auth-recovery-authn-code-form')?.id ?? '';
+      await page.evaluate((x) => {
+        const champ = [...document.querySelectorAll<HTMLInputElement>('input[name="authenticationExecution"]')].find(
+          (c) => c.value === x,
+        );
+        champ?.form?.submit();
+      }, id);
+      await page.waitForSelector('#recoveryCodeInput', { timeout: 20_000 });
+      await page.fill('#recoveryCodeInput', code);
+      await page.click('#kc-login');
+      await page.waitForLoadState('networkidle');
+      const ok = page.url().startsWith(RETOUR);
+      if (ok)
+        expect(charge(await echanger(new URL(page.url()).searchParams.get('code') ?? '', d.verificateur))['acr']).toBe(
+          'cle-securite',
+        );
+      await page.close();
+      return ok;
+    };
+    expect(await utiliser(codes[0] ?? '')).toBe(true);
+    expect(await utiliser(codes[0] ?? '')).toBe(false);
+    expect(await utiliser('AAAA-BBBB-CCCC')).toBe(false);
   }, 120_000);
 
   it('ADM-02 : compte sans clé — le mot de passe seul n’obtient aucun code, et aucun enrôlement n’est offert', async () => {

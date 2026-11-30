@@ -41,7 +41,13 @@ describe('E-31 et ADM-02 à ADM-05 — realm plateforme de production', () => {
     expect(etapes('souverain-niveau-2')).toEqual([
       ['conditional-level-of-authentication', 'REQUIRED'],
       ['souverain-cle-obligatoire', 'REQUIRED'],
-      ['webauthn-authenticator', 'REQUIRED'],
+      ['souverain-second-facteur', 'REQUIRED'],
+    ]);
+    // ADM-03 et E-24 : clé, OU code de secours à usage unique, OU enrôlement sur invitation — rien d'autre.
+    expect(etapes('souverain-second-facteur')).toEqual([
+      ['webauthn-authenticator', 'ALTERNATIVE'],
+      ['auth-recovery-authn-code-form', 'ALTERNATIVE'],
+      ['souverain-enrolement-invite', 'ALTERNATIVE'],
     ]);
     expect(realm['webAuthnPolicyUserVerificationRequirement']).toBe('required');
   });
