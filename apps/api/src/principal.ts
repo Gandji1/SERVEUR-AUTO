@@ -16,6 +16,8 @@
  *                              mot de passe seul — 0, 1, mot-de-passe — est refusé au démarrage)
  *   SOUVERAIN_PANNEAU_ORIGINE  origine du panneau (https://admin.<domaine>) : active la connexion (ADM-05)
  *   SOUVERAIN_OIDC_JETON       point d'échange du code (facultatif : interne à la grappe)
+ *   SOUVERAIN_ANCRE_AUDIT      dossier du site de sauvegarde (ajout seul) : ancre du journal d'audit (ADM-06 ;
+ *                              obligatoire en prod)
  *   SOUVERAIN_ALERTES_URL      adresse des astreintes : toute alerte y est POSTée (SEC-07 ; obligatoire en prod)
  */
 import { randomBytes } from 'node:crypto';
@@ -24,6 +26,7 @@ import { Redis } from 'iovalkey';
 import { creerJeton, PORTEES } from './domaine/jetons-api.js';
 import { creerOrganisation } from './domaine/organisations.js';
 import { alerteurHttp } from './alertes.js';
+import { ancrer, entrepotDossier, verifierAncre } from './donnees/ancre-audit.js';
 import { creerPool, transaction } from './donnees/base.js';
 import { enregistrerEvenement } from './donnees/evenements.js';
 import { recontrolerExtensions } from './domaine/extensions.js';
@@ -241,6 +244,9 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
   }
   const urlApp = exiger(env, 'SOUVERAIN_PG_APP');
   const urlAlertes = adresseAstreintes(env, profil);
+  const dossierAncre = env['SOUVERAIN_ANCRE_AUDIT'];
+  if (profil === 'prod' && (dossierAncre === undefined || dossierAncre === ''))
+    throw new Error('profil prod refusé : SOUVERAIN_ANCRE_AUDIT requis (copie hors site du journal, ADM-06)');
   const pool = creerPool(urlApp, {
     journal: (e) => {
       process.stderr.write(`base : ${e.name}\n`);
@@ -313,6 +319,27 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
     }).catch(() => undefined);
   }, 86_400_000);
   recontrole.unref();
+  // ADM-06 : ancre hors site du journal (chaque minute) et comparaison base ↔ ancre (toutes les 10 min).
+  const entrepot = dossierAncre === undefined || dossierAncre === '' ? undefined : entrepotDossier(dossierAncre);
+  const ancrage = setInterval(() => {
+    if (entrepot === undefined) return;
+    void ancrer(pool, entrepot).catch((e: unknown) => {
+      config.journal?.('alerte', 'ancre hors site du journal d’audit en échec', {
+        nom: e instanceof Error ? e.name : '',
+      });
+    });
+  }, 60_000);
+  ancrage.unref();
+  const controleAncre = setInterval(() => {
+    if (entrepot === undefined) return;
+    void verifierAncre(pool, entrepot).then(
+      (ecart) => {
+        if (ecart !== null) config.journal?.('alerte', 'journal d’audit : écart avec l’ancre hors site', { ...ecart });
+      },
+      () => undefined,
+    );
+  }, 600_000);
+  controleAncre.unref();
   const arreterExecutant = demarrerExecutant(pool, EXECUTANTS, (e: unknown) => {
     config.journal?.('alerte', 'exécutant des tâches en échec', { nom: e instanceof Error ? e.name : '' });
   });
@@ -325,6 +352,8 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
       clearInterval(purge);
       clearInterval(scellement);
       clearInterval(recontrole);
+      clearInterval(ancrage);
+      clearInterval(controleAncre);
       await arreterExecutant();
       await arreterPublieur();
       await serveur.fermer();
