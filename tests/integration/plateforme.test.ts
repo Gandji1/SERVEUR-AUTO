@@ -152,7 +152,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await b.fermer();
   for (const r of [REALM, AUTRE]) await adminJson(`/${r}`, 'DELETE').catch(() => undefined);
-});
+}, 60_000);
 
 const j = (n: string): string => comptes[n]?.jeton ?? '';
 

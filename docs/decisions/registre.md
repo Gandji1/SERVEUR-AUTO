@@ -47,3 +47,9 @@ par délégation** : elle est marquée « En attente du MOA » et la lecture la 
 | D28 | Appels de groupe | Hors V2.1 au-delà de 4 participants (ADR-51) | E-33 | | |
 | D29 | Mutation (plan §6) | Seuil ≥ 80 % de mutants tués sur le domaine critique | Plan §6 | | |
 | D30 | Régression de performance (plan §8.3) | Échec si le 95e centile se dégrade de plus de 10 % avec intervalles disjoints | Plan §8.3 | | |
+
+## Décisions techniques prises par délégation (2026-11-30) — ratification du MOA attendue
+
+| N° | Sujet | Décision | Source | Approuvé par | Date |
+|---|---|---|---|---|---|
+| D31 | Lecture d'E-32 §5 (verrouillage) | Temporisation par couple (identifiant saisi, adresse) : délai doublé à partir du 5ᵉ échec, plafonné à 15 min. Si des échecs viennent d'au moins 3 adresses en 15 min, ces adresses sont bloquées 15 min ; une adresse sans échec reste admise, et le second facteur reste exigé. Réalisé par une extension Keycloak (`infra/identite/extension`), la protection native par compte étant désactivée. | E-32, ADM-03, ADM-04 ; tests/integration/verrouillage.test.ts | | |

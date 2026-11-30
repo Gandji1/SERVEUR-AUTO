@@ -5,8 +5,9 @@
  * création du conteneur et conservé dans son étiquette (environnement d'essai seulement).
  */
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { TestProject } from 'vitest/node';
 
 declare module 'vitest' {
@@ -21,7 +22,29 @@ const PORT = '38181';
 
 const docker = (...a: string[]): string => execFileSync('docker', a, { encoding: 'utf8' }).trim();
 
+const RACINE = new URL('../../', import.meta.url).pathname;
+const SOURCES = join(RACINE, 'infra/identite/extension/src');
+const JAR = join(RACINE, 'build/keycloak/souverainnet-keycloak.jar');
+
+function fichiers(d: string): string[] {
+  return readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? fichiers(join(d, f)) : [join(d, f)]));
+}
+
+/** Construit l'extension (ADM-04, E-32) si ses sources ont changé ; renvoie l'empreinte de l'archive. */
+function extension(): string {
+  const h = createHash('sha256');
+  for (const f of fichiers(SOURCES).sort()) h.update(f).update(readFileSync(f));
+  const empreinteSources = h.digest('hex');
+  const temoin = `${JAR}.sources`;
+  if (!existsSync(JAR) || !existsSync(temoin) || readFileSync(temoin, 'utf8') !== empreinteSources) {
+    execFileSync(join(RACINE, 'infra/identite/extension/construire.sh'), { stdio: 'ignore' });
+    writeFileSync(temoin, empreinteSources);
+  }
+  return createHash('sha256').update(readFileSync(JAR)).digest('hex');
+}
+
 export default async function setup(projet: TestProject): Promise<void> {
+  const ext = extension();
   const verrou = readFileSync(new URL('../../versions.lock', import.meta.url), 'utf8');
   const section = /\[keycloak\][^[]*?image = (\S+)\s+empreinte = (\S+)/.exec(verrou);
   if (!section?.[1] || !section[2]) throw new Error('versions.lock : section keycloak introuvable');
@@ -31,10 +54,10 @@ export default async function setup(projet: TestProject): Promise<void> {
     const etat = docker(
       'inspect',
       '-f',
-      '{{.State.Running}} {{.Config.Image}} {{index .Config.Labels "souverain.mdp"}}',
+      '{{.State.Running}} {{.Config.Image}} {{index .Config.Labels "souverain.mdp"}} {{index .Config.Labels "souverain.ext"}}',
       NOM,
     ).split(' ');
-    if (etat[0] === 'true' && etat[1] === image) mdp = etat[2] ?? '';
+    if (etat[0] === 'true' && etat[1] === image && etat[3] === ext) mdp = etat[2] ?? '';
     else docker('rm', '-f', NOM);
   } catch {
     /* absent */
@@ -48,6 +71,10 @@ export default async function setup(projet: TestProject): Promise<void> {
       NOM,
       '--label',
       `souverain.mdp=${mdp}`,
+      '--label',
+      `souverain.ext=${ext}`,
+      '-v',
+      `${JAR}:/opt/keycloak/providers/souverainnet-keycloak.jar:ro`,
       '-p',
       `127.0.0.1:${PORT}:8080`,
       '-e',
@@ -56,6 +83,8 @@ export default async function setup(projet: TestProject): Promise<void> {
       `KC_BOOTSTRAP_ADMIN_PASSWORD=${mdp}`,
       image,
       'start-dev',
+      // Essai seulement : l'adresse cliente est lue dans X-Forwarded-For pour simuler plusieurs adresses.
+      '--proxy-headers=xforwarded',
     );
   }
   const url = `http://127.0.0.1:${PORT}`;
