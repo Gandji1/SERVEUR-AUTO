@@ -57,8 +57,13 @@ describe('API-01 — contrat OpenAPI 3.1 écrit avant le code', () => {
   it('API-01 et API-05 : toutes les ressources sont servies sous /api/v1 et authentifiées (OIDC ou jeton d’API)', () => {
     expect(contrat.servers).toEqual([{ url: '/api/v1' }]);
     expect(contrat.security).toEqual([{ oidc: [] }, { jetonApi: [] }]);
-    for (const [chemin, m, op] of operations())
-      expect((op as { security?: unknown }).security, `${m} ${chemin}`).toBeUndefined();
+    // Seule exception : l'activation du compte de secours (SEC-07, E-31 §5), utilisable quand le fournisseur
+    // d'identité est indisponible ; elle exige 3 parts sur 5 d'un secret scellé.
+    for (const [chemin, m, op] of operations()) {
+      const securite = (op as { security?: unknown }).security;
+      if (op.operationId === 'activerSecours') expect(securite, chemin).toEqual([]);
+      else expect(securite, `${m} ${chemin}`).toBeUndefined();
+    }
   });
 
   it('API-01 : chaque opération a un identifiant unique, base de la génération des clients', () => {

@@ -8,6 +8,7 @@ import {
   Catch,
   type CanActivate,
   Controller,
+  applyDecorators,
   type ExceptionFilter,
   type ExecutionContext,
   Get,
@@ -41,10 +42,11 @@ import {
 } from '../domaine/jetons-api.js';
 import { creerTache, lireTache, type Tache } from '../domaine/taches.js';
 import { creerExtension, listerExtensions } from '../domaine/extensions.js';
+import { activer, sessionSecours } from '../domaine/secours.js';
 import { changerEtatOrganisation, creerOrganisation, type Contexte } from '../domaine/organisations.js';
-import { autoriser, type Attribution, type Role } from '@souverainnet/contracts';
+import { autoriser, type Attribution, type Condition, type Role } from '@souverainnet/contracts';
 import { refusProdOidc, VerificateurOidc } from './oidc.js';
-import type { Client } from '../donnees/base.js';
+import { transaction, type Client } from '../donnees/base.js';
 import { auditer } from '../donnees/audit.js';
 import { enregistrerEvenement } from '../donnees/evenements.js';
 import { executerUneFois } from '../donnees/idempotence.js';
@@ -128,13 +130,20 @@ const PLATEFORME = 'souverain:plateforme';
  * ADM-01 : route de la plateforme — jeton Keycloak du realm « plateforme » seulement, action de la table des
  * droits (contracts/droits.yaml) évaluée à chaque requête sur les rôles ACTUELS du compte en base.
  */
-const Plateforme = (action: string): MethodDecorator => SetMetadata(PLATEFORME, action);
+const CONDITIONS_GEREES = 'souverain:conditions-gerees';
+const PUBLIQUE = 'souverain:publique';
+/** Route sans authentification (activation de secours) : seulement limitée en débit par adresse. */
+const Publique = (politique: Politique): MethodDecorator => SetMetadata(PUBLIQUE, politique);
+const Plateforme = (action: string, gerees: readonly Condition[] = []): MethodDecorator =>
+  applyDecorators(SetMetadata(PLATEFORME, action), SetMetadata(CONDITIONS_GEREES, gerees));
 
 export interface PrincipalPlateforme {
   readonly genre: 'plateforme';
   readonly sujet: string;
   readonly utilisateurId: string;
   readonly attributions: readonly Attribution[];
+  /** Conditions de la table des droits que la route applique elle-même (ex. hors_super_admin). */
+  readonly conditions: readonly Condition[];
 }
 
 const contextePlateforme = (r: Requete): Contexte & { plateforme: PrincipalPlateforme } => {
@@ -195,12 +204,19 @@ class Garde implements CanActivate {
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest<Requete>();
     const rep = ctx.switchToHttp().getResponse<FastifyReply>();
+    const publique = this.reflecteur.get<Politique | undefined>(PUBLIQUE, ctx.getHandler());
+    if (publique !== undefined) {
+      await this.limiter(rep, `ip:${cleAdresse(req.ip)}`, publique);
+      if (req.method !== 'GET') exigerCle(req);
+      return true;
+    }
     const action = this.reflecteur.get<string | undefined>(PLATEFORME, ctx.getHandler());
     const portee = this.reflecteur.get<Portee | undefined>(PORTEE, ctx.getHandler());
     // Route mixte (plateforme et locataire) : le genre du jeton décide ; un JWT relève toujours de la plateforme.
     const brutJwt = jeton(req.headers.authorization);
-    if (action !== undefined && (portee === undefined || (brutJwt !== undefined && VerificateurOidc.estJwt(brutJwt))))
-      return this.plateforme(req, rep, action);
+    const plateformeJeton = brutJwt !== undefined && (VerificateurOidc.estJwt(brutJwt) || brutJwt.startsWith('sec_'));
+    if (action !== undefined && (portee === undefined || plateformeJeton))
+      return this.plateforme(req, rep, action, ctx.getHandler());
     if (portee === undefined) throw new ErreurMetier('FORBIDDEN', 403, 'route sans portée déclarée');
     const brut = jeton(req.headers.authorization);
     // Sans jeton bien formé, l'appelant est limité AVANT toute requête à la base (S4-4).
@@ -234,8 +250,46 @@ class Garde implements CanActivate {
   }
 
   /** Authentification Keycloak (E-31), compte en base, droit de la table (ADM-01), débit, idempotence. */
-  private async plateforme(req: Requete, rep: FastifyReply, action: string): Promise<boolean> {
+  private async plateforme(
+    req: Requete,
+    rep: FastifyReply,
+    action: string,
+    handler: ReturnType<ExecutionContext['getHandler']>,
+  ): Promise<boolean> {
     const brut = jeton(req.headers.authorization);
+    // SEC-07 : session du compte de secours — indépendante de Keycloak ; chaque requête est auditée.
+    if (brut?.startsWith('sec_') === true) {
+      await this.limiter(rep, `ip:${cleAdresse(req.ip)}`, POLITIQUES.preAuthentification, false);
+      const s = await sessionSecours(this.config.pool, brut).catch(async (e: unknown) => {
+        await this.limiter(rep, `ip:${cleAdresse(req.ip)}`, POLITIQUES.anonyme);
+        throw e;
+      });
+      const attributions: Attribution[] = [{ role: 'super_administrateur', organisationId: null }];
+      const d = autoriser(attributions, action, { organisationId: null });
+      if (!d.permis) throw new ErreurMetier('FORBIDDEN', 403, `droit requis : ${action}`);
+      if (d.conditions.length > 0)
+        throw new ErreurMetier('APPROVAL_REQUIRED', 403, `condition requise : ${d.conditions.join(', ')}`);
+      await transaction(this.config.pool, (c) =>
+        auditer(c, {
+          auteur: `secours:${s.session}`,
+          action: 'secours.utilisation',
+          ressource: `${req.method} ${req.url.split('?')[0] ?? ''}`,
+          adresse: req.ip,
+        }),
+      );
+      req.souverain = {
+        correlation: req.souverain?.correlation ?? '',
+        plateforme: {
+          genre: 'plateforme',
+          sujet: `secours-${s.session}`,
+          utilisateurId: s.utilisateurId,
+          attributions,
+          conditions: [],
+        },
+      };
+      if (req.method !== 'GET' && req.method !== 'HEAD') exigerCle(req);
+      return true;
+    }
     if (brut === undefined || !VerificateurOidc.estJwt(brut)) {
       await this.limiter(rep, `ip:${cleAdresse(req.ip)}`, POLITIQUES.anonyme);
       throw new ErreurMetier(
@@ -269,11 +323,13 @@ class Garde implements CanActivate {
     const attributions = l.roles.map((role) => ({ role, organisationId: null }));
     const d = autoriser(attributions, action, { organisationId: null });
     if (!d.permis) throw new ErreurMetier('FORBIDDEN', 403, `droit requis : ${action}`);
-    if (d.conditions.length > 0)
-      throw new ErreurMetier('APPROVAL_REQUIRED', 403, `condition requise : ${d.conditions.join(', ')}`);
+    const gerees = this.reflecteur.get<readonly Condition[] | undefined>(CONDITIONS_GEREES, handler) ?? [];
+    const nonGerees = d.conditions.filter((c) => !gerees.includes(c));
+    if (nonGerees.length > 0)
+      throw new ErreurMetier('APPROVAL_REQUIRED', 403, `condition requise : ${nonGerees.join(', ')}`);
     req.souverain = {
       correlation: req.souverain?.correlation ?? '',
-      plateforme: { genre: 'plateforme', sujet: j.sujet, utilisateurId: l.id, attributions },
+      plateforme: { genre: 'plateforme', sujet: j.sujet, utilisateurId: l.id, attributions, conditions: d.conditions },
     };
     if (!lecture) exigerCle(req);
     return true;
@@ -883,6 +939,137 @@ class ControleurActionsOrganisation {
   }
 }
 
+/**
+ * ADM-06 : journal d'audit chaîné — consultation paginée (rang croissant) et export complet, vérifiable hors
+ * ligne : chaque ligne porte son contenu scellé et les empreintes, empreinte = SHA-256(précédente ‖ contenu).
+ * E-32 « Partiel » : un opérateur ne voit pas les entrées dont l'auteur est un super-administrateur.
+ */
+@Controller('api/v1')
+class ControleurAudit {
+  constructor(@Inject(CONFIG) private readonly config: ConfigApi) {}
+
+  /** Auteurs exclus pour la condition hors_super_admin : les comptes tenant le rôle super_administrateur. */
+  private async exclus(x: { plateforme: PrincipalPlateforme }): Promise<string[]> {
+    if (!x.plateforme.conditions.includes('hors_super_admin')) return [];
+    const r = await this.config.pool.query<{ s: string }>(
+      `SELECT 'oidc:' || u.sujet_oidc AS s FROM utilisateurs u JOIN appartenances a ON a.utilisateur_id = u.id
+        WHERE a.role = 'super_administrateur' AND a.organisation_id IS NULL`,
+    );
+    return r.rows.map((l) => l.s);
+  }
+
+  @Get('audit')
+  @Plateforme('audit.lire', ['hors_super_admin'])
+  async consulter(@Req() req: Requete, @Query() q: Record<string, unknown>): Promise<unknown> {
+    const x = contextePlateforme(req);
+    const principal = `oidc:${x.plateforme.sujet}`;
+    const d = lirePage(q, { depuis: filtres.horodatage() }, this.config.curseurs, principal, 'consulterAudit:rang');
+    const exclus = await this.exclus(x);
+    const r = await this.config.pool.query<{
+      rang: string;
+      id: string;
+      auteur: string;
+      action: string;
+      ressource: string;
+      adresse: string | null;
+      date: Date;
+      empreinte: Buffer;
+      empreinte_precedente: Buffer;
+    }>(
+      `SELECT rang, id, auteur, action, ressource, host(adresse) AS adresse, date, empreinte, empreinte_precedente
+         FROM journal_audit
+        WHERE rang IS NOT NULL AND ($1::bigint IS NULL OR rang > $1::bigint)
+          AND ($2::timestamptz IS NULL OR date >= $2::timestamptz)
+          AND NOT EXISTS (SELECT 1 FROM unnest($3::text[]) e WHERE auteur = e OR auteur LIKE e || ' (%')
+        ORDER BY rang LIMIT $4`,
+      [d.position?.[0] ?? null, d.filtre['depuis'] ?? null, exclus, d.limite + 1],
+    );
+    return construirePage(
+      r.rows,
+      d,
+      this.config.curseurs,
+      principal,
+      'consulterAudit:rang',
+      (l) => [l.rang],
+      (l) => ({
+        id: l.id,
+        auteur: l.auteur,
+        action: l.action,
+        ressource: l.ressource,
+        ...(l.adresse !== null ? { adresse: l.adresse } : {}),
+        date: horodatage(l.date),
+        empreinte: l.empreinte.toString('hex'),
+        empreintePrecedente: l.empreinte_precedente.toString('hex'),
+      }),
+    );
+  }
+
+  /** Export intégral au format NDJSON (une entrée scellée par ligne) ; l'export est lui-même audité. */
+  @Get('audit/export')
+  @Plateforme('audit.exporter')
+  async exporter(@Req() req: Requete, @Res({ passthrough: true }) rep: FastifyReply): Promise<string> {
+    const x = contextePlateforme(req);
+    const r = await this.config.pool.query<{
+      rang: string;
+      contenu_scelle: string;
+      empreinte: Buffer;
+      empreinte_precedente: Buffer;
+    }>(
+      'SELECT rang, contenu_scelle, empreinte, empreinte_precedente FROM journal_audit WHERE rang IS NOT NULL ORDER BY rang',
+    );
+    await transaction(this.config.pool, (c) =>
+      auditer(c, {
+        auteur: x.auteur,
+        action: 'audit.exporter',
+        ressource: 'journal_audit',
+        apres: { entrees: r.rows.length },
+        ...(x.adresse ? { adresse: x.adresse } : {}),
+      }),
+    );
+    void rep.header('content-type', 'application/x-ndjson; charset=utf-8');
+    void rep.header('content-disposition', 'attachment; filename="journal-audit.ndjson"');
+    return r.rows
+      .map((l) =>
+        JSON.stringify({
+          rang: Number(l.rang),
+          contenu: l.contenu_scelle,
+          empreintePrecedente: l.empreinte_precedente.toString('hex'),
+          empreinte: l.empreinte.toString('hex'),
+        }),
+      )
+      .join('\n');
+  }
+}
+
+/** SEC-07 : activation du compte de secours (Keycloak peut être indisponible). */
+@Controller('api/v1')
+class ControleurSecours {
+  constructor(@Inject(CONFIG) private readonly config: ConfigApi) {}
+
+  @Post('secours/activation')
+  @Publique(POLITIQUES.secours)
+  async activer(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    const n = validerCorps('activerSecours', corps) as { parts: string[] };
+    const r = await executerUneFois(
+      this.config.pool,
+      { organisation: 'plateforme', principal: `secours-ip:${cleAdresse(req.ip)}`, operation: 'activerSecours' },
+      req.headers['idempotency-key'] as string,
+      corps,
+      async () => {
+        const s = await activer(this.config.pool, n.parts, req.ip, (m) => {
+          this.config.journal?.('alerte', m, { adresse: req.ip });
+        });
+        return { statut: 201, reponse: { jeton: s.jeton, expireLe: horodatage(s.expireLe) } };
+      },
+    );
+    return envoyer(rep, r);
+  }
+}
+
 /** Exécutant de la tâche « crochet.essai » : nouvelle version du crochet, événement remis à lui seul. */
 export const executantEssaiCrochet = {
   executer: async (c: Client, x: Contexte, t: Tache): Promise<void> => {
@@ -926,6 +1113,8 @@ export async function creerServeur(config: ConfigApi): Promise<Serveur> {
 
   @Module({
     controllers: [
+      ControleurAudit,
+      ControleurSecours,
       ControleurPlateforme,
       ControleurActionsOrganisation,
       ControleurOrganisations,

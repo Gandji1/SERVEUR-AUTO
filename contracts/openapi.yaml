@@ -655,6 +655,57 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Extension' }
         default: { $ref: '#/components/responses/Probleme' }
+  /secours/activation:
+    post:
+      tags: [infrastructure]
+      operationId: activerSecours
+      security: []
+      description: |
+        SEC-07, E-31 §5 — activation du compte de secours scellé quand le fournisseur d'identité est
+        indisponible : 3 des 5 parts du secret. Succès : session de super-administration de 1 h, chaque
+        requête auditée, alerte émise. 5 essais puis 1 par minute et par adresse ; refus non motivé (403).
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [parts]
+              properties:
+                parts:
+                  type: array
+                  minItems: 3
+                  maxItems: 5
+                  uniqueItems: true
+                  items: { type: string, maxLength: 64 }
+      responses:
+        '201':
+          description: Session de secours ouverte (le jeton n'est rendu qu'une fois)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jeton, expireLe]
+                properties:
+                  jeton: { oneOf: [{ type: string, pattern: '^sec_[0-9a-f]{64}$' }, { const: '[masqué]' }] }
+                  expireLe: { $ref: '#/components/schemas/Horodatage' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /audit/export:
+    get:
+      tags: [audit]
+      operationId: exporterAudit
+      description: |
+        ADM-06 — export intégral du journal scellé (NDJSON, une entrée par ligne : rang, contenu, empreintes),
+        vérifiable hors ligne : empreinte = SHA-256(empreinte précédente ‖ contenu). L'export est audité.
+      responses:
+        '200':
+          description: Journal au format NDJSON
+          content:
+            application/x-ndjson:
+              schema: { type: string }
+        default: { $ref: '#/components/responses/Probleme' }
   /audit:
     get:
       tags: [audit]

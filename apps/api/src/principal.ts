@@ -19,6 +19,7 @@ import { creerOrganisation } from './domaine/organisations.js';
 import { creerPool, transaction } from './donnees/base.js';
 import { enregistrerEvenement } from './donnees/evenements.js';
 import { recontrolerExtensions } from './domaine/extensions.js';
+import { sceller } from './donnees/audit.js';
 import { purgerIdempotence } from './donnees/idempotence.js';
 import { migrer } from './donnees/migrations.js';
 import { creerServeur, type ConfigApi, type Profil } from './http/serveur.js';
@@ -145,6 +146,13 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
     });
   }, 3_600_000);
   purge.unref();
+  // ADM-06 : scellement du journal d'audit toutes les 5 s (scelleur unique, verrou consultatif en base).
+  const scellement = setInterval(() => {
+    void sceller(pool).catch((e: unknown) => {
+      config.journal?.('alerte', 'scellement du journal d’audit en échec', { nom: e instanceof Error ? e.name : '' });
+    });
+  }, 5000);
+  scellement.unref();
   // INV-02 : recontrôle quotidien des extensions existantes contre l'instantané de la racine publique.
   const recontrole = setInterval(() => {
     void recontrolerExtensions(pool, undefined, (nom) => {
@@ -156,6 +164,7 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
     adresse: `http://${hote}:${port}`,
     fermer: async () => {
       clearInterval(purge);
+      clearInterval(scellement);
       clearInterval(recontrole);
       await serveur.fermer();
       valkey?.disconnect();

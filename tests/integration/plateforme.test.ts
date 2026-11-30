@@ -396,3 +396,72 @@ describe('INV-02 — recontrôle des extensions existantes', () => {
     expect(await recontrolerExtensions(b.pool, new Set(['com']))).toEqual([]);
   });
 });
+
+describe('ADM-06 — journal d’audit consultable et exportable', () => {
+  it('ADM-06 : l’auditeur consulte le journal scellé, paginé ; l’opérateur ne voit pas les actes des super-administrateurs', async () => {
+    const { sceller } = await import('../../apps/api/src/donnees/audit.js');
+    const nom = `audit${suffixe}`;
+    expect((await requete(b.serveur, 'POST', '/api/v1/extensions', { jeton: j('sa1'), corps: { nom } })).statut).toBe(
+      201,
+    );
+    await requete(b.serveur, 'POST', '/api/v1/organizations', {
+      jeton: j('op1'),
+      corps: { nom: 'Audit opérateur', identifiant: `audop-${suffixe}` },
+    });
+    await sceller(b.pool);
+    const tout: { auteur: string; action: string; empreinte: string }[] = [];
+    let curseur: string | null = null;
+    do {
+      const r = await requete(
+        b.serveur,
+        'GET',
+        `/api/v1/audit?limite=5${curseur === null ? '' : `&curseur=${curseur}`}`,
+        { jeton: j('aud1') },
+      );
+      expect(r.statut).toBe(200);
+      tout.push(...(r.corps['elements'] as typeof tout));
+      curseur = r.corps['suivant'] as string | null;
+    } while (curseur !== null);
+    const sa = `oidc:${comptes['sa1']?.sujet ?? ''}`;
+    const op = `oidc:${comptes['op1']?.sujet ?? ''}`;
+    expect(tout.some((e) => e.auteur === sa && e.action === 'extension.creer')).toBe(true);
+    for (const e of tout) expect(e.empreinte).toMatch(/^[0-9a-f]{64}$/);
+    const vuParOp = await requete(b.serveur, 'GET', '/api/v1/audit?limite=200', { jeton: j('op1') });
+    const auteurs = (vuParOp.corps['elements'] as { auteur: string }[]).map((e) => e.auteur);
+    expect(auteurs).toContain(op);
+    expect(auteurs.some((a) => a === sa || a.startsWith(`${sa} (`))).toBe(false);
+    expect((await requete(b.serveur, 'GET', '/api/v1/audit', { jeton: j('sansrole') })).statut).toBe(403);
+  });
+
+  it('ADM-06 : l’export NDJSON se vérifie hors ligne (chaîne SHA-256) ; il est lui-même audité ; refusé à l’opérateur', async () => {
+    const { createHash } = await import('node:crypto');
+    const { sceller } = await import('../../apps/api/src/donnees/audit.js');
+    await sceller(b.pool);
+    const r = await b.serveur.app
+      .getHttpAdapter()
+      .getInstance()
+      .inject({ method: 'GET', url: '/api/v1/audit/export', headers: { authorization: `Bearer ${j('aud1')}` } });
+    expect(r.statusCode).toBe(200);
+    expect(r.headers['content-type']).toMatch(/^application\/x-ndjson/);
+    const lignes = r.body
+      .split('\n')
+      .map((l) => JSON.parse(l) as { rang: number; contenu: string; empreintePrecedente: string; empreinte: string });
+    expect(lignes.length).toBeGreaterThan(5);
+    let precedente = lignes[0]?.empreintePrecedente ?? '';
+    lignes.forEach((l, i) => {
+      expect(l.rang).toBe(i + 1);
+      expect(l.empreintePrecedente).toBe(precedente);
+      const calcule = createHash('sha256')
+        .update(Buffer.from(l.empreintePrecedente, 'hex'))
+        .update(l.contenu, 'utf8')
+        .digest('hex');
+      expect(calcule, `rang ${String(l.rang)}`).toBe(l.empreinte);
+      precedente = l.empreinte;
+    });
+    const a = await b.pool.query("SELECT 1 FROM journal_audit WHERE action = 'audit.exporter' AND auteur = $1", [
+      `oidc:${comptes['aud1']?.sujet ?? ''}`,
+    ]);
+    expect(a.rowCount).toBe(1);
+    expect((await requete(b.serveur, 'GET', '/api/v1/audit/export', { jeton: j('op1') })).statut).toBe(403);
+  });
+});

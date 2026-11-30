@@ -21,6 +21,8 @@ export const POLITIQUES = {
   anonyme: { nom: 'anonyme', capacite: 20, parSeconde: 2 },
   /** Toute requête, avant la moindre lecture en base : borne la charge des jetons forgés au bon format. */
   preAuthentification: { nom: 'pre-authentification', capacite: 1000, parSeconde: 200 },
+  /** SEC-07 : activation de secours — 5 essais, puis 1 par minute et par adresse. */
+  secours: { nom: 'secours', capacite: 5, parSeconde: 1 / 60 },
   /** Seaux de l'organisation, partagés par tous ses jetons (multiplier les jetons ne multiplie pas le débit). */
   organisationLecture: { nom: 'organisation-lecture', capacite: 300, parSeconde: 60 },
   organisationEcriture: { nom: 'organisation-ecriture', capacite: 60, parSeconde: 15 },

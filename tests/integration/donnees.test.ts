@@ -1315,3 +1315,19 @@ describe('Défauts de la huitième vérification — non-régression', () => {
     expect(r.rows[0]?.n).toBe(0);
   });
 });
+
+describe('ADM-13 — défense en profondeur (neuvième vérification)', () => {
+  it('ADM-13 : toute fonction du schéma épingle son search_path, pg_temp en dernier (fonctions futures comprises)', async () => {
+    const r = await proprietaire.query<{ f: string; config: string[] | null }>(
+      "SELECT p.proname AS f, p.proconfig AS config FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public'",
+    );
+    expect(r.rows.length).toBeGreaterThan(10);
+    const fautives = r.rows
+      .filter((l) => {
+        const sp = (l.config ?? []).find((c) => c.startsWith('search_path='));
+        return sp === undefined || !/pg_temp$/.test(sp) || sp.includes('"$user"');
+      })
+      .map((l) => l.f);
+    expect(fautives).toEqual([]);
+  });
+});
