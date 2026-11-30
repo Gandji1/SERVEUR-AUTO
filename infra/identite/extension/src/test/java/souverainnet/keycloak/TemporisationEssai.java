@@ -192,6 +192,17 @@ public final class TemporisationEssai {
     mr.maintenant += 1;
     verifier(tr.reserver(nom("eve"), "192.0.2.9"), "réservation abandonnée expirée à 30 s");
 
+    // ADM-02 et E-24 : invitation d'enrôlement — échéance future, 72 h au plus, forme stricte.
+    long t0 = 1_000_000;
+    verifier(CleObligatoire.invitationValide(Long.toString(t0 + 3600), t0), "invitation valide");
+    verifier(!CleObligatoire.invitationValide(Long.toString(t0), t0), "invitation échue à l'échéance");
+    verifier(!CleObligatoire.invitationValide(Long.toString(t0 - 1), t0), "invitation échue");
+    verifier(CleObligatoire.invitationValide(Long.toString(t0 + 72 * 3600), t0), "72 h admises");
+    verifier(!CleObligatoire.invitationValide(Long.toString(t0 + 72 * 3600 + 1), t0), "plus de 72 h refusées");
+    verifier(!CleObligatoire.invitationValide(null, t0), "absente");
+    verifier(!CleObligatoire.invitationValide("-5", t0), "forme invalide");
+    verifier(!CleObligatoire.invitationValide("1e9", t0), "forme invalide (notation)");
+
     System.out.println("ESSAIS OK " + n);
   }
 }

@@ -8,7 +8,7 @@ const realm = JSON.parse(
 ) as Record<string, unknown> & {
   authenticationFlows: {
     alias: string;
-    authenticationExecutions: { authenticator: string; requirement: string; priority: number }[];
+    authenticationExecutions: { authenticator?: string; flowAlias?: string; requirement: string; priority: number }[];
   }[];
   clients: {
     clientId: string;
@@ -25,13 +25,49 @@ describe('E-31 et ADM-02 à ADM-05 — realm plateforme de production', () => {
     expect(realm['sslRequired']).toBe('all');
     expect(realm['passwordPolicy']).toMatch(/hashAlgorithm\(argon2\)/);
     expect(realm['passwordPolicy']).toMatch(/length\(1[2-9]\)/);
-    const flux = realm.authenticationFlows.find((f) => f.alias === realm['browserFlow']);
-    const etapes = [...(flux?.authenticationExecutions ?? [])].sort((a, b) => a.priority - b.priority);
-    expect(etapes.map((e) => [e.authenticator, e.requirement])).toEqual([
+    // Niveau 1 : formulaire temporisé ; niveau 2 : clé obligatoire (enrôlement sur invitation) puis WebAuthn.
+    const etapes = (alias: string): [string | undefined, string][] =>
+      [...(realm.authenticationFlows.find((f) => f.alias === alias)?.authenticationExecutions ?? [])]
+        .sort((a, b) => a.priority - b.priority)
+        .map((e) => [e.authenticator ?? e.flowAlias, e.requirement]);
+    expect(etapes(String(realm['browserFlow']))).toEqual([
+      ['souverain-niveau-1', 'CONDITIONAL'],
+      ['souverain-niveau-2', 'CONDITIONAL'],
+    ]);
+    expect(etapes('souverain-niveau-1')).toEqual([
+      ['conditional-level-of-authentication', 'REQUIRED'],
       ['souverain-formulaire-temporise', 'REQUIRED'],
+    ]);
+    expect(etapes('souverain-niveau-2')).toEqual([
+      ['conditional-level-of-authentication', 'REQUIRED'],
+      ['souverain-cle-obligatoire', 'REQUIRED'],
       ['webauthn-authenticator', 'REQUIRED'],
     ]);
     expect(realm['webAuthnPolicyUserVerificationRequirement']).toBe('required');
+  });
+
+  it('ADM-02 et E-24 : aucun contournement du second facteur par configuration', () => {
+    const r = realm as unknown as Record<string, unknown> & {
+      clients: (Record<string, unknown> & { clientId: string })[];
+      requiredActions: { alias: string; defaultAction: boolean }[];
+      attributes: Record<string, string>;
+      authenticatorConfig: { alias: string; config: Record<string, string> }[];
+    };
+    // Aucun client ne remplace le flux navigateur ; les consoles « compte » (gestion des clés) sont fermées.
+    for (const c of r.clients) expect(c['authenticationFlowBindingOverrides'], c.clientId).toBeUndefined();
+    for (const id of ['account', 'account-console'])
+      expect(r.clients.find((c) => c.clientId === id)?.['enabled'], id).toBe(false);
+    // Pas d'enrôlement proposé d'office, pas de réinitialisation qui connecterait sans clé.
+    expect(r.requiredActions.find((a) => a.alias === 'webauthn-register')?.defaultAction).toBe(false);
+    expect(r['resetPasswordAllowed']).toBe(false);
+    expect(r['resetCredentialsFlow']).toBe(r['directGrantFlow']);
+    // Le panneau exige le niveau « cle-securite » ; chaque connexion redemande les deux facteurs.
+    expect(JSON.parse(r.attributes['acr.loa.map'] ?? '{}')).toEqual({ 'mot-de-passe': '1', 'cle-securite': '2' });
+    const panneau = r.clients.find((c) => c.clientId === 'souverain-panneau') as unknown as {
+      attributes: Record<string, string>;
+    };
+    expect(panneau.attributes['minimum.acr.value']).toBe('cle-securite');
+    for (const c of r.authenticatorConfig) expect(c.config['loa-max-age'], c.alias).toBe('0');
   });
 
   it('ADM-04 et E-32 : la protection native par compte est désactivée au profit de la temporisation par couple', () => {
@@ -49,9 +85,12 @@ describe('E-31 et ADM-02 à ADM-05 — realm plateforme de production', () => {
     expect(realm['ssoSessionMaxLifespan']).toBe(43_200);
   });
 
-  it('E-31 : un seul client, public avec PKCE S256, sans mot de passe direct ni flux implicite', () => {
-    expect(realm.clients.map((c) => c.clientId)).toEqual(['souverain-panneau']);
-    for (const c of realm.clients) {
+  it('E-31 : un seul client actif, public avec PKCE S256, sans mot de passe direct ni flux implicite', () => {
+    // Les clients par défaut de Keycloak sont déclarés pour être désactivés (« enabled: false ») ; aucun autre.
+    const actifs = realm.clients.filter((c) => (c as { enabled?: boolean }).enabled !== false);
+    expect(actifs.map((c) => c.clientId)).toEqual(['souverain-panneau']);
+    expect(realm.clients.map((c) => c.clientId).sort()).toEqual(['account', 'account-console', 'souverain-panneau']);
+    for (const c of actifs) {
       expect(c.directAccessGrantsEnabled).toBe(false);
       expect(c.implicitFlowEnabled).toBe(false);
       expect(c.attributes['pkce.code.challenge.method']).toBe('S256');

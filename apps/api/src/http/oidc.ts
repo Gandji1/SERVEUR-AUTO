@@ -239,6 +239,9 @@ export function refusProdOidc(v: VerificateurOidc): string[] {
     if (e.clients === undefined || e.clients.length === 0) r.push(`émetteur ${e.issuer} : clients admis (azp) requis`);
     if (e.acr === undefined || e.acr.length === 0)
       r.push(`émetteur ${e.issuer} : niveau d’authentification (acr) requis`);
+    // ADM-02 : un niveau atteint par le mot de passe seul (0, 1 ou « mot-de-passe ») n'ouvre jamais la plateforme.
+    else if (e.acr.some((a) => ['0', '1', 'mot-de-passe'].includes(a)))
+      r.push(`émetteur ${e.issuer} : acr sans second facteur refusé (${e.acr.join(', ')})`);
   }
   return r;
 }

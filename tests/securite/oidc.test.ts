@@ -150,5 +150,18 @@ describe('E-31 — vérification des jetons (clés réelles)', () => {
         new VerificateurOidc([{ issuer: 'http://id.essai/realms/plateforme', realm: 'plateforme', audience: 'a' }]),
       ),
     ).toHaveLength(3);
+    // ADM-02 : un niveau atteint par le seul mot de passe n'est jamais admis en production.
+    for (const acr of [['1'], ['0'], ['mot-de-passe'], ['cle-securite', '1']])
+      expect(
+        refusProdOidc(new VerificateurOidc([{ issuer: ISS, realm: 'plateforme', audience: 'a', clients: ['p'], acr }])),
+        acr.join(','),
+      ).toEqual([expect.stringContaining('acr sans second facteur')]);
+    expect(
+      refusProdOidc(
+        new VerificateurOidc([
+          { issuer: ISS, realm: 'plateforme', audience: 'a', clients: ['p'], acr: ['cle-securite'] },
+        ]),
+      ),
+    ).toEqual([]);
   });
 });

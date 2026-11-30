@@ -21,4 +21,9 @@ paths = [
   '''package-lock\.json''',
 ]
 # Faux positif vérifié le 2026-11-28 : UUID d'exemple de l'en-tête Idempotency-Key, TDR annexe E (l. 1864).
-regexes = ['''6b1f0c1e-7d0a-4c57-9d0e-3f6d2c8a1b42''']
+# Faux positif vérifié le 2026-11-30 : nom de configuration de niveau d'authentification de Keycloak (ADM-02,
+# realm « plateforme »), la clé JSON « authenticatorConfig » contenant « auth ». Ce n’est pas un secret.
+regexes = [
+  '''6b1f0c1e-7d0a-4c57-9d0e-3f6d2c8a1b42''',
+  '''^souverain-loa-[0-9]$''',
+]

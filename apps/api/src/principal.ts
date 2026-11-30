@@ -12,7 +12,8 @@
  *   SOUVERAIN_APERCU_DEMO      « oui » : sème une organisation de démonstration (dev seulement)
  *   SOUVERAIN_OIDC_EMETTEUR    émetteur Keycloak du realm plateforme (E-31 ; obligatoire en prod)
  *   SOUVERAIN_OIDC_CLES        adresse des clés publiques (facultative : interne à la grappe)
- *   SOUVERAIN_OIDC_ACR         niveaux d'authentification admis, séparés par des virgules (obligatoire en prod)
+ *   SOUVERAIN_OIDC_ACR         niveaux d'authentification admis (prod : « cle-securite », ADM-02 ; un niveau
+ *                              mot de passe seul — 0, 1, mot-de-passe — est refusé au démarrage)
  *   SOUVERAIN_PANNEAU_ORIGINE  origine du panneau (https://admin.<domaine>) : active la connexion (ADM-05)
  *   SOUVERAIN_OIDC_JETON       point d'échange du code (facultatif : interne à la grappe)
  */

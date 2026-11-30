@@ -19,6 +19,6 @@ sha256sum build/keycloak/souverainnet-keycloak.jar
 # Essais de la politique (horloge et magasin maîtrisés) : « construire.sh --essais ».
 if [ "${1:-}" = "--essais" ]; then
   mkdir -p "$T/essais"
-  javac --release 21 -Xlint:all -Werror -cp "$T/classes" -d "$T/essais" infra/identite/extension/src/test/java/souverainnet/keycloak/*.java 2>&1 | grep -v '^Picked up' || true
-  java -cp "$T/classes:$T/essais" -ea souverainnet.keycloak.TemporisationEssai 2>&1 | grep -v '^Picked up'
+  javac --release 21 -Xlint:all -Werror -cp "$T/classes:$T/lib/*" -d "$T/essais" infra/identite/extension/src/test/java/souverainnet/keycloak/*.java 2>&1 | grep -v '^Picked up' || true
+  java -cp "$T/classes:$T/essais:$T/lib/*" -ea souverainnet.keycloak.TemporisationEssai 2>&1 | grep -v '^Picked up'
 fi

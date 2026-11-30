@@ -3,7 +3,7 @@
   "enabled": true,
   "sslRequired": "all",
   "registrationAllowed": false,
-  "resetPasswordAllowed": true,
+  "resetPasswordAllowed": false,
   "rememberMe": false,
   "loginWithEmailAllowed": false,
   "duplicateEmailsAllowed": false,
@@ -25,22 +25,77 @@
       "name": "Webauthn Register",
       "providerId": "webauthn-register",
       "enabled": true,
-      "defaultAction": true,
+      "defaultAction": false,
       "priority": 10
     }
   ],
   "authenticationFlows": [
     {
       "alias": "souverain-navigateur",
-      "description": "ADM-02, ADM-04, E-31, E-32 : formulaire temporisé puis clé de sécurité WebAuthn obligatoire",
+      "description": "ADM-02, ADM-04, E-31, E-32 : niveau 1 mot de passe (formulaire temporisé), niveau 2 clé de sécurité WebAuthn ; le panneau exige le niveau 2",
       "providerId": "basic-flow",
       "topLevel": true,
       "builtIn": false,
       "authenticationExecutions": [
         {
-          "authenticator": "souverain-formulaire-temporise",
+          "flowAlias": "souverain-niveau-1",
+          "requirement": "CONDITIONAL",
+          "priority": 10,
+          "authenticatorFlow": true,
+          "userSetupAllowed": false
+        },
+        {
+          "flowAlias": "souverain-niveau-2",
+          "requirement": "CONDITIONAL",
+          "priority": 20,
+          "authenticatorFlow": true,
+          "userSetupAllowed": false
+        }
+      ]
+    },
+    {
+      "alias": "souverain-niveau-1",
+      "description": "Niveau 1 : identifiant et mot de passe (temporisation E-32)",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "conditional-level-of-authentication",
+          "authenticatorConfig": "souverain-loa-1",
           "requirement": "REQUIRED",
           "priority": 10,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "souverain-formulaire-temporise",
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        }
+      ]
+    },
+    {
+      "alias": "souverain-niveau-2",
+      "description": "Niveau 2 : clé de sécurité WebAuthn ; un compte sans clé n'en enregistre une que sur invitation (E-24)",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "conditional-level-of-authentication",
+          "authenticatorConfig": "souverain-loa-2",
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "souverain-cle-obligatoire",
+          "requirement": "REQUIRED",
+          "priority": 15,
           "authenticatorFlow": false,
           "userSetupAllowed": false
         },
@@ -80,7 +135,9 @@
       "serviceAccountsEnabled": false,
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "+"
+        "post.logout.redirect.uris": "+",
+        "minimum.acr.value": "cle-securite",
+        "default.acr.values": "cle-securite"
       },
       "redirectUris": ["https://admin.${DOMAINE_PLATEFORME}/connexion/retour"],
       "webOrigins": ["+"],
@@ -95,6 +152,47 @@
           }
         }
       ]
+    },
+    {
+      "clientId": "account",
+      "enabled": false
+    },
+    {
+      "clientId": "account-console",
+      "enabled": false
     }
-  ]
+  ],
+  "resetCredentialsFlow": "souverain-refus-direct",
+  "attributes": {
+    "acr.loa.map": "{\"mot-de-passe\": \"1\", \"cle-securite\": \"2\"}"
+  },
+  "authenticatorConfig": [
+    {
+      "alias": "souverain-loa-1",
+      "config": {
+        "loa-condition-level": "1",
+        "loa-max-age": "0"
+      }
+    },
+    {
+      "alias": "souverain-loa-2",
+      "config": {
+        "loa-condition-level": "2",
+        "loa-max-age": "0"
+      }
+    }
+  ],
+  "components": {
+    "org.keycloak.userprofile.UserProfileProvider": [
+      {
+        "providerId": "declarative-user-profile",
+        "subComponents": {},
+        "config": {
+          "kc.user.profile.config": [
+            "{\"attributes\": [{\"name\": \"username\", \"displayName\": \"${username}\", \"validations\": {\"length\": {\"min\": 3, \"max\": 255}, \"username-prohibited-characters\": {}, \"up-username-not-idn-homograph\": {}}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}, \"multivalued\": false}, {\"name\": \"email\", \"displayName\": \"${email}\", \"validations\": {\"email\": {}, \"length\": {\"max\": 255}}, \"required\": {\"roles\": [\"user\"]}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}, \"multivalued\": false}, {\"name\": \"firstName\", \"displayName\": \"${firstName}\", \"validations\": {\"length\": {\"max\": 255}, \"person-name-prohibited-characters\": {}}, \"required\": {\"roles\": [\"user\"]}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}, \"multivalued\": false}, {\"name\": \"lastName\", \"displayName\": \"${lastName}\", \"validations\": {\"length\": {\"max\": 255}, \"person-name-prohibited-characters\": {}}, \"required\": {\"roles\": [\"user\"]}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}, \"multivalued\": false}, {\"name\": \"souverain_enrolement_jusqua\", \"displayName\": \"Invitation d'enrôlement (échéance, secondes epoch)\", \"validations\": {\"pattern\": {\"pattern\": \"^[0-9]{1,12}$\", \"error-message\": \"échéance invalide\"}}, \"permissions\": {\"view\": [\"admin\"], \"edit\": [\"admin\"]}, \"multivalued\": false}], \"groups\": [{\"name\": \"user-metadata\", \"displayHeader\": \"User metadata\", \"displayDescription\": \"Attributes, which refer to user metadata\"}]}"
+          ]
+        }
+      }
+    ]
+  }
 }
