@@ -4,6 +4,7 @@
  * client (tâche 202 exécutée), sessions, déconnexion. Panneau et API partagent l'origine, comme derrière le
  * mandataire inverse de production.
  */
+import AxeBuilder from '@axe-core/playwright';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -251,6 +252,35 @@ describe('T1-10 et ADM-05 — panneau de production sur l’API réelle', () => 
     await page.fill('#client-nom', 'Coopérative des Pêcheurs');
     await page.click('button:text("Créer le client")');
     await expect.poll(() => page.locator('[role="alert"]').textContent()).toContain('déjà pris');
+    await page.close();
+  }, 120_000);
+
+  it('ADM-07 : panneau de production — suppression confirmée par le nom exact, au clavier, sans violation d’accessibilité', async () => {
+    const page = await seConnecter();
+    await page.goto(`${origine}/#/clients`);
+    await page.fill('#client-nom', 'Client à supprimer');
+    await page.keyboard.press('Enter');
+    const ligne = page.locator('tr', { has: page.locator('th', { hasText: 'Client à supprimer' }) });
+    await ligne.waitFor({ timeout: 15_000 });
+    const violations = (await new AxeBuilder({ page }).analyze()).violations.filter((v) =>
+      ['serious', 'critical'].includes(v.impact ?? ''),
+    );
+    expect(violations.map((v) => v.id)).toEqual([]);
+    await ligne.getByRole('button', { name: 'Supprimer' }).click();
+    const dialogue = page.getByRole('dialog');
+    const confirmer = dialogue.getByRole('button', { name: 'Confirmer' });
+    await dialogue.getByRole('textbox').fill('client-a-supprime');
+    expect(await confirmer.isDisabled()).toBe(true);
+    await dialogue.getByRole('textbox').fill('client-a-supprimer');
+    await confirmer.click();
+    // E-32 §4 : suppression d'un locataire à double approbation — refus lisible en français, rien n'est supprimé.
+    await expect
+      .poll(() => page.locator('[role="alert"]').allInnerTexts(), { timeout: 15_000 })
+      .toContainEqual(expect.stringContaining('approbation supplémentaire'));
+    const etat = await b.pool.query<{ etat: string }>(
+      "SELECT etat FROM organisations WHERE identifiant = 'client-a-supprimer'",
+    );
+    expect(etat.rows[0]?.etat).toBe('ACTIVE');
     await page.close();
   }, 120_000);
 
