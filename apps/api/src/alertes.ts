@@ -62,8 +62,8 @@ export function alerteurHttp(url: string, o: OptionsAlertes = {}): { envoyer: Jo
 
 /**
  * SEC-07 — remise SYNCHRONE d'une alerte (une tentative) : lève une erreur si les astreintes ne l'ont pas
- * acceptée. Utilisée par le publieur pour les événements secours.* de la file sortante : l'événement n'est
- * marqué publié qu'après accusé de réception, donc l'alerte survit à une panne du récepteur ou du processus.
+ * acceptée. Utilisée par le consommateur remettreAlertesSecours : l'alerte n'est marquée remise qu'après accusé
+ * de réception, donc elle survit à une panne du récepteur ou du processus.
  */
 export async function remettreAlerte(url: string, message: string, champs: Record<string, unknown>): Promise<void> {
   const r = await fetch(url, {

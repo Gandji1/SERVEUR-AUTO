@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { remettreAlertesSecours } from '../../apps/api/src/alertes.js';
 import { creerOrganisation } from '../../apps/api/src/domaine/organisations.js';
 import { transaction } from '../../apps/api/src/donnees/base.js';
-import { publier } from '../../apps/api/src/donnees/evenements.js';
+import { enregistrerEvenement, publier } from '../../apps/api/src/donnees/evenements.js';
 import { adresseAstreintes, demarrer } from '../../apps/api/src/principal.js';
 import { baseDeTest } from './base.js';
 import { banc, requete } from './api-base.js';
@@ -23,12 +23,20 @@ let recepteur: Server;
 let url = '';
 const recus: Record<string, unknown>[] = [];
 let echecsAvant = 0;
+let delaiReponseMs = 0;
 
 beforeAll(async () => {
   recepteur = createServer((req, rep) => {
     let corps = '';
     req.on('data', (m: Buffer) => (corps += m.toString()));
     req.on('end', () => {
+      if (delaiReponseMs > 0) {
+        setTimeout(() => {
+          recus.push(JSON.parse(corps) as Record<string, unknown>);
+          rep.writeHead(204).end();
+        }, delaiReponseMs);
+        return;
+      }
       if (echecsAvant > 0) {
         echecsAvant--;
         rep.writeHead(500).end();
@@ -194,7 +202,10 @@ describe('SEC-07 — canal d’alerte vers les astreintes', () => {
           { timeout: 15_000 },
         )
         .toBe(1);
-      expect((await base.pool.query('SELECT 1 FROM alertes_remises')).rowCount).toBe(1);
+      // Le récepteur reçoit avant la validation du marquage : on attend la ligne (sans délai arbitraire).
+      await expect
+        .poll(async () => (await base.pool.query('SELECT 1 FROM alertes_remises')).rowCount, { timeout: 15_000 })
+        .toBe(1);
       // Ancre : attendre un segment, puis l'amputer sur le « site de sauvegarde » → alerte.
       await expect.poll(() => readdirSync(dossier).length, { timeout: 15_000 }).toBeGreaterThan(0);
       for (const f of readdirSync(dossier)) rmSync(join(dossier, f));
@@ -206,6 +217,44 @@ describe('SEC-07 — canal d’alerte vers les astreintes', () => {
       await s.fermer();
       await base.fermer();
       rmSync(dossier, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('SEC-07 : tours décalés et récepteur lent — chaque alerte remise une seule fois (revérification avant envoi)', async () => {
+    recus.length = 0;
+    const b = await banc();
+    try {
+      const ids: string[] = [];
+      for (let i = 0; i < 30; i++)
+        ids.push(
+          await transaction(b.pool, (c) =>
+            enregistrerEvenement(c, {
+              agregatType: 'secours',
+              agregatId: randomUUID().replace(/^(.{14})./, '$17'),
+              version: 1,
+              type: 'secours.essai',
+              donnees: { rang: i },
+              correlation: 'essai',
+            }),
+          ),
+        );
+      delaiReponseMs = 20;
+      const tours: Promise<number>[] = [];
+      for (let t = 0; t < 12; t++) {
+        tours.push(remettreAlertesSecours(b.pool, url));
+        await new Promise((ok) => setTimeout(ok, 20));
+      }
+      expect((await Promise.all(tours)).reduce((a, x) => a + x, 0)).toBe(30);
+      const parEvenement = new Map<string, number>();
+      for (const x of recus) {
+        const id = String((x['champs'] as Record<string, unknown>)['evenement']);
+        parEvenement.set(id, (parEvenement.get(id) ?? 0) + 1);
+      }
+      for (const id of ids) expect(parEvenement.get(id), id).toBe(1);
+      expect((await b.pool.query('SELECT 1 FROM alertes_remises')).rowCount).toBe(30);
+    } finally {
+      delaiReponseMs = 0;
+      await b.fermer();
     }
   }, 120_000);
 });
