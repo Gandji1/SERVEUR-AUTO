@@ -22,6 +22,8 @@ let retour: Server;
 let admin = '';
 let navigateur: Browser;
 const mdp = `Aa1-${randomBytes(12).toString('hex')}`;
+// E-24 §1 : code d'invitation à usage unique remis hors bande ; Keycloak n'en garde que l'empreinte.
+const codeInvitation = randomBytes(16).toString('hex');
 
 async function adminJson(chemin: string, methode = 'GET', corps?: unknown): Promise<unknown> {
   const r = await fetch(`${KC}/admin/realms${chemin}`, {
@@ -44,7 +46,12 @@ async function creerCompte(login: string, invitation: boolean): Promise<void> {
     lastName: login,
     // E-24 §1 : invitation d'enrôlement posée par un administrateur (72 h au plus ; ici 1 h).
     ...(invitation
-      ? { attributes: { souverain_enrolement_jusqua: [String(Math.floor(Date.now() / 1000) + 3600)] } }
+      ? {
+          attributes: {
+            souverain_enrolement_jusqua: [String(Math.floor(Date.now() / 1000) + 3600)],
+            souverain_enrolement_empreinte: [createHash('sha256').update(codeInvitation).digest('hex')],
+          },
+        }
       : {}),
     credentials: [{ type: 'password', value: mdp, temporary: false }],
   });
@@ -80,6 +87,7 @@ beforeAll(async () => {
   await adminJson('', 'POST', { ...prod, realm: REALM, sslRequired: 'none' });
   await creerCompte('enrole', true);
   await creerCompte('sanscle', false);
+  await creerCompte('invite2', true);
   navigateur = await chromium.launch({ args: ['--no-proxy-server'] });
 }, 120_000);
 afterAll(async () => {
@@ -174,7 +182,14 @@ describe('ADM-02 et E-31 — second facteur obligatoire (clé de sécurité), pa
     const d = demande();
     await page.goto(d.url);
     await motDePasse(page, 'enrole');
-    // Enrôlement sur invitation : la clé virtuelle s'enregistre, puis l'invitation est retirée.
+    // Enrôlement sur invitation : un faux code est refusé ; le bon code ouvre l'enregistrement de la clé.
+    await page.waitForSelector('#souverain-invitation-form', { timeout: 20_000 });
+    await page.fill('#codeInvitation', 'faux-code');
+    await page.click('#kc-login');
+    await page.waitForSelector('#souverain-invitation-form', { timeout: 20_000 });
+    expect(await page.locator('#registerWebAuthn').count()).toBe(0);
+    await page.fill('#codeInvitation', codeInvitation);
+    await page.click('#kc-login');
     await page.waitForSelector('#registerWebAuthn', { timeout: 20_000 });
     await page.click('#registerWebAuthn');
     // E-24 §2 : codes de secours à usage unique remis à l'enrôlement, affichés une seule fois.
@@ -203,6 +218,7 @@ describe('ADM-02 et E-31 — second facteur obligatoire (clé de sécurité), pa
       attributes?: Record<string, string[]>;
     }[];
     expect(u[0]?.attributes?.['souverain_enrolement_jusqua']).toBeUndefined();
+    expect(u[0]?.attributes?.['souverain_enrolement_empreinte']).toBeUndefined();
     await page.close();
   }, 120_000);
 
@@ -274,6 +290,38 @@ describe('ADM-02 et E-31 — second facteur obligatoire (clé de sécurité), pa
     expect(code).toBe(false);
     await page.close();
   }, 60_000);
+
+  it('ADM-02 : contournement par un autre client ou un niveau inférieur — aucun enrôlement sans code', async () => {
+    // Clients actifs du realm RÉELLEMENT importé : le panneau, le collecteur (compte de service), realm-management.
+    const clients = (await adminJson(`/${REALM}/clients`)) as { clientId: string; enabled: boolean }[];
+    expect(
+      clients
+        .filter((c) => c.enabled)
+        .map((c) => c.clientId)
+        .sort(),
+    ).toEqual(['realm-management', 'souverain-collecteur-audit', 'souverain-panneau']);
+    // Console d'administration du realm (créée par Keycloak) : désactivée.
+    const page = await pageAvecCle();
+    await page.goto(
+      `${KC}/realms/${REALM}/protocol/openid-connect/auth?client_id=security-admin-console&response_type=code&scope=openid&redirect_uri=${encodeURIComponent(`${KC}/admin/${REALM}/console/`)}`,
+    );
+    expect(await page.locator('#kc-form-login').count()).toBe(0);
+    // Panneau, niveau « mot-de-passe » et enrôlement demandé : compte sans clé ni code → refusé ; compte invité
+    // → page du code d'invitation, jamais l'enregistrement direct.
+    for (const [login, attendu] of [
+      ['sanscle', 'refus'],
+      ['invite2', 'code'],
+    ] as const) {
+      const d = demande('mot-de-passe');
+      await page.goto(`${d.url}&kc_action=webauthn-register`);
+      await motDePasse(page, login);
+      await page.waitForLoadState('networkidle');
+      expect(await page.locator('#registerWebAuthn').count(), login).toBe(0);
+      if (attendu === 'code') expect(await page.locator('#souverain-invitation-form').count()).toBe(1);
+      else expect(await page.locator('body').innerText()).toMatch(/invitation d’enrôlement|enrolment invitation/i);
+    }
+    await page.close();
+  }, 120_000);
 
   it('E-31 : l’API refuse un jeton dont le niveau n’est pas « cle-securite »', async () => {
     const v = new VerificateurOidc([

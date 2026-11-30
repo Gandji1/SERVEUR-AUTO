@@ -16,8 +16,8 @@ import org.keycloak.provider.ProviderConfigProperty;
 
 /**
  * ADM-02, ADM-03, E-24 — alternative « enrôlement sur invitation » du second facteur (clé OU code de secours) :
- * offerte seulement à un compte SANS clé (configuredFor), elle ne réussit que si l'invitation est valide ; les
- * actions d'enrôlement (clé, codes) posées par {@link CleObligatoire} s'exécutent ensuite. Un compte qui a une
+ * offerte seulement à un compte SANS clé (configuredFor), elle ne réussit que si {@link CleObligatoire} a vérifié
+ * et consommé le code d'invitation dans cette connexion ; les actions d'enrôlement (clé, codes) suivent. Un compte qui a une
  * clé ne la voit jamais (ni dans « essayer autrement »).
  */
 public final class EnrolementInvite implements Authenticator, AuthenticatorFactory {
@@ -25,11 +25,8 @@ public final class EnrolementInvite implements Authenticator, AuthenticatorFacto
 
   @Override
   public void authenticate(AuthenticationFlowContext contexte) {
-    UserModel u = contexte.getUser();
-    if (u != null
-        && !u.credentialManager().isConfiguredFor(WebAuthnCredentialModel.TYPE_TWOFACTOR)
-        && CleObligatoire.invitationValide(u.getFirstAttribute(CleObligatoire.INVITATION), System.currentTimeMillis() / 1000))
-      contexte.success();
+    // Seulement après vérification du code d'invitation dans CETTE connexion (CleObligatoire).
+    if ("oui".equals(contexte.getAuthenticationSession().getAuthNote(CleObligatoire.NOTE))) contexte.success();
     else contexte.failure(AuthenticationFlowError.ACCESS_DENIED);
   }
 
@@ -45,8 +42,7 @@ public final class EnrolementInvite implements Authenticator, AuthenticatorFacto
 
   @Override
   public boolean configuredFor(KeycloakSession session, RealmModel realm, UserModel user) {
-    return !user.credentialManager().isConfiguredFor(WebAuthnCredentialModel.TYPE_TWOFACTOR)
-        && user.getFirstAttribute(CleObligatoire.INVITATION) != null;
+    return !user.credentialManager().isConfiguredFor(WebAuthnCredentialModel.TYPE_TWOFACTOR);
   }
 
   @Override

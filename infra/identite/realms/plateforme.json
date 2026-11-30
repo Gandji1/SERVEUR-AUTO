@@ -63,7 +63,7 @@
     },
     {
       "alias": "souverain-niveau-1",
-      "description": "Niveau 1 : identifiant et mot de passe (temporisation E-32)",
+      "description": "Niveau 1 : identifiant et mot de passe (temporisation E-32), puis clé obligatoire ou code d'invitation (aucun enrôlement par mot de passe seul, quel que soit le client)",
       "providerId": "basic-flow",
       "topLevel": false,
       "builtIn": false,
@@ -80,6 +80,13 @@
           "authenticator": "souverain-formulaire-temporise",
           "requirement": "REQUIRED",
           "priority": 20,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "souverain-cle-obligatoire",
+          "requirement": "REQUIRED",
+          "priority": 30,
           "authenticatorFlow": false,
           "userSetupAllowed": false
         }
@@ -213,6 +220,18 @@
       "defaultClientScopes": ["kc-admin-api"],
       "optionalClientScopes": [],
       "fullScopeAllowed": false
+    },
+    {
+      "clientId": "security-admin-console",
+      "enabled": false
+    },
+    {
+      "clientId": "admin-cli",
+      "enabled": false
+    },
+    {
+      "clientId": "broker",
+      "enabled": false
     }
   ],
   "resetCredentialsFlow": "souverain-refus-direct",
@@ -242,7 +261,7 @@
         "subComponents": {},
         "config": {
           "kc.user.profile.config": [
-            "{\"attributes\": [{\"name\": \"username\", \"displayName\": \"${username}\", \"validations\": {\"length\": {\"min\": 3, \"max\": 255}, \"username-prohibited-characters\": {}, \"up-username-not-idn-homograph\": {}}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}, \"multivalued\": false}, {\"name\": \"email\", \"displayName\": \"${email}\", \"validations\": {\"email\": {}, \"length\": {\"max\": 255}}, \"required\": {\"roles\": [\"user\"]}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}, \"multivalued\": false}, {\"name\": \"firstName\", \"displayName\": \"${firstName}\", \"validations\": {\"length\": {\"max\": 255}, \"person-name-prohibited-characters\": {}}, \"required\": {\"roles\": [\"user\"]}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}, \"multivalued\": false}, {\"name\": \"lastName\", \"displayName\": \"${lastName}\", \"validations\": {\"length\": {\"max\": 255}, \"person-name-prohibited-characters\": {}}, \"required\": {\"roles\": [\"user\"]}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}, \"multivalued\": false}, {\"name\": \"souverain_enrolement_jusqua\", \"displayName\": \"Invitation d'enrôlement (échéance, secondes epoch)\", \"validations\": {\"pattern\": {\"pattern\": \"^[0-9]{1,12}$\", \"error-message\": \"échéance invalide\"}}, \"permissions\": {\"view\": [\"admin\"], \"edit\": [\"admin\"]}, \"multivalued\": false}], \"groups\": [{\"name\": \"user-metadata\", \"displayHeader\": \"User metadata\", \"displayDescription\": \"Attributes, which refer to user metadata\"}]}"
+            "{\"attributes\": [{\"name\": \"username\", \"displayName\": \"${username}\", \"validations\": {\"length\": {\"min\": 3, \"max\": 255}, \"username-prohibited-characters\": {}, \"up-username-not-idn-homograph\": {}}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}, \"multivalued\": false}, {\"name\": \"email\", \"displayName\": \"${email}\", \"validations\": {\"email\": {}, \"length\": {\"max\": 255}}, \"required\": {\"roles\": [\"user\"]}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}, \"multivalued\": false}, {\"name\": \"firstName\", \"displayName\": \"${firstName}\", \"validations\": {\"length\": {\"max\": 255}, \"person-name-prohibited-characters\": {}}, \"required\": {\"roles\": [\"user\"]}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}, \"multivalued\": false}, {\"name\": \"lastName\", \"displayName\": \"${lastName}\", \"validations\": {\"length\": {\"max\": 255}, \"person-name-prohibited-characters\": {}}, \"required\": {\"roles\": [\"user\"]}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}, \"multivalued\": false}, {\"name\": \"souverain_enrolement_jusqua\", \"displayName\": \"Invitation d'enrôlement (échéance, secondes epoch)\", \"validations\": {\"pattern\": {\"pattern\": \"^[0-9]{1,12}$\", \"error-message\": \"échéance invalide\"}}, \"permissions\": {\"view\": [\"admin\"], \"edit\": [\"admin\"]}, \"multivalued\": false}, {\"name\": \"souverain_enrolement_empreinte\", \"displayName\": \"Empreinte du code d'invitation (SHA-256)\", \"validations\": {\"pattern\": {\"pattern\": \"^[0-9a-f]{64}$\", \"error-message\": \"empreinte invalide\"}}, \"permissions\": {\"view\": [\"admin\"], \"edit\": [\"admin\"]}, \"multivalued\": false}], \"groups\": [{\"name\": \"user-metadata\", \"displayHeader\": \"User metadata\", \"displayDescription\": \"Attributes, which refer to user metadata\"}]}"
           ]
         }
       }

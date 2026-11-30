@@ -34,9 +34,12 @@ describe('E-31 et ADM-02 à ADM-05 — realm plateforme de production', () => {
       ['souverain-niveau-1', 'CONDITIONAL'],
       ['souverain-niveau-2', 'CONDITIONAL'],
     ]);
+    // Le contrôle « clé ou code d'invitation » suit le mot de passe dès le niveau 1 : aucun client ni niveau
+    // demandé n'atteint un enrôlement par le seul mot de passe.
     expect(etapes('souverain-niveau-1')).toEqual([
       ['conditional-level-of-authentication', 'REQUIRED'],
       ['souverain-formulaire-temporise', 'REQUIRED'],
+      ['souverain-cle-obligatoire', 'REQUIRED'],
     ]);
     expect(etapes('souverain-niveau-2')).toEqual([
       ['conditional-level-of-authentication', 'REQUIRED'],
@@ -61,7 +64,7 @@ describe('E-31 et ADM-02 à ADM-05 — realm plateforme de production', () => {
     };
     // Aucun client ne remplace le flux navigateur ; les consoles « compte » (gestion des clés) sont fermées.
     for (const c of r.clients) expect(c['authenticationFlowBindingOverrides'], c.clientId).toBeUndefined();
-    for (const id of ['account', 'account-console'])
+    for (const id of ['account', 'account-console', 'security-admin-console', 'admin-cli', 'broker'])
       expect(r.clients.find((c) => c.clientId === id)?.['enabled'], id).toBe(false);
     // Pas d'enrôlement proposé d'office, pas de réinitialisation qui connecterait sans clé.
     expect(r.requiredActions.find((a) => a.alias === 'webauthn-register')?.defaultAction).toBe(false);
@@ -98,6 +101,9 @@ describe('E-31 et ADM-02 à ADM-05 — realm plateforme de production', () => {
     expect(realm.clients.map((c) => c.clientId).sort()).toEqual([
       'account',
       'account-console',
+      'admin-cli',
+      'broker',
+      'security-admin-console',
       'souverain-collecteur-audit',
       'souverain-panneau',
     ]);

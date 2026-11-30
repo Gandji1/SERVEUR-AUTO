@@ -532,7 +532,11 @@ describe('ADM-01 — matrice rôles × routes de la plateforme, éprouvée contr
         if (!d.permis) expect([rep.statut, code], `${compte} doit être refusé`).toEqual([403, 'FORBIDDEN']);
         else if (d.conditions.some((c) => !r.conditionsGerees.includes(c)))
           expect([rep.statut, code], `${compte} : approbation requise`).toEqual([403, 'APPROVAL_REQUIRED']);
-        else expect(rep.statut, `${compte} doit passer la garde (${String(code)})`).not.toBe(403);
+        else {
+          // Passé la garde : ni refus de droit, ni panne (un 5xx masquerait un défaut).
+          expect(rep.statut, `${compte} doit passer la garde (${String(code)})`).not.toBe(403);
+          expect(rep.statut, `${compte} : réponse ${String(code)}`).toBeLessThan(500);
+        }
       }
     });
 });

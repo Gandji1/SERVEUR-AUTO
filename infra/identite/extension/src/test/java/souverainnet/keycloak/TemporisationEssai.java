@@ -203,6 +203,15 @@ public final class TemporisationEssai {
     verifier(!CleObligatoire.invitationValide("-5", t0), "forme invalide");
     verifier(!CleObligatoire.invitationValide("1e9", t0), "forme invalide (notation)");
 
+    // E-24 §1 : code d'invitation comparé à son empreinte (espaces de bord ignorés), forme stricte.
+    String h = "8998d7e8d3a5b5c57fca50fe2c349bd7f5d32398d8a308c134cba76da43b8a0c";
+    verifier(CleObligatoire.codeConforme("code-essai-42", h), "code conforme");
+    verifier(CleObligatoire.codeConforme("  code-essai-42 ", h), "espaces de bord ignorés");
+    verifier(!CleObligatoire.codeConforme("code-essai-43", h), "autre code refusé");
+    verifier(!CleObligatoire.codeConforme(null, h), "code absent refusé");
+    verifier(!CleObligatoire.codeConforme("code-essai-42", "abc"), "empreinte mal formée refusée");
+    verifier(!CleObligatoire.codeConforme("code-essai-42", null), "empreinte absente refusée");
+
     System.out.println("ESSAIS OK " + n);
   }
 }

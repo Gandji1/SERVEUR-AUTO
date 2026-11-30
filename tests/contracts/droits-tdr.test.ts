@@ -214,6 +214,11 @@ const TDR: readonly (readonly [string, string, Partial<Record<Role, Attendu>>])[
     },
   ],
   ['Demander une sortie', 'sortie.demander', { proprietaire: 'oui' }],
+  // Cellules « Lire » de l'auditeur (TDR §4 : lecture seule) et journaux du développeur (sur délégation, E-32 §3).
+  ['Applications (Aud : lire)', 'application.lire', { auditeur: 'oui' }],
+  ['Abus (Aud : lire)', 'abus.lire', { auditeur: 'oui' }],
+  ['Sorties (Aud : lire)', 'sortie.lire', { auditeur: 'oui' }],
+  ['Journaux d’application', 'application.journaux', { auditeur: 'non', developpeur: ['delegation'] }],
 ];
 
 describe('ADM-01 — table des droits conforme au TDR §4 (oracle écrit à la main)', () => {
