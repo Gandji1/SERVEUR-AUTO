@@ -121,6 +121,49 @@ export async function sceller(proprietaire: pg.Pool): Promise<string[]> {
   return parts;
 }
 
+/**
+ * Cérémonie complète (docs/securite/secours.md) : 5 détenteurs distincts ; nouveau scellement (les anciennes parts
+ * cessent de valoir) ; toute session de secours ouverte est révoquée ; chaque part est remise à SON détenteur
+ * par `remettre`, puis oubliée ; la cérémonie est auditée (nombre et libellés des détenteurs, jamais les parts).
+ */
+export async function ceremonie(
+  proprietaire: pg.Pool,
+  detenteurs: readonly string[],
+  remettre: (detenteur: string, part: string, rang: number) => Promise<void>,
+): Promise<void> {
+  const noms = detenteurs.map((d) => d.trim());
+  if (noms.length !== PARTS || new Set(noms).size !== PARTS || noms.some((d) => !/^[\p{L}\p{N} ._'-]{2,80}$/u.test(d)))
+    throw new Error(`cérémonie : ${String(PARTS)} détenteurs distincts requis (libellés de 2 à 80 caractères)`);
+  const parts = await sceller(proprietaire);
+  await transaction(proprietaire, async (c) => {
+    const ouvertes = await c.query<{ id: string; version: string }>(
+      'SELECT id, version FROM sessions_secours WHERE revoque_le IS NULL FOR UPDATE',
+    );
+    for (const o of ouvertes.rows) {
+      const version = Number(o.version) + 1;
+      await c.query('UPDATE sessions_secours SET revoque_le = now(), version = $2 WHERE id = $1', [o.id, version]);
+      await enregistrerEvenement(c, {
+        agregatType: 'secours',
+        agregatId: o.id,
+        version,
+        type: 'secours.revoque',
+        donnees: { motif: 'nouveau scellement' },
+        correlation: o.id.replaceAll('-', ''),
+      });
+    }
+    await auditer(c, {
+      auteur: 'ceremonie',
+      action: 'secours.scelle',
+      ressource: 'compte_secours',
+      apres: { detenteurs: noms, seuil: SEUIL, sessionsRevoquees: ouvertes.rowCount ?? 0 },
+    });
+  });
+  for (const [i, d] of noms.entries()) {
+    await remettre(d, parts[i] ?? '', i + 1);
+    parts[i] = '';
+  }
+}
+
 const empreinteSession = (j: string): Buffer => createHash('sha256').update(j, 'utf8').digest();
 
 /**

@@ -5,7 +5,15 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { partager, partDepuisTexte, partEnTexte, reconstituer, sceller } from '../../apps/api/src/domaine/secours.js';
+import {
+  ceremonie,
+  partager,
+  partDepuisTexte,
+  partEnTexte,
+  reconstituer,
+  sceller,
+} from '../../apps/api/src/domaine/secours.js';
+import { lancer } from '../../apps/api/src/outils/ceremonie-secours.js';
 import { banc, requete, type Banc } from './api-base.js';
 
 const graine = Number(process.env['FC_SEED']);
@@ -96,7 +104,12 @@ describe('SEC-07 et E-31 — activation sans fournisseur d’identité', () => {
   it('SEC-07 : 2 parts, une part altérée ou une part dupliquée — refus non motivé, audité, alerte', async () => {
     await b.viderDebit();
     const avant = alertes.length;
-    const alteree = (parts[1] ?? '').replace(/.$/, (c) => (c === 'A' ? 'B' : 'A'));
+    // Caractère du MILIEU : ses 6 bits portent des données (le dernier caractère base64url de 32 octets n'en
+    // porte que 4 ; y changer un bit de remplissage laisserait la part intacte).
+    const p1 = parts[1] ?? '';
+    const pos = p1.lastIndexOf('-') + 20;
+    const alteree = p1.slice(0, pos) + (p1[pos] === 'A' ? 'Q' : 'A') + p1.slice(pos + 1);
+    expect(partDepuisTexte(alteree).equals(partDepuisTexte(p1))).toBe(false);
     for (const p of [
       [parts[0] ?? '', parts[1] ?? ''],
       [parts[0] ?? '', alteree, parts[3] ?? ''],
@@ -139,5 +152,62 @@ describe('SEC-07 et E-31 — activation sans fournisseur d’identité', () => {
     expect((await requete(b.serveur, 'GET', '/api/v1/extensions', { jeton: `sec_${'0'.repeat(64)}` })).statut).toBe(
       401,
     );
+  });
+});
+
+// Dernier bloc du fichier : la cérémonie rescelle le compte (les parts du début cessent de valoir).
+describe('SEC-07 — cérémonie de scellement (docs/securite/secours.md)', () => {
+  it('SEC-07 : 5 détenteurs distincts exigés ; aucune écriture si la liste est invalide', async () => {
+    const avant = await b.proprietaire.query<{ scelle_le: Date }>('SELECT scelle_le FROM compte_secours');
+    for (const d of [
+      ['A1', 'B2', 'C3', 'D4'],
+      ['A1', 'B2', 'C3', 'D4', 'A1'],
+      ['A1', 'B2', 'C3', 'D4', ''],
+      ['A1', 'B2', 'C3', 'D4', 'E5', 'F6'],
+    ])
+      await expect(ceremonie(b.proprietaire, d, () => Promise.resolve())).rejects.toThrow('5 détenteurs distincts');
+    const apres = await b.proprietaire.query<{ scelle_le: Date }>('SELECT scelle_le FROM compte_secours');
+    expect(apres.rows).toEqual(avant.rows);
+  });
+
+  it('SEC-07 : chaque détenteur reçoit sa part ; les anciennes parts et sessions cessent de valoir ; audité', async () => {
+    await b.viderDebit();
+    const ancienne = await activer([parts[0] ?? '', parts[1] ?? '', parts[2] ?? '']);
+    expect(ancienne.statut).toBe(201);
+    const jetonAncien = String(ancienne.corps['jeton']);
+    const remises: { detenteur: string; part: string; rang: number }[] = [];
+    const detenteurs = ['Détentrice A', 'Détenteur B', 'Détenteur C', 'Détentrice D', 'Détenteur E'];
+    await ceremonie(b.proprietaire, detenteurs, (detenteur, part, rang) => {
+      remises.push({ detenteur, part, rang });
+      return Promise.resolve();
+    });
+    expect(remises.map((r) => [r.detenteur, r.rang])).toEqual(detenteurs.map((d, i) => [d, i + 1]));
+    expect(new Set(remises.map((r) => r.part)).size).toBe(5);
+    // Session ouverte avant la cérémonie : révoquée.
+    expect((await requete(b.serveur, 'GET', '/api/v1/extensions', { jeton: jetonAncien })).statut).toBe(401);
+    // Anciennes parts : refusées ; nouvelles : acceptées.
+    await b.viderDebit();
+    expect((await activer([parts[0] ?? '', parts[1] ?? '', parts[2] ?? ''])).statut).toBe(403);
+    await b.viderDebit();
+    const nouvelle = await activer(remises.slice(2).map((r) => r.part));
+    expect(nouvelle.statut).toBe(201);
+    const audit = await b.proprietaire.query<{ apres: Record<string, unknown> }>(
+      "SELECT apres FROM journal_audit WHERE action = 'secours.scelle' ORDER BY date DESC LIMIT 1",
+    );
+    expect(audit.rows[0]?.apres).toMatchObject({ detenteurs, seuil: 3 });
+    // Toutes les sessions de secours ouvertes (celle d'avant la cérémonie comprise) ont été révoquées.
+    expect(Number(audit.rows[0]?.apres['sessionsRevoquees'])).toBeGreaterThanOrEqual(1);
+    const ouvertes = await b.proprietaire.query(
+      "SELECT 1 FROM sessions_secours WHERE revoque_le IS NULL AND cree_le < (SELECT max(date) FROM journal_audit WHERE action = 'secours.scelle')",
+    );
+    expect(ouvertes.rowCount).toBe(0);
+    expect(JSON.stringify(audit.rows[0]?.apres)).not.toContain(remises[0]?.part.slice(10, 30) ?? 'x');
+  });
+
+  it('SEC-07 : la commande refuse une sortie redirigée (les parts ne vont jamais dans un fichier ou un journal)', async () => {
+    await expect(lancer({ SOUVERAIN_PG_MIGRATION: 'postgres://x@127.0.0.1:1/x' }, [], false)).rejects.toThrow(
+      'terminal interactif',
+    );
+    await expect(lancer({}, [], true)).rejects.toThrow('SOUVERAIN_PG_MIGRATION');
   });
 });

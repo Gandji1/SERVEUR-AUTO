@@ -472,6 +472,30 @@ describe('ADM-05 — sessions du panneau', () => {
     expect(audit.rows[0]?.auteur).toBe(`oidc:${comptes['sa1']?.sujet ?? ''}`);
   });
 
+  it('ADM-05 : un opérateur ne révoque pas la session d’un autre compte (403, session intacte, rien d’audité)', async () => {
+    const op = await connexion('op2');
+    const sa = await connexion('sa1');
+    const idSa =
+      (
+        (await appel('GET', '/api/v1/sessions', { cookie: sa.cookie })).corps['elements'] as {
+          id: string;
+          courante: boolean;
+        }[]
+      ).find((x) => x.courante)?.id ?? '';
+    const r = await appel(
+      'POST',
+      `/api/v1/utilisateurs/${comptes['sa1']?.id ?? ''}/sessions/${idSa}/actions/revoquer`,
+      { cookie: op.cookie },
+    );
+    expect([r.statut, r.corps['code']]).toEqual([403, 'FORBIDDEN']);
+    expect((await appel('GET', '/api/v1/extensions', { cookie: sa.cookie })).statut).toBe(200);
+    const audit = await b.proprietaire.query(
+      "SELECT 1 FROM journal_audit WHERE action = 'session.revoquee' AND ressource = $1",
+      [`session/${idSa}`],
+    );
+    expect(audit.rowCount).toBe(0);
+  });
+
   it('ADM-05 : la liste n’affiche ni les sessions révoquées ni les sessions inactives', async () => {
     const a = await connexion('sa1');
     const revoquee = await connexion('sa1');
