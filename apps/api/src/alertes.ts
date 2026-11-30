@@ -91,7 +91,9 @@ export const messageSecours = (type: string): string =>
 /**
  * SEC-07 — consommateur des alertes du secours, indépendant de la publication : chaque événement secours.* non
  * encore remis est POSTé aux astreintes, puis marqué remis (alertes_remises) ; une panne arrête le tour (l'alerte
- * sera retentée) sans bloquer la file d'événements. Renvoie le nombre d'alertes remises.
+ * sera retentée) sans bloquer la file d'événements. Remise UNIQUE par ce canal, même avec plusieurs instances :
+ * l'événement est réservé (verrou consultatif de transaction) et son absence de remise revérifiée avant l'envoi.
+ * (L'alerte immédiate du journal reste un second canal, plus rapide : en cas de doute, une alerte de trop.)
  */
 export async function remettreAlertesSecours(pool: pg.Pool, url: string): Promise<number> {
   const r = await pool.query<{ id: string; type: string; donnees: Record<string, unknown> }>(
@@ -101,9 +103,29 @@ export async function remettreAlertesSecours(pool: pg.Pool, url: string): Promis
   );
   let n = 0;
   for (const e of r.rows) {
-    await remettreAlerte(url, messageSecours(e.type), { evenement: e.id, type: e.type, ...e.donnees });
-    await pool.query('INSERT INTO alertes_remises (evenement_id) VALUES ($1) ON CONFLICT DO NOTHING', [e.id]);
-    n++;
+    const c = await pool.connect();
+    try {
+      await c.query('BEGIN');
+      const verrou = await c.query<{ ok: boolean }>(
+        'SELECT pg_try_advisory_xact_lock(hashtextextended($1, 7260200)) AS ok',
+        [e.id],
+      );
+      const dejaRemise =
+        (await c.query('SELECT 1 FROM alertes_remises WHERE evenement_id = $1', [e.id])).rowCount === 1;
+      if (verrou.rows[0]?.ok !== true || dejaRemise) {
+        await c.query('ROLLBACK');
+        continue;
+      }
+      await remettreAlerte(url, messageSecours(e.type), { evenement: e.id, type: e.type, ...e.donnees });
+      await c.query('INSERT INTO alertes_remises (evenement_id) VALUES ($1)', [e.id]);
+      await c.query('COMMIT');
+      n++;
+    } catch (x) {
+      await c.query('ROLLBACK').catch(() => undefined);
+      throw x;
+    } finally {
+      c.release();
+    }
   }
   return n;
 }

@@ -382,13 +382,20 @@ export async function demarrer(
     500,
   );
   // SEC-07 : alertes du secours remises aux astreintes par un consommateur séparé (file jamais bloquée).
+  let tourAlertes = false;
   const alertesSecours = setInterval(() => {
-    if (urlAlertes === undefined) return;
-    void remettreAlertesSecours(pool, urlAlertes).catch((e: unknown) => {
-      local('erreur', 'alerte du secours non remise aux astreintes (nouvel essai)', {
-        nom: e instanceof Error ? e.name : '',
+    // Un seul tour à la fois dans l'instance (un tour peut durer plus que l'intervalle).
+    if (urlAlertes === undefined || tourAlertes) return;
+    tourAlertes = true;
+    void remettreAlertesSecours(pool, urlAlertes)
+      .catch((e: unknown) => {
+        local('erreur', 'alerte du secours non remise aux astreintes (nouvel essai)', {
+          nom: e instanceof Error ? e.name : '',
+        });
+      })
+      .finally(() => {
+        tourAlertes = false;
       });
-    });
   }, intervalles.alertesMs);
   alertesSecours.unref();
   return {

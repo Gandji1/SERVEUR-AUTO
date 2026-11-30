@@ -132,7 +132,9 @@ describe('SEC-07 — canal d’alerte vers les astreintes', () => {
       while ((await publier(b.pool, (e) => Promise.resolve(void vus.push(e.type)))) > 0);
       expect(vus.filter((t) => t === 'organisation.creee')).toHaveLength(1);
       echecsAvant = 0; // rétablies
-      expect(await remettreAlertesSecours(b.pool, url)).toBeGreaterThanOrEqual(1);
+      // Deux tours simultanés (deux instances) : remise UNIQUE par le consommateur.
+      const [a1, a2] = await Promise.all([remettreAlertesSecours(b.pool, url), remettreAlertesSecours(b.pool, url)]);
+      expect(a1 + a2).toBe(1);
       expect(await remettreAlertesSecours(b.pool, url)).toBe(0);
       expect(recus.filter((x) => String(x['message']).includes('compte de secours ACTIVÉ'))).toHaveLength(1);
     } finally {
@@ -162,6 +164,8 @@ describe('SEC-07 — canal d’alerte vers les astreintes', () => {
         parts.push(p);
         return Promise.resolve();
       });
+      // Astreintes EN PANNE pendant l'activation : la file avance quand même (vrai publieur de demarrer).
+      echecsAvant = 1_000_000;
       const r = await fetch(`${s.adresse}/api/v1/secours/activation`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'idempotency-key': randomUUID() },
@@ -169,8 +173,28 @@ describe('SEC-07 — canal d’alerte vers les astreintes', () => {
       });
       expect(r.status).toBe(201);
       await expect
-        .poll(() => recus.map((x) => String(x['message'])), { timeout: 15_000 })
-        .toContainEqual(expect.stringContaining('compte de secours ACTIVÉ'));
+        .poll(
+          async () =>
+            (
+              await base.pool.query<{ n: string }>(
+                "SELECT count(*) AS n FROM evenements_sortants WHERE type = 'secours.active' AND publie_le IS NOT NULL",
+              )
+            ).rows[0]?.n,
+          { timeout: 15_000 },
+        )
+        .toBe('1');
+      expect((await base.pool.query('SELECT 1 FROM alertes_remises')).rowCount).toBe(0);
+      // Rétablies : l'alerte du CONSOMMATEUR (marquée par l'événement) arrive, une fois.
+      echecsAvant = 0;
+      await expect
+        .poll(
+          () =>
+            recus.filter((x) => (x['champs'] as Record<string, unknown> | undefined)?.['type'] === 'secours.active')
+              .length,
+          { timeout: 15_000 },
+        )
+        .toBe(1);
+      expect((await base.pool.query('SELECT 1 FROM alertes_remises')).rowCount).toBe(1);
       // Ancre : attendre un segment, puis l'amputer sur le « site de sauvegarde » → alerte.
       await expect.poll(() => readdirSync(dossier).length, { timeout: 15_000 }).toBeGreaterThan(0);
       for (const f of readdirSync(dossier)) rmSync(join(dossier, f));
@@ -178,6 +202,7 @@ describe('SEC-07 — canal d’alerte vers les astreintes', () => {
         .poll(() => recus.map((x) => String(x['message'])), { timeout: 15_000 })
         .toContainEqual(expect.stringContaining('ancre hors site'));
     } finally {
+      echecsAvant = 0;
       await s.fermer();
       await base.fermer();
       rmSync(dossier, { recursive: true, force: true });

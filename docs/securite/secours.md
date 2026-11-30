@@ -51,7 +51,10 @@ cérémonie** : les parts déjà remises ne valent plus rien sans les autres.
 3. Le jeton `sec_…` reçu ouvre une session de **1 h**. Chaque requête est auditée sous l'auteur
    `secours:<session>` ; l'alerte « compte de secours ACTIVÉ » part immédiatement aux astreintes (POST JSON
    vers `SOUVERAIN_ALERTES_URL`, reprises bornées ; le serveur refuse de démarrer en production sans cette
-   adresse). Les alertes hors bande par SMS (E-24 §3) attendent les modems du socle (SVC-10) : non réalisé.
+   adresse). Deux canaux : l'alerte immédiate (rapide) et la remise persistante depuis l'événement
+   `secours.active` (retentée jusqu'à accusé de réception, une seule fois par ce canal, même à plusieurs
+   instances) : les astreintes peuvent donc recevoir l'alerte deux fois — jamais zéro. Les alertes hors bande
+   par SMS (E-24 §3) attendent les modems du socle (SVC-10) : non réalisé.
 4. Seules les routes de la plateforme sont ouvertes, avec les droits du super-administrateur.
 
 ## 3. Après tout emploi réel
