@@ -22,7 +22,7 @@ beforeAll(async () => {
   await b.serveur.app.listen(0, '127.0.0.1');
   adresse = (await b.serveur.app.getUrl()).replace('http', 'ws');
 }, 120_000);
-afterAll(async () => b.fermer());
+afterAll(async () => b.fermer(), 60_000);
 
 const jetons = (l: Locataire) => `/api/v1/organizations/${l.organisationId}/api-tokens`;
 const creerEnfant = (l: Locataire, jeton: string, portees: string[], dureeJours = 30) =>

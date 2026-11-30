@@ -178,3 +178,30 @@ describe('ADM-08 et DNS-02 — écrans du super-administrateur (mode démonstrat
     await page.close();
   });
 });
+
+describe('ADM-01 — rôle simulé en démonstration (vraie table des droits)', () => {
+  it('ADM-01 : l’auditeur lit les extensions sans pouvoir en créer ; le super-administrateur peut', async () => {
+    const { page } = await ouvrir();
+    await page.goto(`${base}#/extensions`);
+    await page.selectOption('.role-demo select', 'auditeur');
+    await page.waitForSelector('text=Lecture seule : seul le super-administrateur crée une extension.');
+    expect(await page.locator('#extension-nom').isVisible()).toBe(false);
+    expect(await page.locator('tbody tr').count()).toBeGreaterThan(0);
+    await page.selectOption('.role-demo select', 'super_administrateur');
+    await page.locator('#extension-nom').waitFor({ state: 'visible' });
+    await page.close();
+  });
+
+  it('ADM-01 : un rôle sans « organisation.lire » ne voit pas la liste des clients', async () => {
+    const { page } = await ouvrir();
+    await page.goto(`${base}#/clients`);
+    await page.selectOption('.role-demo select', 'support');
+    const refus = page.locator('text=Votre rôle ne donne pas accès à la liste des clients.');
+    const lecture = page.locator('text=Lecture seule : votre rôle ne permet pas de créer un client.');
+    await expect.poll(async () => (await refus.count()) + (await lecture.count())).toBe(1);
+    expect(await page.locator('#client-nom').isVisible()).toBe(false);
+    await page.selectOption('.role-demo select', 'super_administrateur');
+    await page.locator('#client-nom').waitFor({ state: 'visible' });
+    await page.close();
+  });
+});

@@ -9,6 +9,14 @@ import { useTempsReel } from './donnees/temps-reel.js';
 import { Liste } from './ecrans/Liste.js';
 import { Sessions } from './ecrans/Sessions.js';
 import { Tableau } from './ecrans/Tableau.js';
+import {
+  LIBELLES_ROLE,
+  memoriserRole,
+  permis,
+  roleMemorise,
+  ROLES_PLATEFORME,
+  type RolePlateforme,
+} from './donnees/droits.js';
 import { t, type Cle } from './messages.js';
 
 const ECRANS: readonly { readonly id: string; readonly cle: Cle }[] = [
@@ -33,6 +41,9 @@ const source: Source = DEMONSTRATION ? new SourceDemonstration() : new SourceApi
 export function App(): ReactElement {
   const [ecran, setEcran] = useState(ecranCourant);
   const [journal, setJournal] = useState<string[]>([]);
+  // Démonstration : rôle simulé, droits de la vraie table. Hors démonstration, le serveur décide.
+  const [role, setRole] = useState<RolePlateforme>(() => (DEMONSTRATION ? roleMemorise() : 'super_administrateur'));
+  const peut = DEMONSTRATION ? (action: string): boolean => permis(role, action) : undefined;
   const flux = useTempsReel(undefined);
   const [nbClients, setNbClients] = useState<number | undefined>();
   useEffect(() => {
@@ -82,6 +93,25 @@ export function App(): ReactElement {
             ))}
           </ul>
         </nav>
+        {DEMONSTRATION ? (
+          <label className="role-demo">
+            Rôle simulé
+            <select
+              value={role}
+              onChange={(e) => {
+                const r = ROLES_PLATEFORME.find((x) => x === e.target.value) ?? 'super_administrateur';
+                setRole(r);
+                memoriserRole(r);
+              }}
+            >
+              {ROLES_PLATEFORME.map((r) => (
+                <option key={r} value={r}>
+                  {LIBELLES_ROLE[r]}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         {source.deconnecter !== undefined ? (
           <button
             type="button"
@@ -103,8 +133,8 @@ export function App(): ReactElement {
         {ecran === 'tableau' ? (
           <Tableau flux={[...journal, ...flux]} clients={nbClients} demonstration={DEMONSTRATION} />
         ) : null}
-        {ecran === 'clients' ? <Clients source={source} surJournal={noter} /> : null}
-        {ecran === 'extensions' ? <Extensions source={source} surJournal={noter} /> : null}
+        {ecran === 'clients' ? <Clients source={source} surJournal={noter} {...(peut ? { peut } : {})} /> : null}
+        {ecran === 'extensions' ? <Extensions source={source} surJournal={noter} {...(peut ? { peut } : {})} /> : null}
         {ecran === 'sessions' ? <Sessions source={source} surJournal={noter} /> : null}
         {ecran === 'applications' ? (
           <Liste

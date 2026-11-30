@@ -15,7 +15,12 @@ const date = (iso: string): string =>
  * Super-administrateur : extensions du réseau souverain (DNS-02, DNS-17, D1). Le contrôle de collision avec la
  * racine publique d'Internet s'affiche pendant la saisie ; le serveur applique la même règle (contrats partagés).
  */
-export function Extensions(props: { readonly source: Source; readonly surJournal: (m: string) => void }): ReactElement {
+export function Extensions(props: {
+  readonly source: Source;
+  readonly surJournal: (m: string) => void;
+  readonly peut?: (action: string) => boolean;
+}): ReactElement {
+  const peut = props.peut ?? ((): boolean => true);
   const [extensions, setExtensions] = useState<Extension[] | undefined>();
   const [saisie, setSaisie] = useState('');
   const [erreur, setErreur] = useState<string | undefined>();
@@ -52,62 +57,78 @@ export function Extensions(props: { readonly source: Source; readonly surJournal
     }
   };
 
+  if (!peut('extension.lire'))
+    return (
+      <>
+        <h1>Extensions</h1>
+        <p className="discret" role="note">
+          Votre rôle ne donne pas accès aux extensions.
+        </p>
+      </>
+    );
   return (
     <>
       <h1>Extensions</h1>
-      <form
-        className="formulaire"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void creer();
-        }}
-      >
-        <h2>Nouvelle extension</h2>
-        <p className="discret">
-          Chaque extension est vérifiée contre la racine publique d’Internet (instantané IANA n° {VERSION_RACINE}) : une
-          collision est interdite.
+      {peut('extension.gerer') ? null : (
+        <p className="discret" role="note">
+          Lecture seule : seul le super-administrateur crée une extension.
         </p>
-        <div className="champs">
-          <label htmlFor="extension-nom">
-            Extension
-            <span className="prefixe-saisie">
-              <span aria-hidden="true">.</span>
-              <input
-                id="extension-nom"
-                value={saisie}
-                onChange={(e) => {
-                  setSaisie(e.target.value);
-                  setErreur(undefined);
-                }}
-                placeholder="ex. benin"
-                aria-invalid={verdict?.refus !== null && verdict !== undefined}
-                aria-describedby="extension-verdict"
-                spellCheck={false}
-                required
-              />
-            </span>
-          </label>
-          <button
-            type="submit"
-            className="principal"
-            disabled={occupe || verdict === undefined || verdict.refus !== null}
-          >
-            Créer l’extension
-          </button>
-        </div>
-        <p id="extension-verdict" className={verdict?.refus ? 'erreur' : 'discret'} aria-live="polite">
-          {verdict === undefined
-            ? 'Saisissez une extension pour la vérifier.'
-            : verdict.refus !== null
-              ? `.${nom} : ${verdict.refus}.`
-              : `.${nom} est libre${verdict.voisines.length > 0 ? ` — proche de .${verdict.voisines.join(', .')} (à examiner pour la charte, DNS-18)` : ''}.`}
-        </p>
-        {erreur !== undefined ? (
-          <p className="erreur" role="alert">
-            {erreur}
+      )}
+      {peut('extension.gerer') ? (
+        <form
+          className="formulaire"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void creer();
+          }}
+        >
+          <h2>Nouvelle extension</h2>
+          <p className="discret">
+            Chaque extension est vérifiée contre la racine publique d’Internet (instantané IANA n° {VERSION_RACINE}) :
+            une collision est interdite.
           </p>
-        ) : null}
-      </form>
+          <div className="champs">
+            <label htmlFor="extension-nom">
+              Extension
+              <span className="prefixe-saisie">
+                <span aria-hidden="true">.</span>
+                <input
+                  id="extension-nom"
+                  value={saisie}
+                  onChange={(e) => {
+                    setSaisie(e.target.value);
+                    setErreur(undefined);
+                  }}
+                  placeholder="ex. benin"
+                  aria-invalid={verdict?.refus !== null && verdict !== undefined}
+                  aria-describedby="extension-verdict"
+                  spellCheck={false}
+                  required
+                />
+              </span>
+            </label>
+            <button
+              type="submit"
+              className="principal"
+              disabled={occupe || verdict === undefined || verdict.refus !== null}
+            >
+              Créer l’extension
+            </button>
+          </div>
+          <p id="extension-verdict" className={verdict?.refus ? 'erreur' : 'discret'} aria-live="polite">
+            {verdict === undefined
+              ? 'Saisissez une extension pour la vérifier.'
+              : verdict.refus !== null
+                ? `.${nom} : ${verdict.refus}.`
+                : `.${nom} est libre${verdict.voisines.length > 0 ? ` — proche de .${verdict.voisines.join(', .')} (à examiner pour la charte, DNS-18)` : ''}.`}
+          </p>
+          {erreur !== undefined ? (
+            <p className="erreur" role="alert">
+              {erreur}
+            </p>
+          ) : null}
+        </form>
+      ) : null}
 
       {extensions === undefined ? (
         <p className="discret" role="status">

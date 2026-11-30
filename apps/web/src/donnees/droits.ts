@@ -1,0 +1,41 @@
+import table from '../../../../contracts/droits.yaml?raw';
+import { autoriser, lireTable, type Role } from '../../../../contracts/src/droits-regles.js';
+
+/**
+ * Démonstration (ADM-01) : la MÊME table des droits et la MÊME décision que le serveur, appliquées au rôle choisi.
+ * Hors démonstration, le serveur décide seul à chaque requête ; l'écran ne fait que refléter ses refus.
+ */
+const TABLE = lireTable(table);
+
+export const ROLES_PLATEFORME = ['super_administrateur', 'operateur', 'support', 'auditeur'] as const;
+export type RolePlateforme = (typeof ROLES_PLATEFORME)[number];
+export const LIBELLES_ROLE: Readonly<Record<RolePlateforme, string>> = {
+  super_administrateur: 'Super-administrateur',
+  operateur: 'Opérateur',
+  support: 'Support',
+  auditeur: 'Auditeur',
+};
+
+/** Vrai si le rôle peut faire l'action sur la plateforme (portée globale), d'après contracts/droits.yaml. */
+export function permis(role: RolePlateforme, action: string): boolean {
+  return autoriser([{ role: role satisfies Role, organisationId: null }], action, { organisationId: null }, TABLE)
+    .permis;
+}
+
+const CLE_ROLE = 'souverainnet.demonstration.role';
+/** Rôle simulé mémorisé dans ce navigateur (démonstration seulement). */
+export function roleMemorise(): RolePlateforme {
+  try {
+    const r = localStorage.getItem(CLE_ROLE);
+    return ROLES_PLATEFORME.find((x) => x === r) ?? 'super_administrateur';
+  } catch {
+    return 'super_administrateur';
+  }
+}
+export function memoriserRole(r: RolePlateforme): void {
+  try {
+    localStorage.setItem(CLE_ROLE, r);
+  } catch {
+    /* stockage indisponible : le choix vaut pour cette visite */
+  }
+}

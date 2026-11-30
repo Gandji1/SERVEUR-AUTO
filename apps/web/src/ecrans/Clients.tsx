@@ -15,11 +15,22 @@ const LIBELLE: Readonly<Record<EtatClient, string>> = {
   SUSPENDUE: 'Suspendre',
   SUPPRIMEE: 'Supprimer',
 };
+const ACTION_ETAT: Readonly<Record<EtatClient, string>> = {
+  ACTIVE: 'organisation.reactiver',
+  SUSPENDUE: 'organisation.suspendre',
+  SUPPRIMEE: 'organisation.supprimer',
+};
 const date = (iso: string): string =>
   new Date(iso).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' });
 
 /** Super-administrateur : créer un client (organisation), le suspendre, le réactiver ou le supprimer (ADM-08). */
-export function Clients(props: { readonly source: Source; readonly surJournal: (m: string) => void }): ReactElement {
+export function Clients(props: {
+  readonly source: Source;
+  readonly surJournal: (m: string) => void;
+  /** Droit d'une action de la table (contracts/droits.yaml) pour le rôle courant. */
+  readonly peut?: (action: string) => boolean;
+}): ReactElement {
+  const peut = props.peut ?? ((): boolean => true);
   const [clients, setClients] = useState<Client[] | undefined>();
   const [occupe, setOccupe] = useState(false);
   const [echec, setEchec] = useState<string | undefined>();
@@ -70,59 +81,75 @@ export function Clients(props: { readonly source: Source; readonly surJournal: (
     }
   };
 
+  if (!peut('organisation.lire'))
+    return (
+      <>
+        <h1>Clients</h1>
+        <p className="discret" role="note">
+          Votre rôle ne donne pas accès à la liste des clients.
+        </p>
+      </>
+    );
   return (
     <>
       <h1>Clients</h1>
-      <form
-        className="formulaire"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void creer();
-        }}
-        aria-describedby="aide-client"
-      >
-        <h2>Nouveau client</h2>
-        <p id="aide-client" className="discret">
-          Une organisation cliente : ses applications, ses noms et ses membres lui appartiennent.
+      {peut('organisation.creer') ? null : (
+        <p className="discret" role="note">
+          Lecture seule : votre rôle ne permet pas de créer un client.
         </p>
-        <div className="champs">
-          <label htmlFor="client-nom">
-            Nom
-            <input
-              id="client-nom"
-              value={nom}
-              onChange={(e) => {
-                setNom(e.target.value);
-              }}
-              placeholder="ex. Coopérative des Pêcheurs"
-              aria-invalid={erreur?.champ === 'nom'}
-              required
-            />
-          </label>
-          <label htmlFor="client-identifiant">
-            Identifiant
-            <input
-              id="client-identifiant"
-              value={ident}
-              onChange={(e) => {
-                setLibre(true);
-                setIdentifiant(e.target.value);
-              }}
-              aria-invalid={erreur?.champ === 'identifiant'}
-              spellCheck={false}
-              required
-            />
-          </label>
-          <button type="submit" className="principal" disabled={occupe}>
-            Créer le client
-          </button>
-        </div>
-        {erreur !== undefined ? (
-          <p className="erreur" role="alert">
-            {erreur.message}
+      )}
+      {peut('organisation.creer') ? (
+        <form
+          className="formulaire"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void creer();
+          }}
+          aria-describedby="aide-client"
+        >
+          <h2>Nouveau client</h2>
+          <p id="aide-client" className="discret">
+            Une organisation cliente : ses applications, ses noms et ses membres lui appartiennent.
           </p>
-        ) : null}
-      </form>
+          <div className="champs">
+            <label htmlFor="client-nom">
+              Nom
+              <input
+                id="client-nom"
+                value={nom}
+                onChange={(e) => {
+                  setNom(e.target.value);
+                }}
+                placeholder="ex. Coopérative des Pêcheurs"
+                aria-invalid={erreur?.champ === 'nom'}
+                required
+              />
+            </label>
+            <label htmlFor="client-identifiant">
+              Identifiant
+              <input
+                id="client-identifiant"
+                value={ident}
+                onChange={(e) => {
+                  setLibre(true);
+                  setIdentifiant(e.target.value);
+                }}
+                aria-invalid={erreur?.champ === 'identifiant'}
+                spellCheck={false}
+                required
+              />
+            </label>
+            <button type="submit" className="principal" disabled={occupe}>
+              Créer le client
+            </button>
+          </div>
+          {erreur !== undefined ? (
+            <p className="erreur" role="alert">
+              {erreur.message}
+            </p>
+          ) : null}
+        </form>
+      ) : null}
 
       {echec !== undefined ? (
         <p className="erreur" role="alert">
@@ -164,21 +191,25 @@ export function Clients(props: { readonly source: Source; readonly surJournal: (
                 </td>
                 <td>
                   <div className="actions" role="group" aria-label={`Actions — ${c.nom}`}>
-                    {transitionsClient(c.etat).map((v) => (
-                      <button
-                        key={v}
-                        type="button"
-                        className={v === 'SUPPRIMEE' ? 'danger' : ''}
-                        disabled={occupe}
-                        onClick={() => {
-                          if (v === 'SUPPRIMEE') setASupprimer(c);
-                          else void changer(c, v);
-                        }}
-                      >
-                        {LIBELLE[v]}
-                      </button>
-                    ))}
-                    {transitionsClient(c.etat).length === 0 ? <span className="discret">Aucune action</span> : null}
+                    {transitionsClient(c.etat)
+                      .filter((v) => peut(ACTION_ETAT[v]))
+                      .map((v) => (
+                        <button
+                          key={v}
+                          type="button"
+                          className={v === 'SUPPRIMEE' ? 'danger' : ''}
+                          disabled={occupe}
+                          onClick={() => {
+                            if (v === 'SUPPRIMEE') setASupprimer(c);
+                            else void changer(c, v);
+                          }}
+                        >
+                          {LIBELLE[v]}
+                        </button>
+                      ))}
+                    {transitionsClient(c.etat).filter((v) => peut(ACTION_ETAT[v])).length === 0 ? (
+                      <span className="discret">Aucune action</span>
+                    ) : null}
                   </div>
                 </td>
               </tr>

@@ -32,7 +32,7 @@ beforeAll(async () => {
   });
   parts = await sceller(b.proprietaire);
 }, 120_000);
-afterAll(async () => b.fermer());
+afterAll(async () => b.fermer(), 60_000);
 
 const activer = (p: string[]) =>
   requete(b.serveur, 'POST', '/api/v1/secours/activation', { corps: { parts: p }, cle: randomUUID() });
