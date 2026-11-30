@@ -4,8 +4,9 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * ADM-04 et E-32 — essais de la politique avec une horloge et un magasin maîtrisés (exécutés par
- * construire.sh --essais, appelé par tests/depot/identite.test.ts). Sortie « ESSAIS OK n » ou un échec.
+ * ADM-04 et E-32 — essais de la politique avec une horloge qui AVANCE et un magasin en mémoire qui expire sur
+ * cette horloge (exécutés par construire.sh --essais, appelé par tests/depot/identite.test.ts). Chaque seuil et
+ * chaque durée est vérifié des deux côtés de sa frontière. Sortie « ESSAIS OK n » ou un échec.
  */
 public final class TemporisationEssai {
   private static int n = 0;
@@ -31,10 +32,20 @@ public final class TemporisationEssai {
       fins.put(c, maintenant + d);
     }
 
+    public boolean ajouterSiAbsent(String c, long d, Map<String, String> v) {
+      if (lire(c) != null) return false;
+      ecrire(c, d, v);
+      return true;
+    }
+
     public void effacer(String c) {
       valeurs.remove(c);
       fins.remove(c);
     }
+  }
+
+  private static String nom(String s) {
+    return Temporisation.cleCompteSaisi(s);
   }
 
   public static void main(String[] args) {
@@ -43,52 +54,94 @@ public final class TemporisationEssai {
     for (int i = 0; i < attendus.length; i++) verifier(Temporisation.delaiApres(i) == attendus[i], "délai après " + i);
     verifier(Temporisation.delaiApres(1000) == 900, "plafond");
 
-    // Normalisation de l'identifiant comme Keycloak : espaces et casse ne donnent aucun essai de plus.
+    // Normalisation comme Keycloak (trim : tout caractère ≤ U+0020, puis minuscules).
+    String[] variantes = {"alice", " alice", "alice ", "\tALICE", "  Alice  ", "\u0001alice", "\u000ealice\u001f"};
+    for (String v : variantes) verifier(nom(v).equals("nom:alice"), "normalisation de " + v.codePointAt(0));
+    verifier(!nom(" alice").equals("nom:alice"), "U+2003 n'est pas retiré par Keycloak : autre identifiant");
+    verifier(!Temporisation.cleCompteExistant("x").equals(nom("x")), "compte existant et saisi distincts");
+
+    // L'attente décroît avec le temps : permise à t + délai, refusée à t + délai − 1.
     Memoire m = new Memoire();
     Temporisation t = new Temporisation(m, "r");
-    for (String variante : new String[] {"alice", " alice", "alice ", "\tALICE", "  Alice  "}) t.echec(variante, "198.51.100.1", m.maintenant);
-    verifier(t.attenteRestante("alice", "198.51.100.1", m.maintenant) == 2, "variantes d'écriture cumulées");
+    String a = nom("alice");
+    for (int i = 0; i < 5; i++) t.echec(a, "198.51.100.1", m.maintenant);
+    verifier(t.attenteRestante(a, "198.51.100.1", m.maintenant) == 2, "attente 2 s après 5 échecs");
+    verifier(t.attenteRestante(a, "198.51.100.1", m.maintenant + 1) == 1, "attente décroissante");
+    verifier(t.attenteRestante(a, "198.51.100.1", m.maintenant + 2) == 0, "permise à t + délai");
+    // Le compteur du couple est conservé : un échec 899 s plus tard est le 6e (attente 4 s).
+    m.maintenant += 899;
+    t.echec(a, "198.51.100.1", m.maintenant);
+    verifier(t.attenteRestante(a, "198.51.100.1", m.maintenant) == 4, "compteur du couple conservé 15 min");
+    // … puis oublié après 15 min + délai sans échec.
+    m.maintenant += 900 + 4;
+    t.echec(a, "198.51.100.1", m.maintenant);
+    verifier(t.attenteRestante(a, "198.51.100.1", m.maintenant) == 0, "compteur oublié après la fenêtre");
 
     // IPv6 : tout le /64 compte pour une adresse.
     Memoire m6 = new Memoire();
     Temporisation t6 = new Temporisation(m6, "r");
-    for (int i = 1; i <= 5; i++) t6.echec("bob", "2001:db8:1:2::" + i, m6.maintenant);
-    verifier(t6.attenteRestante("bob", "2001:db8:1:2::ff", m6.maintenant) == 2, "IPv6 regroupée par /64");
-    verifier(t6.attenteRestante("bob", "2001:db8:1:3::1", m6.maintenant) == 0, "autre /64 distinct");
+    for (int i = 1; i <= 5; i++) t6.echec(nom("bob"), "2001:db8:1:2::" + i, m6.maintenant);
+    verifier(t6.attenteRestante(nom("bob"), "2001:db8:1:2::ff", m6.maintenant) == 2, "IPv6 regroupée par /64");
+    verifier(t6.attenteRestante(nom("bob"), "2001:db8:1:3::1", m6.maintenant) == 0, "autre /64 distinct");
 
-    // Attaque : échecs depuis 2 adresses → pas d'attaque ; depuis 3 → attaque, 15 min après le dernier échec.
+    // Attaque : 2 adresses → non ; 3 adresses, même espacées de 5 min → oui ; levée 15 min après le dernier échec.
     Memoire ma = new Memoire();
     Temporisation ta = new Temporisation(ma, "r");
-    ta.echec("carole", "192.0.2.1", ma.maintenant);
-    ta.echec("carole", "192.0.2.2", ma.maintenant);
-    verifier(!ta.sousAttaque("carole", ma.maintenant), "2 adresses : pas d'attaque");
-    ta.echec("carole", "192.0.2.3", ma.maintenant);
-    verifier(ta.sousAttaque("carole", ma.maintenant), "3 adresses : attaque");
-    verifier(ta.sousAttaque("carole", ma.maintenant + 899), "attaque encore à 899 s");
-    verifier(!ta.sousAttaque("carole", ma.maintenant + 900), "attaque levée à 900 s");
+    String c = nom("carole");
+    ta.echec(c, "192.0.2.1", ma.maintenant);
+    ma.maintenant += 300;
+    ta.echec(c, "192.0.2.2", ma.maintenant);
+    verifier(!ta.sousAttaque(c, ma.maintenant), "2 adresses : pas d'attaque");
+    ma.maintenant += 300;
+    ta.echec(c, "192.0.2.3", ma.maintenant);
+    verifier(ta.sousAttaque(c, ma.maintenant), "3 adresses espacées de 5 min : attaque");
+    verifier(ta.sousAttaque(c, ma.maintenant + 299), "attaque encore active");
+    ma.maintenant += 300;
+    verifier(!ta.sousAttaque(c, ma.maintenant), "première adresse sortie de la fenêtre : plus que 2 adresses");
 
-    // E-32 : le titulaire qui a fait UNE faute de frappe depuis son adresse n'est pas bloqué par l'attaque.
+    // E-32 : sous attaque, une adresse avec 2 échecs est admise, avec 3 elle est bloquée jusqu'à la fin (900 s).
     Memoire mv = new Memoire();
     Temporisation tv = new Temporisation(mv, "r");
-    tv.echec("victime", "203.0.113.9", mv.maintenant);
-    for (String a : new String[] {"192.0.2.77", "192.0.2.78", "192.0.2.79"}) tv.echec("victime", a, mv.maintenant);
-    verifier(tv.sousAttaque("victime", mv.maintenant), "attaque en cours");
-    verifier(tv.attenteRestante("victime", "203.0.113.9", mv.maintenant) == 0, "titulaire non bloqué");
-    // Une adresse d'attaque qui a échoué 3 fois est bloquée jusqu'à la fin de l'attaque (15 min).
-    for (int i = 0; i < 2; i++) tv.echec("victime", "192.0.2.77", mv.maintenant);
-    verifier(tv.attenteRestante("victime", "192.0.2.77", mv.maintenant) == 900, "adresse fautive bloquée 15 min");
+    String v = nom("victime");
+    tv.echec(v, "203.0.113.9", mv.maintenant);
+    for (String x : new String[] {"192.0.2.77", "192.0.2.78", "192.0.2.79"}) tv.echec(v, x, mv.maintenant);
+    tv.echec(v, "192.0.2.77", mv.maintenant);
+    verifier(tv.sousAttaque(v, mv.maintenant), "attaque en cours");
+    verifier(tv.attenteRestante(v, "203.0.113.9", mv.maintenant) == 0, "titulaire (1 faute) non bloqué");
+    verifier(tv.attenteRestante(v, "192.0.2.77", mv.maintenant) == 0, "2 échecs sous attaque : admise");
+    tv.echec(v, "192.0.2.77", mv.maintenant);
+    verifier(tv.attenteRestante(v, "192.0.2.77", mv.maintenant) == 900, "3 échecs sous attaque : bloquée 900 s");
+    verifier(tv.attenteRestante(v, "192.0.2.77", mv.maintenant + 899) == 1, "encore bloquée à 899 s");
+    mv.maintenant += 900;
+    verifier(tv.attenteRestante(v, "192.0.2.77", mv.maintenant) == 0, "blocage levé à 900 s");
 
-    // Plafond par compte sous attaque : après 10 échecs, toute adresse ayant échoué est bloquée ; une adresse
-    // sans échec reste admise (le titulaire depuis une adresse saine).
+    // Plafond du compte sous attaque : 9 échecs → une adresse à 1 échec admise ; 10 → bloquée ; saine admise.
     Memoire mp = new Memoire();
     Temporisation tp = new Temporisation(mp, "r");
-    for (int i = 1; i <= 10; i++) tp.echec("dan", "198.18.0." + i, mp.maintenant);
-    verifier(tp.attenteRestante("dan", "198.18.0.10", mp.maintenant) == 900, "plafond du compte atteint");
-    verifier(tp.attenteRestante("dan", "198.18.1.1", mp.maintenant) == 0, "adresse saine admise");
-
+    String d = nom("dan");
+    for (int i = 1; i <= 9; i++) tp.echec(d, "198.18.0." + i, mp.maintenant);
+    verifier(tp.attenteRestante(d, "198.18.0.9", mp.maintenant) == 0, "9 échecs du compte : admise");
+    tp.echec(d, "198.18.0.10", mp.maintenant);
+    verifier(tp.attenteRestante(d, "198.18.0.10", mp.maintenant) == 900, "10 échecs du compte : bloquée");
+    verifier(tp.attenteRestante(d, "198.18.0.1", mp.maintenant) == 900, "plafond : toute adresse fautive");
+    verifier(tp.attenteRestante(d, "198.18.1.1", mp.maintenant) == 0, "adresse saine admise");
     // Un succès efface les échecs de ce couple seulement.
-    tp.succes("dan", "198.18.0.10");
-    verifier(tp.attenteRestante("dan", "198.18.0.10", mp.maintenant) == 0, "succès efface le couple");
+    tp.succes(d, "198.18.0.10");
+    verifier(tp.attenteRestante(d, "198.18.0.10", mp.maintenant) == 0, "succès efface le couple");
+    verifier(tp.attenteRestante(d, "198.18.0.9", mp.maintenant) == 900, "les autres couples restent");
+
+    // Concurrence : une seule tentative en vol par couple ; libérée à la fin, ou expirée après 30 s.
+    Memoire mr = new Memoire();
+    Temporisation tr = new Temporisation(mr, "r");
+    verifier(tr.reserver(nom("eve"), "192.0.2.9"), "première réservation");
+    verifier(!tr.reserver(nom("eve"), "192.0.2.9"), "tentative parallèle refusée");
+    verifier(tr.reserver(nom("eve"), "192.0.2.10"), "autre adresse indépendante");
+    tr.liberer(nom("eve"), "192.0.2.9");
+    verifier(tr.reserver(nom("eve"), "192.0.2.9"), "réservation après libération");
+    mr.maintenant += 29;
+    verifier(!tr.reserver(nom("eve"), "192.0.2.9"), "réservation tenue 29 s");
+    mr.maintenant += 1;
+    verifier(tr.reserver(nom("eve"), "192.0.2.9"), "réservation abandonnée expirée à 30 s");
 
     System.out.println("ESSAIS OK " + n);
   }

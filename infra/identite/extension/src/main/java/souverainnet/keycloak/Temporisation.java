@@ -7,17 +7,18 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HashMap;
 import java.util.HexFormat;
-import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * ADM-04 et erratum E-32 §5 — temporisation par couple (identifiant, adresse) et verrouillage du compte.
  *
  * <ul>
- *   <li>Identifiant normalisé exactement comme Keycloak l'authentifie (espaces retirés, minuscules) : aucune
- *       variante d'écriture ne donne d'essais supplémentaires. Une adresse IPv6 est ramenée à son /64.
+ *   <li>Clé du compte : l'identifiant du compte résolu par Keycloak quand il existe (aucune variante d'écriture
+ *       ne donne d'essais supplémentaires) ; sinon l'identifiant normalisé comme Keycloak (trim, minuscules).
+ *       Une adresse IPv6 est ramenée à son /64.
+ *   <li>Une seule tentative à la fois par couple (réservation atomique) : des requêtes parallèles ne vérifient
+ *       pas davantage de mots de passe. Les compteurs du compte sont des emplacements réservés atomiquement.
  *   <li>Couple (identifiant, adresse) : 5 échecs, puis attente de 2, 4, 8… secondes, plafonnée à 15 min.
  *   <li>Compte : si des échecs viennent d'au moins 3 adresses en 15 min, le compte est « sous attaque » pendant
  *       15 min. Une adresse n'est alors bloquée que si elle a elle-même échoué au moins 3 fois : le titulaire qui
@@ -37,12 +38,19 @@ public final class Temporisation {
   public static final int ECHECS_ADRESSE_SOUS_ATTAQUE = 3;
   public static final int ECHECS_COMPTE_SOUS_ATTAQUE = 10;
   public static final long FENETRE_S = 900;
+  /** Durée maximale d'une tentative en vol (réservation libérée à la fin, ou expirée en cas de panne). */
+  public static final long RESERVATION_S = 30;
+  /** Emplacements de comptage par compte (au-delà, le plafond est atteint de toute façon). */
+  static final int EMPLACEMENTS = 32;
 
   /** Magasin partagé à expiration (Keycloak : SingleUseObjectProvider ; essais : en mémoire). */
   public interface Magasin {
     Map<String, String> lire(String cle);
 
     void ecrire(String cle, long dureeS, Map<String, String> valeur);
+
+    /** Écrit seulement si la clé est absente, atomiquement ; vrai si l'écriture a eu lieu. */
+    boolean ajouterSiAbsent(String cle, long dureeS, Map<String, String> valeur);
 
     void effacer(String cle);
   }
@@ -55,9 +63,9 @@ public final class Temporisation {
     this.realm = realm;
   }
 
-  /** Normalisation de Keycloak : espaces de bord retirés, comparaison sans casse. */
+  /** Normalisation de Keycloak (AbstractUsernameFormAuthenticator) : trim() puis comparaison sans casse. */
   public static String identifiant(String brut) {
-    return brut == null ? "" : brut.strip().toLowerCase(Locale.ROOT);
+    return brut == null ? "" : brut.trim().toLowerCase(Locale.ROOT);
   }
 
   /** Adresse de limitation : IPv4 entière, IPv6 ramenée à son /64 (un client en détient un entier). */
@@ -84,12 +92,21 @@ public final class Temporisation {
     }
   }
 
-  private String clePaire(String login, String adr) {
-    return "souv-t:" + realm + ":" + empreinte(identifiant(login)) + ":" + empreinte(adresse(adr));
+  /** `compte` : « id:<identifiant Keycloak> » si le compte existe, sinon « nom:<identifiant normalisé> ». */
+  public static String cleCompteExistant(String idKeycloak) {
+    return "id:" + idKeycloak;
   }
 
-  private String cleCompte(String login) {
-    return "souv-a:" + realm + ":" + empreinte(identifiant(login));
+  public static String cleCompteSaisi(String saisi) {
+    return "nom:" + identifiant(saisi);
+  }
+
+  private String base(String compte) {
+    return realm + ":" + empreinte(compte);
+  }
+
+  private String clePaire(String compte, String adr) {
+    return "souv-t:" + base(compte) + ":" + empreinte(adresse(adr));
   }
 
   /** Attente du couple après n échecs : 0 jusqu'à 4, puis 2, 4, 8… secondes, plafonnée à 15 min. */
@@ -107,54 +124,69 @@ public final class Temporisation {
     return m == null ? 0 : Long.parseLong(m.getOrDefault(k, "0"));
   }
 
-  private static Set<String> adresses(Map<String, String> compte) {
-    Set<String> s = new LinkedHashSet<>();
-    if (compte != null) for (String a : compte.getOrDefault("a", "").split(",")) if (!a.isEmpty()) s.add(a);
-    return s;
+  /** Emplacements occupés (fenêtre glissante : chacun expire 15 min après sa réservation). */
+  private int occupes(String prefixe) {
+    int n = 0;
+    for (int k = 1; k <= EMPLACEMENTS; k++) if (magasin.lire(prefixe + k) != null) n++;
+    return n;
   }
 
-  /** Vrai si le compte est sous attaque (échecs depuis au moins 3 adresses dans la fenêtre). */
-  public boolean sousAttaque(String login, long maintenantS) {
-    Map<String, String> compte = magasin.lire(cleCompte(login));
-    return compte != null && adresses(compte).size() >= ADRESSES_POUR_ATTAQUE
-        && maintenantS < longue(compte, "t") + FENETRE_S;
+  /** Réserve atomiquement un emplacement libre ; aucune mise à jour concurrente ne se perd. */
+  private void compter(String prefixe) {
+    for (int k = 1; k <= EMPLACEMENTS; k++) if (magasin.ajouterSiAbsent(prefixe + k, FENETRE_S, Map.of())) return;
+  }
+
+  /**
+   * Réserve la tentative du couple (une seule en vol) ; faux si une autre est en cours : l'appelant répond
+   * comme pour une attente, sans vérifier le mot de passe. Toujours suivi de {@link #liberer}.
+   */
+  public boolean reserver(String compte, String adr) {
+    return magasin.ajouterSiAbsent("souv-v:" + clePaire(compte, adr), RESERVATION_S, Map.of());
+  }
+
+  public void liberer(String compte, String adr) {
+    magasin.effacer("souv-v:" + clePaire(compte, adr));
+  }
+
+  /** Vrai si le compte est sous attaque (échecs depuis au moins 3 adresses dans les 15 dernières minutes). */
+  public boolean sousAttaque(String compte, long maintenantS) {
+    return occupes("souv-aa:" + base(compte) + ":") >= ADRESSES_POUR_ATTAQUE
+        && maintenantS < longue(magasin.lire("souv-at:" + base(compte)), "t") + FENETRE_S;
   }
 
   /** Secondes à attendre avant une nouvelle tentative de ce couple ; 0 si elle est permise. */
-  public long attenteRestante(String login, String adr, long maintenantS) {
-    Map<String, String> paire = magasin.lire(clePaire(login, adr));
+  public long attenteRestante(String compte, String adr, long maintenantS) {
+    Map<String, String> paire = magasin.lire(clePaire(compte, adr));
     int echecs = entier(paire, "n");
     long attente = Math.max(0, longue(paire, "t") + delaiApres(echecs) - maintenantS);
-    Map<String, String> compte = magasin.lire(cleCompte(login));
-    if (sousAttaque(login, maintenantS)) {
-      long finAttaque = longue(compte, "t") + FENETRE_S;
+    if (sousAttaque(compte, maintenantS)) {
+      long finAttaque = longue(magasin.lire("souv-at:" + base(compte)), "t") + FENETRE_S;
       boolean adresseFautive = echecs >= ECHECS_ADRESSE_SOUS_ATTAQUE;
-      boolean plafondAtteint = entier(compte, "e") >= ECHECS_COMPTE_SOUS_ATTAQUE && echecs > 0;
+      boolean plafondAtteint = occupes("souv-ae:" + base(compte) + ":") >= ECHECS_COMPTE_SOUS_ATTAQUE && echecs > 0;
       if (adresseFautive || plafondAtteint) attente = Math.max(attente, finAttaque - maintenantS);
     }
     return attente;
   }
 
-  public void echec(String login, String adr, long maintenantS) {
-    String cp = clePaire(login, adr);
+  /** Échec enregistré ; appelé sous réservation du couple (le compteur du couple n'a pas de concurrent). */
+  public void echec(String compte, String adr, long maintenantS) {
+    String cp = clePaire(compte, adr);
     int echecs = entier(magasin.lire(cp), "n") + 1;
     Map<String, String> n = new HashMap<>();
     n.put("n", Integer.toString(echecs));
     n.put("t", Long.toString(maintenantS));
     magasin.ecrire(cp, FENETRE_S + delaiApres(echecs), n);
-    String cc = cleCompte(login);
-    Map<String, String> compte = magasin.lire(cc);
-    Set<String> adr2 = adresses(compte);
-    adr2.add(empreinte(adresse(adr)));
-    Map<String, String> c = new HashMap<>();
-    c.put("a", String.join(",", adr2));
-    c.put("t", Long.toString(maintenantS));
-    c.put("e", Integer.toString(entier(compte, "e") + 1));
-    magasin.ecrire(cc, FENETRE_S, c);
+    String b = base(compte);
+    compter("souv-ae:" + b + ":");
+    if (magasin.ajouterSiAbsent("souv-a1:" + b + ":" + empreinte(adresse(adr)), FENETRE_S, Map.of()))
+      compter("souv-aa:" + b + ":");
+    Map<String, String> t = new HashMap<>();
+    t.put("t", Long.toString(maintenantS));
+    magasin.ecrire("souv-at:" + b, FENETRE_S, t);
   }
 
   /** Une connexion réussie efface les échecs de CE couple seulement. */
-  public void succes(String login, String adr) {
-    magasin.effacer(clePaire(login, adr));
+  public void succes(String compte, String adr) {
+    magasin.effacer(clePaire(compte, adr));
   }
 }

@@ -18,6 +18,7 @@ servers:
 security:
   - oidc: []
   - jetonApi: []
+  - sessionPanneau: []
 tags:
   - name: organisations
   - name: domaines
@@ -25,6 +26,7 @@ tags:
   - name: taches
   - name: infrastructure
   - name: audit
+  - name: identite
 paths:
   /organizations:
     get:
@@ -655,6 +657,88 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Extension' }
         default: { $ref: '#/components/responses/Probleme' }
+  /connexion:
+    get:
+      tags: [identite]
+      operationId: debuterConnexion
+      security: []
+      description: |
+        ADM-05, E-31 — début de la connexion du panneau : redirection vers Keycloak (code + PKCE S256), état lié
+        au navigateur par un témoin temporaire __Host-souverain-connexion (HttpOnly, Secure, SameSite=Lax, 5 min).
+      responses:
+        '302':
+          description: Redirection vers le formulaire du fournisseur d'identité
+          headers: { Location: { $ref: '#/components/headers/Location' } }
+        default: { $ref: '#/components/responses/Probleme' }
+  /connexion/retour:
+    get:
+      tags: [identite]
+      operationId: terminerConnexion
+      security: []
+      description: |
+        ADM-05 — retour de Keycloak : état à usage unique lié au témoin du navigateur, code échangé avec le
+        vérificateur PKCE, jeton validé (E-31), compte provisionné exigé. Ouvre une session : témoin
+        __Host-souverain-session (HttpOnly, Secure, SameSite=Strict, 12 h). Aucun jeton OIDC n'est rendu.
+      parameters:
+        - { name: code, in: query, required: true, schema: { type: string, maxLength: 2048 } }
+        - { name: state, in: query, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' } }
+      responses:
+        '302':
+          description: Session ouverte, retour au panneau
+          headers: { Location: { $ref: '#/components/headers/Location' } }
+        default: { $ref: '#/components/responses/Probleme' }
+  /sessions:
+    get:
+      tags: [identite]
+      operationId: listerSessions
+      description: ADM-05 — sessions actives du compte connecté (la session courante est marquée).
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Limite'
+      responses:
+        '200':
+          description: Page de sessions
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    required: [elements]
+                    properties:
+                      elements: { type: array, items: { $ref: '#/components/schemas/Session' } }
+        default: { $ref: '#/components/responses/Probleme' }
+  /sessions/{sessionId}/actions/revoquer:
+    post:
+      tags: [identite]
+      operationId: revoquerSession
+      description: ADM-05 — révocation définitive d'une session du compte ; la session d'autrui est introuvable.
+      parameters:
+        - $ref: '#/components/parameters/CleIdempotence'
+        - { name: sessionId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Session révoquée }
+        default: { $ref: '#/components/responses/Probleme' }
+  /deconnexion:
+    post:
+      tags: [identite]
+      operationId: deconnecter
+      description: |
+        ADM-05 — révoque la session courante, efface le témoin et renvoie l'adresse de fin de session Keycloak.
+        Par témoin, l'en-tête Origin doit être celui du panneau (CSRF).
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      responses:
+        '200':
+          description: Session fermée
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [finSession]
+                properties:
+                  finSession: { type: string, format: uri }
+        default: { $ref: '#/components/responses/Probleme' }
   /secours/activation:
     post:
       tags: [infrastructure]
@@ -736,6 +820,11 @@ components:
       type: http
       scheme: bearer
       description: API-05 — jeton d'API « snk_ », portée limitée, expirable et révocable.
+    sessionPanneau:
+      type: apiKey
+      in: cookie
+      name: __Host-souverain-session
+      description: ADM-05 — session du panneau (témoin HttpOnly, Secure, SameSite=Strict ; 15 min d'inactivité, 12 h).
     oidc:
       type: openIdConnect
       openIdConnectUrl: https://id.domaine-identite.example/realms/plateforme/.well-known/openid-configuration
@@ -818,6 +907,18 @@ components:
       minLength: 2
       maxLength: 63
       pattern: '^(?=[a-z0-9-]*[a-z])[a-z0-9](?:[a-z0-9]|-(?!-)){0,61}[a-z0-9]$'
+    Session:
+      type: object
+      additionalProperties: false
+      required: [id, creeLe, derniereActivite, expireMax, adresse, agent, courante]
+      properties:
+        id: { type: string, format: uuid }
+        creeLe: { $ref: '#/components/schemas/Horodatage' }
+        derniereActivite: { $ref: '#/components/schemas/Horodatage' }
+        expireMax: { $ref: '#/components/schemas/Horodatage' }
+        adresse: { type: [string, 'null'] }
+        agent: { type: [string, 'null'], maxLength: 300 }
+        courante: { type: boolean }
     Page:
       type: object
       required: [suivant]

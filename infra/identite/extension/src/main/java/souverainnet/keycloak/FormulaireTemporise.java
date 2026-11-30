@@ -8,6 +8,8 @@ import org.keycloak.authentication.authenticators.browser.UsernamePasswordForm;
 import org.keycloak.models.KeycloakSession;
 import java.util.Map;
 import org.keycloak.models.SingleUseObjectProvider;
+import org.keycloak.models.UserModel;
+import org.keycloak.models.utils.KeycloakModelUtils;
 
 /**
  * Formulaire identifiant et mot de passe de Keycloak, précédé de la temporisation (ADM-04, E-32) : pendant une
@@ -42,19 +44,35 @@ public final class FormulaireTemporise extends UsernamePasswordForm {
       }
 
       @Override
+      public boolean ajouterSiAbsent(String cle, long dureeS, Map<String, String> valeur) {
+        return p.putIfAbsent(cle, dureeS);
+      }
+
+      @Override
       public void effacer(String cle) {
         p.remove(cle);
       }
     }, contexte.getRealm().getId());
-    if (t.attenteRestante(login, adresse, maintenant()) > 0) {
-      contexte.getEvent().detail("username", login).error("souverain_temporisation");
-      Response r = challenge(contexte, MESSAGE, null);
-      contexte.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, r);
-      return false;
+    // Clé du compte : l'identifiant Keycloak du compte résolu exactement comme le fera la vérification ; un
+    // identifiant inexistant garde sa forme normalisée (même traitement, aucune divulgation, ADM-03).
+    UserModel u = KeycloakModelUtils.findUserByNameOrEmail(contexte.getSession(), contexte.getRealm(), login.trim());
+    String compte = u != null ? Temporisation.cleCompteExistant(u.getId()) : Temporisation.cleCompteSaisi(login);
+    if (!t.reserver(compte, adresse)) return temporiser(contexte, login);
+    try {
+      if (t.attenteRestante(compte, adresse, maintenant()) > 0) return temporiser(contexte, login);
+      boolean ok = super.validateForm(contexte, formulaire);
+      if (ok) t.succes(compte, adresse);
+      else t.echec(compte, adresse, maintenant());
+      return ok;
+    } finally {
+      t.liberer(compte, adresse);
     }
-    boolean ok = super.validateForm(contexte, formulaire);
-    if (ok) t.succes(login, adresse);
-    else t.echec(login, adresse, maintenant());
-    return ok;
+  }
+
+  private boolean temporiser(AuthenticationFlowContext contexte, String login) {
+    contexte.getEvent().detail("username", login).error("souverain_temporisation");
+    Response r = challenge(contexte, MESSAGE, null);
+    contexte.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, r);
+    return false;
   }
 }

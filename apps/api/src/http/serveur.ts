@@ -43,6 +43,21 @@ import {
 import { creerTache, lireTache, type Tache } from '../domaine/taches.js';
 import { creerExtension, listerExtensions } from '../domaine/extensions.js';
 import { activer, sessionSecours } from '../domaine/secours.js';
+import {
+  consommerRetour,
+  debuterConnexion,
+  effacerTemoin,
+  lireTemoin,
+  listerSessions,
+  ouvrirSession,
+  revoquerSession,
+  TEMOIN_CONNEXION,
+  TEMOIN_SESSION,
+  temoinConnexion,
+  temoinSession,
+  validerSession,
+  type ConfigConnexion,
+} from '../domaine/sessions.js';
 import { changerEtatOrganisation, creerOrganisation, type Contexte } from '../domaine/organisations.js';
 import { autoriser, type Attribution, type Condition, type Role } from '@souverainnet/contracts';
 import { refusProdOidc, VerificateurOidc } from './oidc.js';
@@ -85,6 +100,8 @@ export interface ConfigApi {
   readonly curseurs: TrousseauCurseurs;
   /** Vérification des jetons Keycloak (E-31) : requise pour toute route de plateforme ; obligatoire en prod. */
   readonly oidc?: VerificateurOidc;
+  /** ADM-05 : connexion du panneau (code + PKCE) et sessions par témoin ; absent : aucune session. */
+  readonly connexion?: ConfigConnexion;
   readonly crochets: ConfigCrochets;
   /** Origines web admises pour le flux temps réel (CSWSH) ; aucune par défaut. */
   readonly originesTempsReel?: readonly string[];
@@ -109,6 +126,13 @@ export function controlerConfig(c: ConfigApi): void {
   if (c.valkey === undefined || c.abonneValkey === undefined) refus.push('Valkey requis (débit partagé, temps réel)');
   if (c.oidc === undefined) refus.push('vérification des jetons Keycloak requise (E-31)');
   else refus.push(...refusProdOidc(c.oidc));
+  if (c.connexion !== undefined) {
+    const x = c.connexion;
+    if (![x.issuer, x.redirection, x.origine, x.jetonUrl ?? 'https://'].every((u) => u.startsWith('https://')))
+      refus.push('connexion du panneau : https requis (témoins Secure, ADM-05)');
+    if (c.oidc?.emetteurs.some((e) => e.issuer === x.issuer && e.realm === 'plateforme') !== true)
+      refus.push('connexion du panneau : l’émetteur doit être celui du realm plateforme vérifié');
+  }
   if (c.crochets.politique.exceptionsPourEssai.length > 0) refus.push('exceptions de sortie réservées aux essais');
   if (c.crochets.politique.proxy === undefined) refus.push('proxy de sortie requis (SVC-11, E-14)');
   if (c.crochets.politique.plagesInternes.length === 0)
@@ -144,7 +168,12 @@ export interface PrincipalPlateforme {
   readonly attributions: readonly Attribution[];
   /** Conditions de la table des droits que la route applique elle-même (ex. hors_super_admin). */
   readonly conditions: readonly Condition[];
+  /** ADM-05 : session du panneau qui porte la requête (absente pour un jeton Bearer). */
+  readonly session?: string;
 }
+
+/** Action réservée : toute personne authentifiée de la plateforme, sur ses propres données (ses sessions). */
+const SOI = 'compte.soi';
 
 const contextePlateforme = (r: Requete): Contexte & { plateforme: PrincipalPlateforme } => {
   const p = r.souverain?.plateforme;
@@ -191,6 +220,17 @@ function exigerCle(req: Requete): void {
 }
 
 const jeton = (entete: string | undefined): string | undefined => /^Bearer (\S{1,8192})$/.exec(entete ?? '')?.[1];
+
+/** Compte de la plateforme actif et ses rôles actuels (relus à chaque requête, ADM-01). */
+async function compteActif(pool: pg.Pool, sujet: string): Promise<{ id: string; roles: Role[] } | undefined> {
+  const u = await pool.query<{ id: string; roles: Role[] }>(
+    `SELECT u.id, array(SELECT a.role FROM appartenances a WHERE a.utilisateur_id = u.id
+                         AND a.organisation_id IS NULL AND a.supprime_le IS NULL) AS roles
+       FROM utilisateurs u WHERE u.sujet_oidc = $1 AND u.realm = 'plateforme' AND u.etat = 'ACTIF' AND u.supprime_le IS NULL`,
+    [sujet],
+  );
+  return u.rows[0];
+}
 
 /** Authentification, portée et limitation de débit, dans cet ordre ; l'anonyme est limité par adresse. */
 @Injectable()
@@ -265,6 +305,7 @@ class Garde implements CanActivate {
         throw e;
       });
       const attributions: Attribution[] = [{ role: 'super_administrateur', organisationId: null }];
+      if (action === SOI) throw new ErreurMetier('FORBIDDEN', 403, 'la session de secours n’a pas de sessions');
       const d = autoriser(attributions, action, { organisationId: null });
       if (!d.permis) throw new ErreurMetier('FORBIDDEN', 403, `droit requis : ${action}`);
       if (d.conditions.length > 0)
@@ -290,6 +331,9 @@ class Garde implements CanActivate {
       if (req.method !== 'GET' && req.method !== 'HEAD') exigerCle(req);
       return true;
     }
+    const temoin = lireTemoin(req.headers.cookie, TEMOIN_SESSION);
+    if (brut === undefined && temoin !== undefined && this.config.connexion !== undefined)
+      return this.parSession(req, rep, action, handler, temoin, this.config.connexion);
     if (brut === undefined || !VerificateurOidc.estJwt(brut)) {
       await this.limiter(rep, `ip:${cleAdresse(req.ip)}`, POLITIQUES.anonyme);
       throw new ErreurMetier(
@@ -312,24 +356,69 @@ class Garde implements CanActivate {
     const lecture = req.method === 'GET' || req.method === 'HEAD';
     // Débit du compte AVANT la lecture en base (un compte non provisionné ne fait pas lire la base sans limite).
     await this.limiter(rep, `oidc:${j.sujet}`, lecture ? POLITIQUES.lecture : POLITIQUES.ecriture);
-    const u = await this.config.pool.query<{ id: string; roles: Role[] }>(
-      `SELECT u.id, array(SELECT a.role FROM appartenances a WHERE a.utilisateur_id = u.id
-                           AND a.organisation_id IS NULL AND a.supprime_le IS NULL) AS roles
-         FROM utilisateurs u WHERE u.sujet_oidc = $1 AND u.realm = 'plateforme' AND u.etat = 'ACTIF' AND u.supprime_le IS NULL`,
-      [j.sujet],
-    );
-    const l = u.rows[0];
+    const l = await compteActif(this.config.pool, j.sujet);
     if (!l) throw new ErreurMetier('ACCOUNT_NOT_PROVISIONED', 403, 'compte de la plateforme inconnu ou suspendu');
-    const attributions = l.roles.map((role) => ({ role, organisationId: null }));
+    const { attributions, conditions } = this.droits(l.roles, action, handler);
+    req.souverain = {
+      correlation: req.souverain?.correlation ?? '',
+      plateforme: { genre: 'plateforme', sujet: j.sujet, utilisateurId: l.id, attributions, conditions },
+    };
+    if (!lecture) exigerCle(req);
+    return true;
+  }
+
+  /** ADM-01 : droit de la table sur les rôles actuels ; conditions non gérées par la route → 403. */
+  private droits(
+    roles: readonly Role[],
+    action: string,
+    handler: ReturnType<ExecutionContext['getHandler']>,
+  ): { attributions: Attribution[]; conditions: readonly Condition[] } {
+    const attributions = roles.map((role) => ({ role, organisationId: null }));
+    if (action === SOI) return { attributions, conditions: [] };
     const d = autoriser(attributions, action, { organisationId: null });
     if (!d.permis) throw new ErreurMetier('FORBIDDEN', 403, `droit requis : ${action}`);
     const gerees = this.reflecteur.get<readonly Condition[] | undefined>(CONDITIONS_GEREES, handler) ?? [];
     const nonGerees = d.conditions.filter((c) => !gerees.includes(c));
     if (nonGerees.length > 0)
       throw new ErreurMetier('APPROVAL_REQUIRED', 403, `condition requise : ${nonGerees.join(', ')}`);
+    return { attributions, conditions: d.conditions };
+  }
+
+  /**
+   * ADM-05 : session du panneau par témoin. Écriture admise seulement depuis l'origine du panneau (CSRF, en plus
+   * de SameSite=Strict) ; session valide et prolongée en une instruction ; droits relus à chaque requête.
+   */
+  private async parSession(
+    req: Requete,
+    rep: FastifyReply,
+    action: string,
+    handler: ReturnType<ExecutionContext['getHandler']>,
+    temoin: string,
+    connexion: ConfigConnexion,
+  ): Promise<boolean> {
+    const lecture = req.method === 'GET' || req.method === 'HEAD';
+    if (!lecture && req.headers.origin !== connexion.origine)
+      throw new ErreurMetier('CSRF_REFUSED', 403, 'origine de la requête refusée');
+    await this.limiter(rep, `ip:${cleAdresse(req.ip)}`, POLITIQUES.preAuthentification, false);
+    const maintenant = (this.config.horloge ?? (() => new Date()))();
+    const s = await validerSession(this.config.pool, temoin, maintenant).catch(async (e: unknown) => {
+      await this.limiter(rep, `ip:${cleAdresse(req.ip)}`, POLITIQUES.anonyme);
+      throw e;
+    });
+    await this.limiter(rep, `oidc:${s.sujet}`, lecture ? POLITIQUES.lecture : POLITIQUES.ecriture);
+    const l = await compteActif(this.config.pool, s.sujet);
+    if (!l) throw new ErreurMetier('ACCOUNT_NOT_PROVISIONED', 403, 'compte de la plateforme inconnu ou suspendu');
+    const { attributions, conditions } = this.droits(l.roles, action, handler);
     req.souverain = {
       correlation: req.souverain?.correlation ?? '',
-      plateforme: { genre: 'plateforme', sujet: j.sujet, utilisateurId: l.id, attributions, conditions: d.conditions },
+      plateforme: {
+        genre: 'plateforme',
+        sujet: s.sujet,
+        utilisateurId: l.id,
+        attributions,
+        conditions,
+        session: s.session,
+      },
     };
     if (!lecture) exigerCle(req);
     return true;
@@ -1070,6 +1159,113 @@ class ControleurSecours {
   }
 }
 
+/** ADM-05 : connexion du panneau (code + PKCE, Keycloak), sessions par témoin, liste, révocation, déconnexion. */
+@Controller('api/v1')
+class ControleurConnexion {
+  constructor(@Inject(CONFIG) private readonly config: ConfigApi) {}
+
+  private connexion(): ConfigConnexion {
+    if (this.config.connexion === undefined) throw new ErreurMetier('NOT_FOUND', 404, 'connexion du panneau inactive');
+    return this.config.connexion;
+  }
+
+  @Get('connexion')
+  @Publique(POLITIQUES.anonyme)
+  async debuter(@Res({ passthrough: true }) rep: FastifyReply): Promise<void> {
+    const d = await debuterConnexion(this.config.pool, this.connexion());
+    void rep.code(302).header('location', d.adresse).header('set-cookie', temoinConnexion(d.temoin));
+    void rep.header('cache-control', 'no-store');
+  }
+
+  @Get('connexion/retour')
+  @Publique(POLITIQUES.anonyme)
+  async retour(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Query() q: Record<string, unknown>,
+  ): Promise<void> {
+    const c = this.connexion();
+    const oidc = this.config.oidc;
+    if (oidc === undefined) throw new ErreurMetier('UNAUTHENTICATED', 401, 'aucun fournisseur d’identité configuré');
+    const texte = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+    const jetonAcces = await consommerRetour(
+      this.config.pool,
+      c,
+      texte(q['code']),
+      texte(q['state']),
+      lireTemoin(req.headers.cookie, TEMOIN_CONNEXION),
+    );
+    // Le jeton reçu est validé comme tout jeton Bearer (E-31 : signature, client, acr, audience, durée).
+    const j = await oidc.verifier(jetonAcces);
+    if (j.realm !== 'plateforme' || oidc.emetteurs.find((e) => e.issuer === c.issuer)?.realm !== 'plateforme')
+      throw new ErreurMetier('FORBIDDEN', 403, 'réservé aux comptes de la plateforme');
+    const l = await compteActif(this.config.pool, j.sujet);
+    if (!l) throw new ErreurMetier('ACCOUNT_NOT_PROVISIONED', 403, 'compte de la plateforme inconnu ou suspendu');
+    const maintenant = (this.config.horloge ?? (() => new Date()))();
+    const agent = req.headers['user-agent'];
+    const temoin = await ouvrirSession(this.config.pool, l.id, j.sujet, req.ip, agent, maintenant);
+    void rep
+      .code(302)
+      .header('location', `${c.origine}/`)
+      .header('cache-control', 'no-store')
+      .header('set-cookie', [temoinSession(temoin), effacerTemoin(TEMOIN_CONNEXION)]);
+  }
+
+  @Get('sessions')
+  @Plateforme(SOI)
+  async lister(@Req() req: Requete, @Query() q: Record<string, unknown>): Promise<unknown> {
+    const x = contextePlateforme(req);
+    const principal = `oidc:${x.plateforme.sujet}`;
+    const d = lirePage(q, {}, this.config.curseurs, principal, 'listerSessions:id');
+    const maintenant = (this.config.horloge ?? (() => new Date()))();
+    const apres = d.position?.[0];
+    const l = await listerSessions(
+      this.config.pool,
+      x.plateforme.utilisateurId,
+      maintenant,
+      typeof apres === 'string' ? apres : undefined,
+      d.limite + 1,
+    );
+    return construirePage(
+      l,
+      d,
+      this.config.curseurs,
+      principal,
+      'listerSessions:id',
+      (s) => [s.id],
+      (s) => ({
+        id: s.id,
+        creeLe: horodatage(s.creeLe),
+        derniereActivite: horodatage(s.derniereActivite),
+        expireMax: horodatage(s.expireMax),
+        adresse: s.adresse,
+        agent: s.agent,
+        courante: s.id === x.plateforme.session,
+      }),
+    );
+  }
+
+  @Post('sessions/:sessionId/actions/revoquer')
+  @HttpCode(204)
+  @Plateforme(SOI)
+  async revoquer(@Req() req: Requete, @Param('sessionId') id: string): Promise<void> {
+    const x = contextePlateforme(req);
+    await revoquerSession(this.config.pool, x.plateforme.utilisateurId, identifiant(id), x.auteur, req.ip);
+  }
+
+  @Post('deconnexion')
+  @Plateforme(SOI)
+  async deconnecter(@Req() req: Requete, @Res({ passthrough: true }) rep: FastifyReply): Promise<unknown> {
+    const x = contextePlateforme(req);
+    const c = this.connexion();
+    if (x.plateforme.session !== undefined)
+      await revoquerSession(this.config.pool, x.plateforme.utilisateurId, x.plateforme.session, x.auteur, req.ip);
+    void rep.code(200).header('set-cookie', effacerTemoin(TEMOIN_SESSION)).header('cache-control', 'no-store');
+    const q = new URLSearchParams({ client_id: c.client, post_logout_redirect_uri: `${c.origine}/` });
+    return { finSession: `${c.issuer}/protocol/openid-connect/logout?${q.toString()}` };
+  }
+}
+
 /** Exécutant de la tâche « crochet.essai » : nouvelle version du crochet, événement remis à lui seul. */
 export const executantEssaiCrochet = {
   executer: async (c: Client, x: Contexte, t: Tache): Promise<void> => {
@@ -1115,6 +1311,7 @@ export async function creerServeur(config: ConfigApi): Promise<Serveur> {
     controllers: [
       ControleurAudit,
       ControleurSecours,
+      ControleurConnexion,
       ControleurPlateforme,
       ControleurActionsOrganisation,
       ControleurOrganisations,

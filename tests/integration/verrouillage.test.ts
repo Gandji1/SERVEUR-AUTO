@@ -4,6 +4,7 @@
  * « attaque de verrouillage depuis une adresse : le titulaire légitime se connecte ». Les adresses sont simulées
  * par X-Forwarded-For (Keycloak d'essai démarré avec --proxy-headers=xforwarded).
  */
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
@@ -103,7 +104,7 @@ beforeAll(async () => {
     requirement: 'REQUIRED',
   });
   await adminJson(`/${REALM}`, 'PUT', { browserFlow: 'souverain-navigateur' });
-  for (const login of ['titulaire', 'cible', 'variante', 'six']) {
+  for (const login of ['titulaire', 'cible', 'variante', 'six', 'controle', 'parallele', 'mandataire']) {
     await adminJson(`/${REALM}/users`, 'POST', {
       username: login,
       enabled: true,
@@ -147,6 +148,57 @@ describe('ADM-04 et E-32 — temporisation et verrouillage', () => {
       expect(await tenter(v, 'mauvais', '198.51.100.20')).toBe('refuse');
     expect(await tenter('variante', mdpTitulaire, '198.51.100.20')).toBe('temporise');
   });
+
+  it('ADM-04 : un caractère de contrôle devant l’identifiant (retiré par Keycloak) ne donne aucun essai de plus', async () => {
+    for (let i = 0; i < 5; i++) expect(await tenter('controle', 'mauvais', '198.51.100.30')).toBe('refuse');
+    expect(await tenter('controle', 'mauvais', '198.51.100.30')).toBe('temporise');
+    for (const v of ['\u0001controle', '\u000econtrole', 'controle\u001f', '\u0008CONTROLE'])
+      expect(await tenter(v, mdpTitulaire, '198.51.100.30')).toBe('temporise');
+  });
+
+  it('ADM-04 : 40 tentatives simultanées depuis une adresse ne vérifient pas plus de 5 mots de passe', async () => {
+    const r = await Promise.all(Array.from({ length: 40 }, () => tenter('parallele', 'mauvais', '198.51.100.40')));
+    const refus = r.filter((x) => x === 'refuse').length;
+    expect(refus).toBeGreaterThanOrEqual(1);
+    expect(refus).toBeLessThanOrEqual(5);
+    expect(r.filter((x) => x === 'temporise').length).toBe(40 - refus);
+  });
+
+  it('E-32 : X-Forwarded-For venant d’une adresse qui n’est pas un mandataire de confiance est ignoré', () => {
+    // Le client tourne dans le réseau Docker (adresse non listée dans --proxy-trusted-addresses) et annonce une
+    // adresse différente à chaque tentative : Keycloak les attribue toutes à sa vraie adresse.
+    const conteneur = 'souverain-keycloak-test';
+    const ip = execFileSync(
+      'docker',
+      ['inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', conteneur],
+      {
+        encoding: 'utf8',
+      },
+    ).trim();
+    execFileSync('docker', [
+      'cp',
+      new URL('./outils/ClientNonMandataire.java', import.meta.url).pathname,
+      `${conteneur}:/tmp/ClientNonMandataire.java`,
+    ]);
+    const sortie = execFileSync(
+      'docker',
+      [
+        'exec',
+        conteneur,
+        'java',
+        '/tmp/ClientNonMandataire.java',
+        `http://${ip}:8080`,
+        REALM,
+        'navigateur-essai',
+        RETOUR,
+        'mandataire',
+        '7',
+      ],
+      { encoding: 'utf8', timeout: 120_000 },
+    );
+    const lignes = sortie.split('\n').filter((l) => /^(connecte|refuse|temporise)$/.test(l));
+    expect(lignes).toEqual(['refuse', 'refuse', 'refuse', 'refuse', 'refuse', 'temporise', 'temporise']);
+  }, 150_000);
 
   it('ADM-04 : en IPv6, tout le /64 compte pour une seule adresse', async () => {
     for (let i = 1; i <= 5; i++) expect(await tenter('six', 'mauvais', `2001:db8:5:6::${String(i)}`)).toBe('refuse');
