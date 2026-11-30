@@ -94,9 +94,29 @@ describe('E-31 et ADM-02 à ADM-05 — realm plateforme de production', () => {
   it('E-31 : un seul client actif, public avec PKCE S256, sans mot de passe direct ni flux implicite', () => {
     // Les clients par défaut de Keycloak sont déclarés pour être désactivés (« enabled: false ») ; aucun autre.
     const actifs = realm.clients.filter((c) => (c as { enabled?: boolean }).enabled !== false);
-    expect(actifs.map((c) => c.clientId)).toEqual(['souverain-panneau']);
-    expect(realm.clients.map((c) => c.clientId).sort()).toEqual(['account', 'account-console', 'souverain-panneau']);
-    for (const c of actifs) {
+    expect(actifs.map((c) => c.clientId).sort()).toEqual(['souverain-collecteur-audit', 'souverain-panneau']);
+    expect(realm.clients.map((c) => c.clientId).sort()).toEqual([
+      'account',
+      'account-console',
+      'souverain-collecteur-audit',
+      'souverain-panneau',
+    ]);
+    // ADM-06 : le collecteur n'est qu'un compte de service (aucun flux de connexion), lecteur des événements.
+    const collecteur = actifs.find((c) => c.clientId === 'souverain-collecteur-audit') as unknown as Record<
+      string,
+      unknown
+    >;
+    expect([
+      collecteur['serviceAccountsEnabled'],
+      collecteur['standardFlowEnabled'],
+      collecteur['directAccessGrantsEnabled'],
+      collecteur['implicitFlowEnabled'],
+      collecteur['publicClient'],
+    ]).toEqual([true, false, false, false, false]);
+    expect((realm as unknown as { users: { clientRoles: Record<string, string[]> }[] }).users[0]?.clientRoles).toEqual({
+      'realm-management': ['view-events'],
+    });
+    for (const c of actifs.filter((x) => x.clientId === 'souverain-panneau')) {
       expect(c.directAccessGrantsEnabled).toBe(false);
       expect(c.implicitFlowEnabled).toBe(false);
       expect(c.attributes['pkce.code.challenge.method']).toBe('S256');

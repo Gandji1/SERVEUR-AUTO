@@ -267,6 +267,11 @@ describe('ADM-05 — sessions du panneau', () => {
     );
     expect(JSON.stringify(retour.entetes)).not.toMatch(/eyJ[A-Za-z0-9_-]+\.eyJ/);
     expect((await appel('GET', '/api/v1/extensions', { cookie })).statut).toBe(200);
+    // ADM-06 : l'ouverture de session est au journal d'audit, attribuée au compte.
+    const ouverte = await b.proprietaire.query<{ auteur: string }>(
+      "SELECT auteur FROM journal_audit WHERE action = 'session.ouverte' ORDER BY date DESC LIMIT 1",
+    );
+    expect(ouverte.rows[0]?.auteur).toBe(`oidc:${comptes['sa1']?.sujet ?? ''}`);
     // La base ne garde que l'empreinte SHA-256 du témoin (ADM-12).
     const brut = cookie.split('=')[1] ?? '';
     const r = await b.proprietaire.query<{ n: string }>(

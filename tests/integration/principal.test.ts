@@ -14,6 +14,7 @@ import { transaction } from '../../apps/api/src/donnees/base.js';
 import {
   AUDIENCE_API,
   CLIENT_PANNEAU,
+  configurationCollecte,
   configurationIdentite,
   demarrerExecutant,
   demarrerPublieur,
@@ -147,5 +148,26 @@ describe('API-06 et ADM-10 — publieur du point d’entrée', () => {
       abonne.disconnect();
       valkey.disconnect();
     }
+  });
+});
+
+describe('ADM-06 — configuration du journal des connexions', () => {
+  it('ADM-06 : en production, pas de démarrage sans secret du collecteur ; base déduite de l’émetteur', () => {
+    expect(() => configurationCollecte({}, 'prod')).toThrow('SOUVERAIN_IDP_COLLECTEUR_SECRET');
+    expect(configurationCollecte({}, 'dev')).toBeUndefined();
+    expect(
+      configurationCollecte(
+        {
+          SOUVERAIN_OIDC_EMETTEUR: 'https://id.exemple.invalid/realms/plateforme',
+          SOUVERAIN_IDP_COLLECTEUR_SECRET: 's',
+        },
+        'prod',
+      ),
+    ).toEqual({
+      base: 'https://id.exemple.invalid',
+      realm: 'plateforme',
+      client: 'souverain-collecteur-audit',
+      secret: 's',
+    });
   });
 });

@@ -16,6 +16,8 @@
  *                              mot de passe seul — 0, 1, mot-de-passe — est refusé au démarrage)
  *   SOUVERAIN_PANNEAU_ORIGINE  origine du panneau (https://admin.<domaine>) : active la connexion (ADM-05)
  *   SOUVERAIN_OIDC_JETON       point d'échange du code (facultatif : interne à la grappe)
+ *   SOUVERAIN_IDP_COLLECTEUR_SECRET  secret du client souverain-collecteur-audit : journal des connexions (ADM-06 ;
+ *                              obligatoire en prod) ; SOUVERAIN_IDP_INTERNE : base interne de Keycloak (facultative)
  *   SOUVERAIN_ANCRE_AUDIT      dossier du site de sauvegarde (ajout seul) : ancre du journal d'audit (ADM-06 ;
  *                              obligatoire en prod)
  *   SOUVERAIN_ALERTES_URL      adresse des astreintes : toute alerte y est POSTée (SEC-07 ; obligatoire en prod)
@@ -27,6 +29,7 @@ import { creerJeton, PORTEES } from './domaine/jetons-api.js';
 import { creerOrganisation } from './domaine/organisations.js';
 import { alerteurHttp } from './alertes.js';
 import { ancrer, entrepotDossier, verifierAncre } from './donnees/ancre-audit.js';
+import { collecterConnexions, type ConfigCollecte } from './domaine/connexions-idp.js';
 import { creerPool, transaction } from './donnees/base.js';
 import { enregistrerEvenement } from './donnees/evenements.js';
 import { recontrolerExtensions } from './domaine/extensions.js';
@@ -232,6 +235,26 @@ export function adresseAstreintes(env: Env, profil: Profil): string | undefined 
   return undefined;
 }
 
+/** ADM-06 : collecte des connexions de Keycloak (client de service en lecture seule) ; obligatoire en prod. */
+export function configurationCollecte(env: Env, profil: Profil): ConfigCollecte | undefined {
+  const issuer = env['SOUVERAIN_OIDC_EMETTEUR'];
+  const secret = env['SOUVERAIN_IDP_COLLECTEUR_SECRET'];
+  if (issuer === undefined || issuer === '' || secret === undefined || secret === '') {
+    if (profil === 'prod')
+      throw new Error('profil prod refusé : SOUVERAIN_IDP_COLLECTEUR_SECRET requis (journal des connexions, ADM-06)');
+    return undefined;
+  }
+  const m = /^(https?:\/\/[^/]+)\/realms\/([a-z0-9-]+)$/.exec(issuer);
+  if (!m?.[1] || !m[2]) throw new Error('SOUVERAIN_OIDC_EMETTEUR invalide');
+  const interne = env['SOUVERAIN_IDP_INTERNE'];
+  return {
+    base: interne !== undefined && interne !== '' ? interne : m[1],
+    realm: m[2],
+    client: 'souverain-collecteur-audit',
+    secret,
+  };
+}
+
 export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>; adresse: string }> {
   const brut = env['SOUVERAIN_PROFIL'] ?? 'prod';
   if (brut !== 'dev' && brut !== 'prod') throw new Error('SOUVERAIN_PROFIL : dev ou prod');
@@ -244,6 +267,7 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
   }
   const urlApp = exiger(env, 'SOUVERAIN_PG_APP');
   const urlAlertes = adresseAstreintes(env, profil);
+  const collecte = configurationCollecte(env, profil);
   const dossierAncre = env['SOUVERAIN_ANCRE_AUDIT'];
   if (profil === 'prod' && (dossierAncre === undefined || dossierAncre === ''))
     throw new Error('profil prod refusé : SOUVERAIN_ANCRE_AUDIT requis (copie hors site du journal, ADM-06)');
@@ -340,6 +364,15 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
     );
   }, 600_000);
   controleAncre.unref();
+  const collecteConnexions = setInterval(() => {
+    if (collecte === undefined) return;
+    void collecterConnexions(pool, collecte).catch((e: unknown) => {
+      config.journal?.('alerte', 'journal des connexions : collecte en échec', {
+        nom: e instanceof Error ? e.name : '',
+      });
+    });
+  }, 30_000);
+  collecteConnexions.unref();
   const arreterExecutant = demarrerExecutant(pool, EXECUTANTS, (e: unknown) => {
     config.journal?.('alerte', 'exécutant des tâches en échec', { nom: e instanceof Error ? e.name : '' });
   });
@@ -354,6 +387,7 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
       clearInterval(recontrole);
       clearInterval(ancrage);
       clearInterval(controleAncre);
+      clearInterval(collecteConnexions);
       await arreterExecutant();
       await arreterPublieur();
       await serveur.fermer();
