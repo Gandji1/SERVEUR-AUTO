@@ -144,7 +144,9 @@ describe('API-03 — curseurs signés, filtres explicites, horodatages ISO 8601'
     for (let i = 0; i < 3; i++) await b.jetonDe(l, ['taches:lire']);
     const p1 = await requete(b.serveur, 'GET', `${jetons(l)}?limite=1&actif=true`, { jeton: l.jeton });
     const c = String(p1.corps['suivant']);
-    const altere = `${c.slice(0, -2)}${c.endsWith('A') ? 'B' : 'A'}${c.slice(-1)}`;
+    // Avant-dernier caractère remplacé par un caractère DIFFÉRENT (le tester sur lui, pas sur le dernier).
+    const altere = `${c.slice(0, -2)}${c.at(-2) === 'A' ? 'B' : 'A'}${c.slice(-1)}`;
+    expect(altere).not.toBe(c);
     for (const [nom, url, jeton] of [
       ['altéré', `${jetons(l)}?limite=1&actif=true&curseur=${altere}`, l.jeton],
       ['autre filtre', `${jetons(l)}?limite=1&actif=false&curseur=${c}`, l.jeton],

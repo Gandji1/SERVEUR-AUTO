@@ -5,20 +5,14 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import {
-  ceremonie,
-  partager,
-  partDepuisTexte,
-  partEnTexte,
-  reconstituer,
-  sceller,
-} from '../../apps/api/src/domaine/secours.js';
+import { ceremonie, partager, partDepuisTexte, partEnTexte, reconstituer } from '../../apps/api/src/domaine/secours.js';
 import { lancer } from '../../apps/api/src/outils/ceremonie-secours.js';
+import { VerificateurOidc } from '../../apps/api/src/http/oidc.js';
 import { banc, requete, type Banc } from './api-base.js';
 
 const graine = Number(process.env['FC_SEED']);
 let b: Banc;
-let parts: string[] = [];
+const parts: string[] = [];
 const alertes: string[] = [];
 
 beforeAll(async () => {
@@ -30,7 +24,10 @@ beforeAll(async () => {
       },
     },
   });
-  parts = await sceller(b.proprietaire);
+  await ceremonie(b.proprietaire, ['Essai A', 'Essai B', 'Essai C', 'Essai D', 'Essai E'], (_d, part) => {
+    parts.push(part);
+    return Promise.resolve();
+  });
 }, 120_000);
 afterAll(async () => b.fermer(), 60_000);
 
@@ -212,3 +209,70 @@ describe('SEC-07 — cérémonie de scellement (docs/securite/secours.md)', () =
     await expect(lancer({}, [], true)).rejects.toThrow('SOUVERAIN_PG_MIGRATION');
   });
 });
+
+describe('SEC-07 — moindre privilège : la base seule ouvre une session de secours, sur preuve du secret', () => {
+  it('SEC-07 : le rôle applicatif ne peut pas insérer une session de secours (aucune part, aucun audit)', async () => {
+    await expect(
+      b.pool.query(
+        "INSERT INTO sessions_secours (empreinte, expire_le) VALUES (decode(repeat('ab', 32), 'hex'), now() + interval '1 hour')",
+      ),
+    ).rejects.toThrow(/permission denied/);
+  });
+
+  it('SEC-07 : la fonction d’activation refuse une preuve qui ne vient pas du secret reconstitué', async () => {
+    const compter = async (): Promise<string | undefined> =>
+      (await b.proprietaire.query<{ n: string }>('SELECT count(*) AS n FROM sessions_secours')).rows[0]?.n;
+    const avant = await compter();
+    await expect(
+      b.pool.query('SELECT * FROM activer_secours($1, $2, 3600, NULL, ARRAY[1,2,3]::smallint[])', [
+        randomBytes(32),
+        randomBytes(32),
+      ]),
+    ).rejects.toThrow('activation de secours refusée');
+    expect(await compter()).toBe(avant);
+  });
+
+  it('SEC-07 : l’activation est auditée avec les parts présentées (attribution aux détenteurs)', async () => {
+    // Parts fraîches : le bloc précédent a rescellé le compte.
+    const fraiches: string[] = [];
+    await ceremonie(b.proprietaire, ['F A', 'F B', 'F C', 'F D', 'F E'], (_d, part) => {
+      fraiches.push(part);
+      return Promise.resolve();
+    });
+    await b.viderDebit();
+    const choisies = [fraiches[4] ?? '', fraiches[1] ?? '', fraiches[2] ?? ''];
+    const r = await activer(choisies);
+    expect(r.statut).toBe(201);
+    const a = await b.proprietaire.query<{ apres: { parts: number[] }; ressource: string }>(
+      "SELECT apres, ressource FROM journal_audit WHERE action = 'secours.active' ORDER BY date DESC LIMIT 1",
+    );
+    expect(a.rows[0]?.apres.parts).toEqual([5, 2, 3]);
+    expect(a.rows[0]?.ressource).toMatch(/^secours\/[0-9a-f-]{36}$/);
+  });
+
+  it('E-31 §5 : Keycloak configuré mais ARRÊTÉ — l’activation de secours fonctionne et administre', async () => {
+    const arrete = await banc({
+      config: {
+        oidc: new VerificateurOidc([
+          { issuer: 'http://127.0.0.1:9/realms/plateforme', realm: 'plateforme', audience: 'souverain-api' },
+        ]),
+      },
+    });
+    try {
+      await ceremonie(arrete.proprietaire, ['K A', 'K B', 'K C', 'K D', 'K E'], (_d, part) => {
+        nouvelles.push(part);
+        return Promise.resolve();
+      });
+      const r = await requete(arrete.serveur, 'POST', '/api/v1/secours/activation', {
+        corps: { parts: nouvelles.slice(0, 3) },
+        cle: randomUUID(),
+      });
+      expect(r.statut).toBe(201);
+      const l = await requete(arrete.serveur, 'GET', '/api/v1/extensions', { jeton: String(r.corps['jeton']) });
+      expect(l.statut).toBe(200);
+    } finally {
+      await arrete.fermer();
+    }
+  }, 120_000);
+});
+const nouvelles: string[] = [];

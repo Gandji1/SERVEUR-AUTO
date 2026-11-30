@@ -374,6 +374,21 @@ describe('ADM-06 — journal d’audit scellé, ajout seul', () => {
     }
     expect(await verifierChaine(pool)).toEqual({ rang: 1, motif: 'contenu' });
   });
+
+  it('ADM-06 : contenu scellé ET colonnes réécrits de façon cohérente, sans rechaîner — rompt la chaîne', async () => {
+    const c = await proprietaire.connect();
+    try {
+      await c.query('SET session_replication_role = replica');
+      // Le faussaire rend le contenu scellé cohérent avec la colonne altérée : seule l'empreinte le trahit.
+      await c.query(
+        "UPDATE journal_audit SET auteur = 'faussaire', contenu_scelle = jsonb_set(contenu_scelle::jsonb, '{auteur}', '\"faussaire\"')::text WHERE rang = 1",
+      );
+    } finally {
+      await c.query('SET session_replication_role = origin');
+      c.release();
+    }
+    expect(await verifierChaine(pool)).toEqual({ rang: 1, motif: 'chaine' });
+  });
 });
 
 describe('DNS-06 — unicité partielle des noms (E-21)', () => {

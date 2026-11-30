@@ -1,7 +1,7 @@
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import type pg from 'pg';
 import { auditer } from '../donnees/audit.js';
-import { transaction } from '../donnees/base.js';
+import { transaction, type Client } from '../donnees/base.js';
 import { enregistrerEvenement } from '../donnees/evenements.js';
 import { ErreurMetier } from './erreurs.js';
 
@@ -86,26 +86,30 @@ export function partDepuisTexte(t: string): Buffer {
 const empreinteScrypt = (secret: Buffer, sel: Buffer): Buffer =>
   scryptSync(secret, sel, 32, { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
 
+/** Preuve d'activation : n'existe que si le secret a été reconstitué ; la base n'en garde que le SHA-256. */
+const preuveActivation = (secret: Buffer): Buffer =>
+  createHmac('sha256', secret).update('souverainnet/secours/activation').digest();
+
 /**
- * Cérémonie de scellement (connexion du PROPRIÉTAIRE des tables, hors de l'application) : tire le secret, en
- * garde l'empreinte, renvoie les 5 parts à remettre. Le secret n'est jamais écrit ailleurs.
+ * Scellement (dans la transaction de la cérémonie, connexion du PROPRIÉTAIRE) : tire le secret, en garde
+ * l'empreinte scrypt et l'empreinte de la preuve d'activation, renvoie les 5 parts. Le secret n'est jamais écrit.
  */
-export async function sceller(proprietaire: pg.Pool): Promise<string[]> {
+async function sceller(c: Client): Promise<string[]> {
   const secret = randomBytes(32);
   const sel = randomBytes(16);
-  await proprietaire.query(
-    `INSERT INTO compte_secours (id, sel, empreinte) VALUES (1, $1, $2)
-     ON CONFLICT (id) DO UPDATE SET sel = EXCLUDED.sel, empreinte = EXCLUDED.empreinte, scelle_le = now()`,
-    [sel, empreinteScrypt(secret, sel)],
+  await c.query(
+    `INSERT INTO compte_secours (id, sel, empreinte, preuve_empreinte) VALUES (1, $1, $2, $3)
+     ON CONFLICT (id) DO UPDATE SET sel = EXCLUDED.sel, empreinte = EXCLUDED.empreinte,
+       preuve_empreinte = EXCLUDED.preuve_empreinte, scelle_le = now()`,
+    [sel, empreinteScrypt(secret, sel), createHash('sha256').update(preuveActivation(secret)).digest()],
   );
   // Identité du compte de secours (auteur de ses actes) : créée une fois, rôle super_administrateur.
-  await transaction(proprietaire, async (c) => {
-    const u = await c.query<{ id: string }>(
-      "INSERT INTO utilisateurs (sujet_oidc, realm) VALUES ($1, 'plateforme') ON CONFLICT (sujet_oidc) DO NOTHING RETURNING id",
-      [SUJET_SECOURS],
-    );
-    const id = u.rows[0]?.id;
-    if (id === undefined) return;
+  const u = await c.query<{ id: string }>(
+    "INSERT INTO utilisateurs (sujet_oidc, realm) VALUES ($1, 'plateforme') ON CONFLICT (sujet_oidc) DO NOTHING RETURNING id",
+    [SUJET_SECOURS],
+  );
+  const id = u.rows[0]?.id;
+  if (id !== undefined) {
     await enregistrerEvenement(c, {
       agregatType: 'utilisateur',
       agregatId: id,
@@ -115,7 +119,7 @@ export async function sceller(proprietaire: pg.Pool): Promise<string[]> {
       correlation: id.replaceAll('-', ''),
     });
     await c.query("INSERT INTO appartenances (utilisateur_id, role) VALUES ($1, 'super_administrateur')", [id]);
-  });
+  }
   const parts = partager(secret).map(partEnTexte);
   secret.fill(0);
   return parts;
@@ -134,8 +138,9 @@ export async function ceremonie(
   const noms = detenteurs.map((d) => d.trim());
   if (noms.length !== PARTS || new Set(noms).size !== PARTS || noms.some((d) => !/^[\p{L}\p{N} ._'-]{2,80}$/u.test(d)))
     throw new Error(`cérémonie : ${String(PARTS)} détenteurs distincts requis (libellés de 2 à 80 caractères)`);
-  const parts = await sceller(proprietaire);
-  await transaction(proprietaire, async (c) => {
+  // Une seule transaction : nouveau scellement, révocation des sessions ouvertes et audit — tout ou rien.
+  const parts = await transaction(proprietaire, async (c) => {
+    const nouvelles = await sceller(c);
     const ouvertes = await c.query<{ id: string; version: string }>(
       'SELECT id, version FROM sessions_secours WHERE revoque_le IS NULL FOR UPDATE',
     );
@@ -157,6 +162,7 @@ export async function ceremonie(
       ressource: 'compte_secours',
       apres: { detenteurs: noms, seuil: SEUIL, sessionsRevoquees: ouvertes.rowCount ?? 0 },
     });
+    return nouvelles;
   });
   for (const [i, d] of noms.entries()) {
     await remettre(d, parts[i] ?? '', i + 1);
@@ -202,33 +208,24 @@ export async function activer(
   const l = r.rows[0];
   if (!l) return refus('compte non scellé');
   const ok = timingSafeEqual(empreinteScrypt(secret, l.sel), l.empreinte);
+  const preuve = preuveActivation(secret);
   secret.fill(0);
   if (!ok) return refus('secret incorrect');
   const jeton = `sec_${randomBytes(32).toString('hex')}`;
-  const s = await transaction(pool, async (c) => {
-    const ins = await c.query<{ id: string; expire_le: Date }>(
-      'INSERT INTO sessions_secours (empreinte, expire_le) VALUES ($1, now() + make_interval(secs => $2)) RETURNING id, expire_le',
-      [empreinteSession(jeton), DUREE_SESSION_S],
+  const abscisses = partsTexte.map((t) => partDepuisTexte(t)[0] ?? 0);
+  // SEC-07 : la session n'est ouverte que par la fonction de la base (droits du propriétaire), sur preuve du
+  // secret reconstitué ; session, événement et audit (avec les abscisses des parts) dans la même transaction.
+  let s: { session_id: string; expire_le: Date } | undefined;
+  try {
+    const r = await pool.query<{ session_id: string; expire_le: Date }>(
+      'SELECT session_id, expire_le FROM activer_secours($1, $2, $3, $4, $5)',
+      [preuve, empreinteSession(jeton), DUREE_SESSION_S, adresse, abscisses],
     );
-    const v = ins.rows[0];
-    if (!v) throw new Error('session de secours non créée');
-    await enregistrerEvenement(c, {
-      agregatType: 'secours',
-      agregatId: v.id,
-      version: 1,
-      type: 'secours.active',
-      donnees: { expireLe: v.expire_le.toISOString() },
-      correlation: v.id.replaceAll('-', ''),
-    });
-    await auditer(c, {
-      auteur: 'secours',
-      action: 'secours.active',
-      ressource: `secours/${v.id}`,
-      apres: { expireLe: v.expire_le.toISOString() },
-      adresse,
-    });
-    return v;
-  });
+    s = r.rows[0];
+  } catch {
+    s = undefined;
+  }
+  if (s === undefined) return refus('preuve refusée');
   alerter('compte de secours ACTIVÉ : une session de super-administration de 1 h est ouverte');
   return { jeton, expireLe: s.expire_le };
 }
