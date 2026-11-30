@@ -14,6 +14,8 @@ declare module 'vitest' {
   export interface ProvidedContext {
     keycloakUrl: string;
     keycloakAdmin: string;
+    /** Nom du conteneur Keycloak d'essai (une copie isolée peut en utiliser un autre). */
+    keycloakConteneur: string;
   }
 }
 
@@ -108,4 +110,5 @@ export default async function setup(projet: TestProject): Promise<void> {
   }
   projet.provide('keycloakUrl', url);
   projet.provide('keycloakAdmin', mdp);
+  projet.provide('keycloakConteneur', NOM);
 }

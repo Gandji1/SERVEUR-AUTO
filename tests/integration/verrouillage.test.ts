@@ -196,7 +196,7 @@ describe('ADM-04 et E-32 — temporisation et verrouillage', () => {
   it('E-32 : X-Forwarded-For venant d’une adresse qui n’est pas un mandataire de confiance est ignoré', () => {
     // Le client tourne dans le réseau Docker (adresse non listée dans --proxy-trusted-addresses) et annonce une
     // adresse différente à chaque tentative : Keycloak les attribue toutes à sa vraie adresse.
-    const conteneur = 'souverain-keycloak-test';
+    const conteneur = inject('keycloakConteneur');
     const ip = execFileSync(
       'docker',
       ['inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', conteneur],

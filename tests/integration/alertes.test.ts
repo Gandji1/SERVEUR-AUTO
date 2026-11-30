@@ -8,7 +8,15 @@ import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { alerteurHttp } from '../../apps/api/src/alertes.js';
 import { ceremonie } from '../../apps/api/src/domaine/secours.js';
-import { adresseAstreintes, demarrerPublieur, puitsAstreintes } from '../../apps/api/src/principal.js';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { remettreAlertesSecours } from '../../apps/api/src/alertes.js';
+import { creerOrganisation } from '../../apps/api/src/domaine/organisations.js';
+import { transaction } from '../../apps/api/src/donnees/base.js';
+import { publier } from '../../apps/api/src/donnees/evenements.js';
+import { adresseAstreintes, demarrer } from '../../apps/api/src/principal.js';
+import { baseDeTest } from './base.js';
 import { banc, requete } from './api-base.js';
 
 let recepteur: Server;
@@ -97,55 +105,82 @@ describe('SEC-07 — canal d’alerte vers les astreintes', () => {
     expect(() => alerteurHttp('ftp://x')).toThrow('adresse des astreintes invalide');
   });
 
-  it('SEC-07 : alerte d’activation PERSISTANTE — récepteur en panne : l’événement attend ; rétabli : alerte reçue', async () => {
+  it('SEC-07 : astreintes en panne — la file d’événements n’est pas bloquée ; rétablies — alerte remise une fois', async () => {
     recus.length = 0;
     const b = await banc();
-    let arreter: () => Promise<void> = () => Promise.resolve();
     try {
       const parts: string[] = [];
       await ceremonie(b.proprietaire, ['A a', 'B b', 'C c', 'D d', 'E e'], (_d, p) => {
         parts.push(p);
         return Promise.resolve();
       });
-      const r = await requete(b.serveur, 'POST', '/api/v1/secours/activation', {
-        corps: { parts: parts.slice(0, 3) },
-        cle: randomUUID(),
-      });
-      expect(r.statut).toBe(201);
+      expect(
+        (
+          await requete(b.serveur, 'POST', '/api/v1/secours/activation', {
+            corps: { parts: parts.slice(0, 3) },
+            cle: randomUUID(),
+          })
+        ).statut,
+      ).toBe(201);
       echecsAvant = 1_000_000; // astreintes injoignables
-      arreter = demarrerPublieur(
-        b.pool,
-        b.valkey,
-        b.espace,
-        b.config.crochets,
-        () => undefined,
-        50,
-        puitsAstreintes(url),
+      await expect(remettreAlertesSecours(b.pool, url)).rejects.toThrow('alerte refusée');
+      // Un événement sans rapport est publié normalement, une seule fois.
+      await transaction(b.pool, (c) =>
+        creerOrganisation(c, { auteur: 'essai', correlation: 'x' }, 'file-libre', 'file-libre'),
       );
-      await new Promise((ok) => setTimeout(ok, 600));
-      const enAttente = await b.pool.query<{ n: string }>(
-        "SELECT count(*) AS n FROM evenements_sortants WHERE type = 'secours.active' AND publie_le IS NULL",
-      );
-      expect(enAttente.rows[0]?.n).toBe('1');
+      const vus: string[] = [];
+      while ((await publier(b.pool, (e) => Promise.resolve(void vus.push(e.type)))) > 0);
+      expect(vus.filter((t) => t === 'organisation.creee')).toHaveLength(1);
       echecsAvant = 0; // rétablies
-      await expect
-        .poll(() => recus.map((x) => String(x['message'])), { timeout: 10_000 })
-        .toContainEqual(expect.stringContaining('compte de secours ACTIVÉ'));
-      await expect
-        .poll(
-          async () =>
-            (
-              await b.pool.query<{ n: string }>(
-                "SELECT count(*) AS n FROM evenements_sortants WHERE type = 'secours.active' AND publie_le IS NULL",
-              )
-            ).rows[0]?.n,
-          { timeout: 10_000 },
-        )
-        .toBe('0');
+      expect(await remettreAlertesSecours(b.pool, url)).toBeGreaterThanOrEqual(1);
+      expect(await remettreAlertesSecours(b.pool, url)).toBe(0);
+      expect(recus.filter((x) => String(x['message']).includes('compte de secours ACTIVÉ'))).toHaveLength(1);
     } finally {
       echecsAvant = 0;
-      await arreter();
       await b.fermer();
+    }
+  }, 120_000);
+
+  it('SEC-07 et ADM-06 : serveur démarré (demarrer) — activation et ancre amputée alertent les astreintes', async () => {
+    recus.length = 0;
+    const base = await baseDeTest();
+    const dossier = mkdtempSync(join(tmpdir(), 'ancre-demarrer-'));
+    const s = await demarrer(
+      {
+        SOUVERAIN_PROFIL: 'dev',
+        SOUVERAIN_PG_MIGRATION: base.url,
+        SOUVERAIN_PG_APP: base.urlApp,
+        SOUVERAIN_ECOUTE: '127.0.0.1:0',
+        SOUVERAIN_ALERTES_URL: url,
+        SOUVERAIN_ANCRE_AUDIT: dossier,
+      },
+      { surveillanceMs: 100, alertesMs: 100 },
+    );
+    try {
+      const parts: string[] = [];
+      await ceremonie(base.proprietaire, ['A a', 'B b', 'C c', 'D d', 'E e'], (_d, p) => {
+        parts.push(p);
+        return Promise.resolve();
+      });
+      const r = await fetch(`${s.adresse}/api/v1/secours/activation`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+        body: JSON.stringify({ parts: parts.slice(0, 3) }),
+      });
+      expect(r.status).toBe(201);
+      await expect
+        .poll(() => recus.map((x) => String(x['message'])), { timeout: 15_000 })
+        .toContainEqual(expect.stringContaining('compte de secours ACTIVÉ'));
+      // Ancre : attendre un segment, puis l'amputer sur le « site de sauvegarde » → alerte.
+      await expect.poll(() => readdirSync(dossier).length, { timeout: 15_000 }).toBeGreaterThan(0);
+      for (const f of readdirSync(dossier)) rmSync(join(dossier, f));
+      await expect
+        .poll(() => recus.map((x) => String(x['message'])), { timeout: 15_000 })
+        .toContainEqual(expect.stringContaining('ancre hors site'));
+    } finally {
+      await s.fermer();
+      await base.fermer();
+      rmSync(dossier, { recursive: true, force: true });
     }
   }, 120_000);
 });

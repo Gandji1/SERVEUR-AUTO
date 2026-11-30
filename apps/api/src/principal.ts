@@ -27,8 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { Redis } from 'iovalkey';
 import { creerJeton, PORTEES } from './domaine/jetons-api.js';
 import { creerOrganisation } from './domaine/organisations.js';
-import { alerteurHttp, remettreAlerte } from './alertes.js';
-import type { EvenementPublie } from './donnees/evenements.js';
+import { alerteurHttp, remettreAlertesSecours } from './alertes.js';
 import { dossierAncre, entrepotDossier, surveillerAudit } from './donnees/ancre-audit.js';
 import { collecterConnexions, type ConfigCollecte } from './domaine/connexions-idp.js';
 import { creerPool, transaction } from './donnees/base.js';
@@ -203,16 +202,12 @@ export function demarrerPublieur(
   crochets: ConfigCrochets,
   alerter: (e: unknown) => void,
   intervalleMs = 500,
-  /** SEC-07 : remise persistante des alertes portées par des événements (ex. secours.active). */
-  astreintes?: (e: EvenementPublie) => Promise<void>,
 ): () => Promise<void> {
   let enCours: Promise<void> = Promise.resolve();
   let arrete = false;
   const tour = async (): Promise<void> => {
     while (!arrete) {
       const n = await publier(pool, async (e) => {
-        // Alerte d'abord : en cas d'échec, l'événement reste à publier et sera représenté (au moins une fois).
-        await astreintes?.(e);
         await planifierLivraisons(pool, e);
         if (valkey !== undefined) await diffuser(valkey, e, espace);
       });
@@ -260,19 +255,16 @@ export function configurationCollecte(env: Env, profil: Profil): ConfigCollecte 
   };
 }
 
-/** SEC-07 : les événements du secours deviennent des alertes remises aux astreintes avec accusé de réception. */
-export const puitsAstreintes =
-  (url: string) =>
-  async (e: EvenementPublie): Promise<void> => {
-    if (!e.type.startsWith('secours.')) return;
-    const message =
-      e.type === 'secours.active'
-        ? 'compte de secours ACTIVÉ : une session de super-administration de 1 h est ouverte'
-        : `compte de secours : ${e.type}`;
-    await remettreAlerte(url, message, { evenement: e.id, type: e.type, ...e.donnees });
-  };
+/** Intervalles des tâches de fond (réglables pour les essais). */
+export interface Intervalles {
+  readonly surveillanceMs: number;
+  readonly alertesMs: number;
+}
 
-export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>; adresse: string }> {
+export async function demarrer(
+  env: Env,
+  intervalles: Intervalles = { surveillanceMs: 60_000, alertesMs: 5_000 },
+): Promise<{ fermer: () => Promise<void>; adresse: string }> {
   const brut = env['SOUVERAIN_PROFIL'] ?? 'prod';
   if (brut !== 'dev' && brut !== 'prod') throw new Error('SOUVERAIN_PROFIL : dev ou prod');
   const profil: Profil = brut;
@@ -365,7 +357,7 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
     void surveillerAudit(pool, entrepot, (m, champs) => {
       config.journal?.('alerte', m, champs);
     });
-  }, 60_000);
+  }, intervalles.surveillanceMs);
   ancrage.unref();
   const collecteConnexions = setInterval(() => {
     if (collecte === undefined) return;
@@ -388,15 +380,26 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
       config.journal?.('alerte', 'publication des événements en échec', { nom: e instanceof Error ? e.name : '' });
     },
     500,
-    urlAlertes === undefined ? undefined : puitsAstreintes(urlAlertes),
   );
+  // SEC-07 : alertes du secours remises aux astreintes par un consommateur séparé (file jamais bloquée).
+  const alertesSecours = setInterval(() => {
+    if (urlAlertes === undefined) return;
+    void remettreAlertesSecours(pool, urlAlertes).catch((e: unknown) => {
+      local('erreur', 'alerte du secours non remise aux astreintes (nouvel essai)', {
+        nom: e instanceof Error ? e.name : '',
+      });
+    });
+  }, intervalles.alertesMs);
+  alertesSecours.unref();
   return {
-    adresse: `http://${hote}:${port}`,
+    // Adresse réelle (port effectif si SOUVERAIN_ECOUTE demande le port 0).
+    adresse: await serveur.app.getUrl(),
     fermer: async () => {
       clearInterval(purge);
       clearInterval(scellement);
       clearInterval(recontrole);
       clearInterval(ancrage);
+      clearInterval(alertesSecours);
       clearInterval(collecteConnexions);
       await arreterExecutant();
       await arreterPublieur();

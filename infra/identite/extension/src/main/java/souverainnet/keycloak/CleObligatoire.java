@@ -10,6 +10,8 @@ import org.keycloak.authentication.AuthenticationFlowError;
 import org.keycloak.authentication.Authenticator;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
+import org.keycloak.models.SingleUseObjectProvider;
+import java.util.Map;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.credential.WebAuthnCredentialModel;
 
@@ -29,6 +31,8 @@ public final class CleObligatoire implements Authenticator {
   /** Note de la session d'authentification : invitation vérifiée et consommée dans CETTE connexion. */
   public static final String NOTE = "souverain.invitation.verifiee";
   public static final String FORMULAIRE = "souverain-invitation.ftl";
+  /** Au-delà de ce nombre de codes faux, l'invitation est consommée (aucun essai illimité). */
+  public static final int ESSAIS_CODE_MAX = 5;
   public static final long VALIDITE_MAX_S = 72 * 3600;
   public static final String MESSAGE = "souverainCleRequise";
 
@@ -96,6 +100,21 @@ public final class CleObligatoire implements Authenticator {
       return;
     }
     contexte.getEvent().error("souverain_invitation_refusee");
+    if (u != null) {
+      SingleUseObjectProvider magasin = contexte.getSession().getProvider(SingleUseObjectProvider.class);
+      String cle = "souv-inv:" + contexte.getRealm().getId() + ":" + u.getId();
+      Map<String, String> v = magasin.get(cle);
+      int echecs = (v == null ? 0 : Integer.parseInt(v.getOrDefault("n", "0"))) + 1;
+      magasin.put(cle, VALIDITE_MAX_S, Map.of("n", Integer.toString(echecs)));
+      if (echecs >= ESSAIS_CODE_MAX) {
+        // Trop de codes faux : l'invitation est consommée ; un administrateur doit en émettre une nouvelle.
+        u.removeAttribute(INVITATION);
+        u.removeAttribute(EMPREINTE);
+        magasin.remove(cle);
+        refuser(contexte);
+        return;
+      }
+    }
     Response r = contexte.form().setError("souverainInvitationRefusee").createForm(FORMULAIRE);
     contexte.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, r);
   }

@@ -88,6 +88,7 @@ beforeAll(async () => {
   await creerCompte('enrole', true);
   await creerCompte('sanscle', false);
   await creerCompte('invite2', true);
+  await creerCompte('invite3', true);
   navigateur = await chromium.launch({ args: ['--no-proxy-server'] });
 }, 120_000);
 afterAll(async () => {
@@ -320,6 +321,39 @@ describe('ADM-02 et E-31 — second facteur obligatoire (clé de sécurité), pa
       if (attendu === 'code') expect(await page.locator('#souverain-invitation-form').count()).toBe(1);
       else expect(await page.locator('body').innerText()).toMatch(/invitation d’enrôlement|enrolment invitation/i);
     }
+    await page.close();
+  }, 120_000);
+
+  it('ADM-02 et E-24 : 5 codes d’invitation faux consomment l’invitation ; un code valide abandonné ne ressert pas', async () => {
+    const page = await pageAvecCle();
+    await page.goto(demande().url);
+    await motDePasse(page, 'invite2');
+    for (let i = 0; i < 5; i++) {
+      await page.waitForSelector('#souverain-invitation-form', { timeout: 20_000 });
+      await page.fill('#codeInvitation', `faux-${String(i)}`);
+      await page.click('#kc-login');
+    }
+    await page.waitForLoadState('networkidle');
+    expect(await page.locator('body').innerText()).toMatch(/invitation d’enrôlement|enrolment invitation/i);
+    // Même avec le bon code ensuite : plus d'invitation.
+    await page.goto(demande().url);
+    await motDePasse(page, 'invite2');
+    await page.waitForLoadState('networkidle');
+    expect(await page.locator('#souverain-invitation-form').count()).toBe(0);
+    // Code valide saisi puis page abandonnée avant d'enregistrer la clé : l'invitation est déjà consommée.
+    await page.goto(demande().url);
+    await motDePasse(page, 'invite3');
+    await page.waitForSelector('#souverain-invitation-form', { timeout: 20_000 });
+    await page.fill('#codeInvitation', codeInvitation);
+    await page.click('#kc-login');
+    await page.waitForSelector('#registerWebAuthn', { timeout: 20_000 });
+    const autre = await pageAvecCle();
+    await autre.goto(demande().url);
+    await motDePasse(autre, 'invite3');
+    await autre.waitForLoadState('networkidle');
+    expect(await autre.locator('#souverain-invitation-form').count()).toBe(0);
+    expect(await autre.locator('#registerWebAuthn').count()).toBe(0);
+    await autre.close();
     await page.close();
   }, 120_000);
 

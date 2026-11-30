@@ -1,3 +1,4 @@
+import type pg from 'pg';
 import { masquerSecrets } from './donnees/json.js';
 
 /**
@@ -79,4 +80,30 @@ export async function remettreAlerte(url: string, message: string, champs: Recor
     signal: AbortSignal.timeout(5000),
   });
   if (!r.ok) throw new Error(`astreintes : alerte refusée (${String(r.status)})`);
+}
+
+/** Message d'astreinte d'un événement du secours. */
+export const messageSecours = (type: string): string =>
+  type === 'secours.active'
+    ? 'compte de secours ACTIVÉ : une session de super-administration de 1 h est ouverte'
+    : `compte de secours : ${type}`;
+
+/**
+ * SEC-07 — consommateur des alertes du secours, indépendant de la publication : chaque événement secours.* non
+ * encore remis est POSTé aux astreintes, puis marqué remis (alertes_remises) ; une panne arrête le tour (l'alerte
+ * sera retentée) sans bloquer la file d'événements. Renvoie le nombre d'alertes remises.
+ */
+export async function remettreAlertesSecours(pool: pg.Pool, url: string): Promise<number> {
+  const r = await pool.query<{ id: string; type: string; donnees: Record<string, unknown> }>(
+    `SELECT e.id, e.type, e.donnees FROM evenements_sortants e
+      WHERE e.type LIKE 'secours.%' AND NOT EXISTS (SELECT 1 FROM alertes_remises a WHERE a.evenement_id = e.id)
+      ORDER BY e.survenu_le, e.id LIMIT 50`,
+  );
+  let n = 0;
+  for (const e of r.rows) {
+    await remettreAlerte(url, messageSecours(e.type), { evenement: e.id, type: e.type, ...e.donnees });
+    await pool.query('INSERT INTO alertes_remises (evenement_id) VALUES ($1) ON CONFLICT DO NOTHING', [e.id]);
+    n++;
+  }
+  return n;
 }

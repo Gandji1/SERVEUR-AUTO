@@ -7,6 +7,8 @@ import fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ceremonie, partager, partDepuisTexte, partEnTexte, reconstituer } from '../../apps/api/src/domaine/secours.js';
 import { lancer } from '../../apps/api/src/outils/ceremonie-secours.js';
+import { transaction } from '../../apps/api/src/donnees/base.js';
+import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
 import { VerificateurOidc } from '../../apps/api/src/http/oidc.js';
 import { banc, requete, type Banc } from './api-base.js';
 
@@ -220,9 +222,30 @@ describe('SEC-07 — moindre privilège : la base seule ouvre une session de sec
   });
 
   it('SEC-07 (S2) : une révocation de session de secours est définitive, même pour le rôle applicatif', async () => {
+    const r = await b.proprietaire.query<{ id: string; version: string }>(
+      'SELECT id, version FROM sessions_secours WHERE revoque_le IS NOT NULL LIMIT 1',
+    );
+    const cible = r.rows[0];
+    expect(cible).toBeDefined();
+    // Attaque complète par le rôle applicatif, conforme à toutes les autres règles (version + 1, événement) :
+    // seule la règle de révocation définitive peut la refuser.
     await expect(
-      b.pool.query('UPDATE sessions_secours SET revoque_le = NULL WHERE revoque_le IS NOT NULL'),
-    ).rejects.toThrow();
+      transaction(b.pool, async (c) => {
+        const version = Number(cible?.version ?? 0) + 1;
+        await c.query('UPDATE sessions_secours SET revoque_le = NULL, version = $2 WHERE id = $1', [
+          cible?.id,
+          version,
+        ]);
+        await enregistrerEvenement(c, {
+          agregatType: 'secours',
+          agregatId: cible?.id ?? '',
+          version,
+          type: 'secours.reactive',
+          donnees: {},
+          correlation: 'essai',
+        });
+      }),
+    ).rejects.toThrow(/révoqué le reste/);
   });
 
   it('SEC-07 : la fonction d’activation refuse une preuve qui ne vient pas du secret reconstitué', async () => {

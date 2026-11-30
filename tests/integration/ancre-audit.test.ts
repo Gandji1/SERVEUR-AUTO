@@ -180,6 +180,20 @@ describe('ADM-06 — ancre : copie amputée, fichier piégé, contenu seul alté
     expect(alertes).toContain('journal d’audit : écart avec l’ancre hors site');
   });
 
+  it('ADM-06 : une chaîne rompue en base déclenche l’alerte de la surveillance', async () => {
+    const c = await prop2.connect();
+    try {
+      await c.query('SET session_replication_role = replica');
+      await c.query("UPDATE journal_audit SET empreinte_precedente = decode(repeat('ab', 32), 'hex') WHERE rang = 2");
+    } finally {
+      await c.query('SET session_replication_role = origin');
+      c.release();
+    }
+    const alertes: string[] = [];
+    await surveillerAudit(p2, entrepotDossier(d2), (m) => alertes.push(m));
+    expect(alertes).toContain('journal d’audit : chaîne rompue');
+  });
+
   it('ADM-06 : en production, pas de démarrage sans dossier d’ancre', () => {
     expect(() => dossierAncre({}, true)).toThrow('SOUVERAIN_ANCRE_AUDIT requis');
     expect(dossierAncre({}, false)).toBeUndefined();
