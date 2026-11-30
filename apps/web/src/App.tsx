@@ -1,11 +1,13 @@
 import { useEffect, useState, type ReactElement } from 'react';
 import { MACHINES } from '../../../contracts/src/machines.js';
-import { APPLICATIONS, DOMAINES, NOEUDS } from './donnees/demonstration.js';
-import { SourceDemonstration } from './donnees/source.js';
+import { APPLICATIONS, DEMONSTRATION, DOMAINES, NOEUDS } from './donnees/apercu.js';
+import { SourceApi } from './donnees/source-api.js';
+import { SourceDemonstration, type Source } from './donnees/source.js';
 import { Clients } from './ecrans/Clients.js';
 import { Extensions } from './ecrans/Extensions.js';
 import { useTempsReel } from './donnees/temps-reel.js';
 import { Liste } from './ecrans/Liste.js';
+import { Sessions } from './ecrans/Sessions.js';
 import { Tableau } from './ecrans/Tableau.js';
 import { t, type Cle } from './messages.js';
 
@@ -16,6 +18,7 @@ const ECRANS: readonly { readonly id: string; readonly cle: Cle }[] = [
   { id: 'applications', cle: 'nav.applications' },
   { id: 'domaines', cle: 'nav.domaines' },
   { id: 'infrastructure', cle: 'nav.infrastructure' },
+  { id: 'sessions', cle: 'nav.sessions' },
 ];
 
 function ecranCourant(): string {
@@ -23,13 +26,26 @@ function ecranCourant(): string {
   return ECRANS.some((e) => e.id === h) ? h : 'tableau';
 }
 
-// Démonstration (profil dev) : remplacée par la source API au ticket T1-10.
-const source = new SourceDemonstration();
+// T1-10 : le panneau parle au plan de contrôle. La démonstration n'existe que dans une construction explicite
+// (« vite build --mode demonstration ») : vite.config.ts refuse de l'inclure dans une construction de production.
+const source: Source = DEMONSTRATION ? new SourceDemonstration() : new SourceApi();
 
 export function App(): ReactElement {
   const [ecran, setEcran] = useState(ecranCourant);
   const [journal, setJournal] = useState<string[]>([]);
   const flux = useTempsReel(undefined);
+  const [nbClients, setNbClients] = useState<number | undefined>();
+  useEffect(() => {
+    if (ecran !== 'tableau') return;
+    source.clients().then(
+      (l) => {
+        setNbClients(l.filter((c) => c.etat !== 'SUPPRIMEE').length);
+      },
+      () => {
+        setNbClients(undefined);
+      },
+    );
+  }, [ecran]);
   useEffect(() => {
     const suivre = (): void => {
       setEcran(ecranCourant());
@@ -48,9 +64,11 @@ export function App(): ReactElement {
       <a className="evitement" href="#contenu">
         {t('app.evitement')}
       </a>
-      <p className="bandeau-demo" role="note">
-        {t('app.demo')}
-      </p>
+      {DEMONSTRATION ? (
+        <p className="bandeau-demo" role="note">
+          {t('app.demo')}
+        </p>
+      ) : null}
       <header className="entete">
         <span className="marque">SouverainNet</span>
         <nav aria-label={t('nav.principale')}>
@@ -64,6 +82,17 @@ export function App(): ReactElement {
             ))}
           </ul>
         </nav>
+        {source.deconnecter !== undefined ? (
+          <button
+            type="button"
+            className="deconnexion"
+            onClick={() => {
+              void source.deconnecter?.();
+            }}
+          >
+            {t('app.deconnexion')}
+          </button>
+        ) : null}
       </header>
       <main id="contenu" tabIndex={-1}>
         {journal.length > 0 ? (
@@ -72,13 +101,11 @@ export function App(): ReactElement {
           </div>
         ) : null}
         {ecran === 'tableau' ? (
-          <Tableau
-            flux={[...journal, ...flux]}
-            clients={source.clients().filter((c) => c.etat !== 'SUPPRIMEE').length}
-          />
+          <Tableau flux={[...journal, ...flux]} clients={nbClients} demonstration={DEMONSTRATION} />
         ) : null}
         {ecran === 'clients' ? <Clients source={source} surJournal={noter} /> : null}
         {ecran === 'extensions' ? <Extensions source={source} surJournal={noter} /> : null}
+        {ecran === 'sessions' ? <Sessions source={source} surJournal={noter} /> : null}
         {ecran === 'applications' ? (
           <Liste
             titre="nav.applications"

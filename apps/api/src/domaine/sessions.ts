@@ -72,6 +72,8 @@ export async function debuterConnexion(
     state: etat,
     code_challenge: createHash('sha256').update(v).digest('base64url'),
     code_challenge_method: 'S256',
+    // ADM-05 : une session révoquée ou expirée ne se rouvre jamais en silence par la session SSO de Keycloak.
+    prompt: 'login',
   });
   return { adresse: `${c.issuer}/protocol/openid-connect/auth?${q.toString()}`, temoin };
 }
@@ -164,18 +166,23 @@ export async function validerSession(
   temoin: string,
   maintenant: Date,
 ): Promise<{ session: string; utilisateurId: string; sujet: string }> {
+  const e = empreinte(temoin);
   const r = await pool.query<{ id: string; utilisateur_id: string; sujet_oidc: string }>(
-    `UPDATE sessions s SET derniere_activite = $2
+    `UPDATE sessions s SET derniere_activite = GREATEST(s.derniere_activite, $2::timestamptz)
        FROM utilisateurs u
       WHERE s.temoin_empreinte = $1 AND s.revoque_le IS NULL AND u.id = s.utilisateur_id
         AND s.derniere_activite > $2::timestamptz - make_interval(secs => $3)
         AND s.expire_max > $2::timestamptz
         AND u.etat = 'ACTIF' AND u.supprime_le IS NULL
       RETURNING s.id, s.utilisateur_id, u.sujet_oidc`,
-    [empreinte(temoin), maintenant, INACTIVITE_S],
+    [e, maintenant, INACTIVITE_S],
   );
   const l = r.rows[0];
-  if (!l) throw new ErreurMetier('SESSION_EXPIRED', 401, 'session expirée ou révoquée : reconnectez-vous');
+  if (!l) {
+    // Expiration définitive : une session refusée une fois ne revit jamais (même si l'horloge recule).
+    await pool.query('UPDATE sessions SET revoque_le = now() WHERE temoin_empreinte = $1 AND revoque_le IS NULL', [e]);
+    throw new ErreurMetier('SESSION_EXPIRED', 401, 'session expirée ou révoquée : reconnectez-vous');
+  }
   return { session: l.id, utilisateurId: l.utilisateur_id, sujet: l.sujet_oidc };
 }
 

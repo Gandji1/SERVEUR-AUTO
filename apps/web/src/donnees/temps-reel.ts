@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { sourceDemonstration } from './demonstration.js';
+import { fluxDemonstration } from './apercu.js';
 
 /**
  * ADM-10 : notifications d'état et de tâches en temps réel par WebSocket, reconnexion avec délai croissant
- * borné. En profil dev sans URL, la source de démonstration est utilisée.
+ * borné. Sans URL : flux fictif en construction « demonstration », aucun flux ailleurs.
  */
 export function useTempsReel(url: string | undefined, maximum = 20): string[] {
   const [messages, setMessages] = useState<string[]>([]);
@@ -11,7 +11,7 @@ export function useTempsReel(url: string | undefined, maximum = 20): string[] {
     const recevoir = (m: string): void => {
       setMessages((anciens) => [m, ...anciens].slice(0, maximum));
     };
-    if (url === undefined) return sourceDemonstration(recevoir);
+    if (url === undefined) return fluxDemonstration(recevoir);
     let ws: WebSocket | undefined;
     let delai = 1000;
     let arrete = false;

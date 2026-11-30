@@ -34,14 +34,29 @@ export class RefusSaisie extends Error {
   }
 }
 
+export interface SessionOuverte {
+  readonly id: string;
+  readonly creeLe: string;
+  readonly derniereActivite: string;
+  readonly expireMax: string;
+  readonly adresse: string | null;
+  readonly agent: string | null;
+  readonly courante: boolean;
+}
+
+/** Toutes les opérations sont asynchrones : la source API les exécute sur le serveur, qui fait foi. */
 export interface Source {
   readonly nom: 'demonstration' | 'api';
-  clients(): Client[];
-  creerClient(nom: string, identifiant: string): Client;
-  changerEtatClient(id: string, vers: EtatClient): Client;
-  extensions(): Extension[];
-  verifierExtension(nom: string): { refus: string | null; voisines: readonly string[] };
-  creerExtension(nom: string): Extension;
+  clients(): Promise<Client[]>;
+  creerClient(nom: string, identifiant: string): Promise<Client>;
+  /** Suspendre, réactiver, supprimer : action 202 côté serveur ; la promesse se résout une fois appliquée. */
+  changerEtatClient(id: string, vers: EtatClient): Promise<void>;
+  extensions(): Promise<Extension[]>;
+  creerExtension(nom: string): Promise<Extension>;
+  /** ADM-05 : sessions du compte connecté (API seulement). */
+  sessions?(): Promise<SessionOuverte[]>;
+  revoquerSession?(id: string): Promise<void>;
+  deconnecter?(): Promise<void>;
 }
 
 export const RACINE_PUBLIQUE = lireRacinePublique(racine);
@@ -53,6 +68,18 @@ const TRANSITIONS: Readonly<Record<EtatClient, readonly EtatClient[]>> = {
   SUPPRIMEE: [],
 };
 export const transitionsClient = (e: EtatClient): readonly EtatClient[] => TRANSITIONS[e];
+
+/** Contrôle d'une extension pendant la saisie (même règle que le serveur, contrats partagés). */
+export function verifierExtension(
+  nom: string,
+  existantes: readonly string[],
+): { refus: string | null; voisines: readonly string[] } {
+  const v = controlerExtension(nom, RACINE_PUBLIQUE, new Set(existantes));
+  return { refus: v.refus === null ? null : MESSAGES_REFUS_EXTENSION[v.refus], voisines: v.voisines };
+}
+
+/** Saisie d'extension ramenée à sa forme canonique (« .Benin » → « benin »). */
+export const extensionSaisie = (brute: string): string => brute.trim().toLowerCase().replace(/^\./, '');
 
 const MESSAGES_ETIQUETTE: Readonly<Record<string, string>> = {
   LONGUEUR: 'de 2 à 63 caractères',
@@ -139,11 +166,12 @@ export class SourceDemonstration implements Source {
     this.enregistrer();
   }
 
-  clients(): Client[] {
-    return [...this.etat.clients];
+  clients(): Promise<Client[]> {
+    return Promise.resolve([...this.etat.clients]);
   }
 
-  creerClient(nom: string, identifiant: string): Client {
+  async creerClient(nom: string, identifiant: string): Promise<Client> {
+    await Promise.resolve();
     const n = nom.trim();
     if (n.length < 2 || n.length > 200) throw new RefusSaisie('nom', 'Le nom compte de 2 à 200 caractères.');
     const refus = controlerEtiquette(identifiant);
@@ -163,7 +191,8 @@ export class SourceDemonstration implements Source {
     return c;
   }
 
-  changerEtatClient(id: string, vers: EtatClient): Client {
+  async changerEtatClient(id: string, vers: EtatClient): Promise<void> {
+    await Promise.resolve();
     const c = this.etat.clients.find((x) => x.id === id);
     if (c === undefined) throw new RefusSaisie('client', 'Client introuvable.');
     if (!TRANSITIONS[c.etat].includes(vers))
@@ -171,21 +200,19 @@ export class SourceDemonstration implements Source {
     const n: Client = { ...c, etat: vers };
     this.etat = { ...this.etat, clients: this.etat.clients.map((x) => (x.id === id ? n : x)) };
     this.enregistrer();
-    return n;
   }
 
-  extensions(): Extension[] {
-    return [...this.etat.extensions];
+  extensions(): Promise<Extension[]> {
+    return Promise.resolve([...this.etat.extensions]);
   }
 
-  verifierExtension(nom: string): { refus: string | null; voisines: readonly string[] } {
-    const v = controlerExtension(nom, RACINE_PUBLIQUE, new Set(this.etat.extensions.map((e) => e.nom)));
-    return { refus: v.refus === null ? null : MESSAGES_REFUS_EXTENSION[v.refus], voisines: v.voisines };
-  }
-
-  creerExtension(brute: string): Extension {
-    const nom = brute.trim().toLowerCase().replace(/^\./, '');
-    const v = this.verifierExtension(nom);
+  async creerExtension(brute: string): Promise<Extension> {
+    await Promise.resolve();
+    const nom = extensionSaisie(brute);
+    const v = verifierExtension(
+      nom,
+      this.etat.extensions.map((e) => e.nom),
+    );
     if (v.refus !== null) throw new RefusSaisie('extension', `Extension refusée : ${v.refus}.`);
     const e: Extension = { nom, creeLe: new Date().toISOString(), voisines: v.voisines };
     this.etat = { ...this.etat, extensions: [...this.etat.extensions, e] };

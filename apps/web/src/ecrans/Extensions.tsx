@@ -1,5 +1,12 @@
-import { useState, type ReactElement } from 'react';
-import { RefusSaisie, VERSION_RACINE, type Extension, type Source } from '../donnees/source.js';
+import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import {
+  extensionSaisie,
+  RefusSaisie,
+  verifierExtension,
+  VERSION_RACINE,
+  type Extension,
+  type Source,
+} from '../donnees/source.js';
 
 const date = (iso: string): string =>
   new Date(iso).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -9,11 +16,41 @@ const date = (iso: string): string =>
  * racine publique d'Internet s'affiche pendant la saisie ; le serveur applique la même règle (contrats partagés).
  */
 export function Extensions(props: { readonly source: Source; readonly surJournal: (m: string) => void }): ReactElement {
-  const [extensions, setExtensions] = useState<Extension[]>(() => props.source.extensions());
+  const [extensions, setExtensions] = useState<Extension[] | undefined>();
   const [saisie, setSaisie] = useState('');
   const [erreur, setErreur] = useState<string | undefined>();
-  const nom = saisie.trim().toLowerCase().replace(/^\./, '');
-  const verdict = nom === '' ? undefined : props.source.verifierExtension(nom);
+  const [occupe, setOccupe] = useState(false);
+  const { source, surJournal } = props;
+  const relire = useCallback(async (): Promise<void> => {
+    setExtensions(await source.extensions());
+  }, [source]);
+  useEffect(() => {
+    relire().catch((e: unknown) => {
+      setErreur(e instanceof Error ? e.message : 'Lecture impossible.');
+    });
+  }, [relire]);
+  const nom = extensionSaisie(saisie);
+  const verdict =
+    nom === ''
+      ? undefined
+      : verifierExtension(
+          nom,
+          (extensions ?? []).map((x) => x.nom),
+        );
+  const creer = async (): Promise<void> => {
+    setOccupe(true);
+    try {
+      const x = await source.creerExtension(nom);
+      await relire();
+      setSaisie('');
+      setErreur(undefined);
+      surJournal(`Extension créée : .${x.nom}`);
+    } catch (err) {
+      setErreur(err instanceof RefusSaisie || err instanceof Error ? err.message : 'Création impossible.');
+    } finally {
+      setOccupe(false);
+    }
+  };
 
   return (
     <>
@@ -22,16 +59,7 @@ export function Extensions(props: { readonly source: Source; readonly surJournal
         className="formulaire"
         onSubmit={(e) => {
           e.preventDefault();
-          try {
-            const x = props.source.creerExtension(nom);
-            setExtensions(props.source.extensions());
-            setSaisie('');
-            setErreur(undefined);
-            props.surJournal(`Extension créée : .${x.nom}`);
-          } catch (err) {
-            if (err instanceof RefusSaisie) setErreur(err.message);
-            else throw err;
-          }
+          void creer();
         }}
       >
         <h2>Nouvelle extension</h2>
@@ -59,7 +87,11 @@ export function Extensions(props: { readonly source: Source; readonly surJournal
               />
             </span>
           </label>
-          <button type="submit" className="principal" disabled={verdict === undefined || verdict.refus !== null}>
+          <button
+            type="submit"
+            className="principal"
+            disabled={occupe || verdict === undefined || verdict.refus !== null}
+          >
             Créer l’extension
           </button>
         </div>
@@ -77,7 +109,18 @@ export function Extensions(props: { readonly source: Source; readonly surJournal
         ) : null}
       </form>
 
-      <div className="tableau-defilant" role="region" aria-label="Liste des extensions" tabIndex={0}>
+      {extensions === undefined ? (
+        <p className="discret" role="status">
+          Chargement des extensions…
+        </p>
+      ) : null}
+      <div
+        className="tableau-defilant"
+        role="region"
+        aria-label="Liste des extensions"
+        aria-busy={occupe || extensions === undefined}
+        tabIndex={0}
+      >
         <table>
           <thead>
             <tr>
@@ -87,7 +130,7 @@ export function Extensions(props: { readonly source: Source; readonly surJournal
             </tr>
           </thead>
           <tbody>
-            {extensions.map((x) => (
+            {(extensions ?? []).map((x) => (
               <tr key={x.nom}>
                 <th scope="row">
                   <code>.{x.nom}</code>

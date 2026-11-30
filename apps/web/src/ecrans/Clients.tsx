@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { Confirmation } from '../composants/Confirmation.js';
 import { Etat } from '../composants/Etat.js';
 import {
@@ -20,7 +20,18 @@ const date = (iso: string): string =>
 
 /** Super-administrateur : créer un client (organisation), le suspendre, le réactiver ou le supprimer (ADM-08). */
 export function Clients(props: { readonly source: Source; readonly surJournal: (m: string) => void }): ReactElement {
-  const [clients, setClients] = useState<Client[]>(() => props.source.clients());
+  const [clients, setClients] = useState<Client[] | undefined>();
+  const [occupe, setOccupe] = useState(false);
+  const [echec, setEchec] = useState<string | undefined>();
+  const { source, surJournal } = props;
+  const relire = useCallback(async (): Promise<void> => {
+    setClients(await source.clients());
+  }, [source]);
+  useEffect(() => {
+    relire().catch((e: unknown) => {
+      setEchec(e instanceof Error ? e.message : 'Lecture impossible.');
+    });
+  }, [relire]);
   const [nom, setNom] = useState('');
   const [identifiant, setIdentifiant] = useState('');
   const [libre, setLibre] = useState(false);
@@ -28,24 +39,35 @@ export function Clients(props: { readonly source: Source; readonly surJournal: (
   const [aSupprimer, setASupprimer] = useState<Client | undefined>();
   const ident = libre ? identifiant : identifiantPropose(nom);
 
-  const creer = (): void => {
+  const creer = async (): Promise<void> => {
+    setOccupe(true);
     try {
-      const c = props.source.creerClient(nom, ident);
-      setClients(props.source.clients());
+      const c = await source.creerClient(nom, ident);
+      await relire();
       setNom('');
       setIdentifiant('');
       setLibre(false);
       setErreur(undefined);
-      props.surJournal(`Client créé : ${c.nom} (${c.identifiant})`);
+      surJournal(`Client créé : ${c.nom} (${c.identifiant})`);
     } catch (e) {
       if (e instanceof RefusSaisie) setErreur({ champ: e.champ, message: e.message });
-      else throw e;
+      else setErreur({ champ: '', message: e instanceof Error ? e.message : 'Création impossible.' });
+    } finally {
+      setOccupe(false);
     }
   };
-  const changer = (c: Client, vers: EtatClient): void => {
-    props.source.changerEtatClient(c.id, vers);
-    setClients(props.source.clients());
-    props.surJournal(`${LIBELLE[vers]} : ${c.nom} → ${vers}`);
+  const changer = async (c: Client, vers: EtatClient): Promise<void> => {
+    setOccupe(true);
+    setEchec(undefined);
+    try {
+      await source.changerEtatClient(c.id, vers);
+      surJournal(`${LIBELLE[vers]} : ${c.nom} → ${vers}`);
+    } catch (e) {
+      setEchec(e instanceof Error ? e.message : 'Action impossible.');
+    } finally {
+      await relire().catch(() => undefined);
+      setOccupe(false);
+    }
   };
 
   return (
@@ -55,7 +77,7 @@ export function Clients(props: { readonly source: Source; readonly surJournal: (
         className="formulaire"
         onSubmit={(e) => {
           e.preventDefault();
-          creer();
+          void creer();
         }}
         aria-describedby="aide-client"
       >
@@ -91,7 +113,7 @@ export function Clients(props: { readonly source: Source; readonly surJournal: (
               required
             />
           </label>
-          <button type="submit" className="principal">
+          <button type="submit" className="principal" disabled={occupe}>
             Créer le client
           </button>
         </div>
@@ -102,7 +124,23 @@ export function Clients(props: { readonly source: Source; readonly surJournal: (
         ) : null}
       </form>
 
-      <div className="tableau-defilant" role="region" aria-label="Liste des clients" tabIndex={0}>
+      {echec !== undefined ? (
+        <p className="erreur" role="alert">
+          {echec}
+        </p>
+      ) : null}
+      {clients === undefined ? (
+        <p className="discret" role="status">
+          Chargement des clients…
+        </p>
+      ) : null}
+      <div
+        className="tableau-defilant"
+        role="region"
+        aria-label="Liste des clients"
+        aria-busy={occupe || clients === undefined}
+        tabIndex={0}
+      >
         <table>
           <thead>
             <tr>
@@ -114,7 +152,7 @@ export function Clients(props: { readonly source: Source; readonly surJournal: (
             </tr>
           </thead>
           <tbody>
-            {clients.map((c) => (
+            {(clients ?? []).map((c) => (
               <tr key={c.id}>
                 <th scope="row">{c.nom}</th>
                 <td>
@@ -131,9 +169,10 @@ export function Clients(props: { readonly source: Source; readonly surJournal: (
                         key={v}
                         type="button"
                         className={v === 'SUPPRIMEE' ? 'danger' : ''}
+                        disabled={occupe}
                         onClick={() => {
                           if (v === 'SUPPRIMEE') setASupprimer(c);
-                          else changer(c, v);
+                          else void changer(c, v);
                         }}
                       >
                         {LIBELLE[v]}
@@ -155,7 +194,7 @@ export function Clients(props: { readonly source: Source; readonly surJournal: (
           setASupprimer(undefined);
         }}
         surConfirmation={() => {
-          if (aSupprimer) changer(aSupprimer, 'SUPPRIMEE');
+          if (aSupprimer) void changer(aSupprimer, 'SUPPRIMEE');
           setASupprimer(undefined);
         }}
       />

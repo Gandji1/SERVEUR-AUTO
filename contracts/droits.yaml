@@ -236,3 +236,6 @@ actions:
     auditeur: propre
     proprietaire: propre
     developpeur: propre
+  # Sessions des autres comptes (ADM-05, TDR §11.2 « Sécurité et audit : comptes, rôles, sessions » ; D32).
+  session.administrer:
+    super_administrateur: globale

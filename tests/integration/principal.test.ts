@@ -1,0 +1,110 @@
+/**
+ * API-04, ADM-08, E-31, ADM-05 — point d'entrée du plan de contrôle : l'exécutant des tâches 202 tourne et
+ * applique les actions demandées ; la configuration d'identité vient de l'environnement.
+ */
+import { randomBytes } from 'node:crypto';
+import type pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { creerOrganisation, type Contexte } from '../../apps/api/src/domaine/organisations.js';
+import { creerTache, lireTache } from '../../apps/api/src/domaine/taches.js';
+import { transaction } from '../../apps/api/src/donnees/base.js';
+import {
+  AUDIENCE_API,
+  CLIENT_PANNEAU,
+  configurationIdentite,
+  demarrerExecutant,
+  EXECUTANTS,
+} from '../../apps/api/src/principal.js';
+import { baseDeTest } from './base.js';
+
+let pool: pg.Pool;
+let fermer: () => Promise<void>;
+beforeAll(async () => {
+  ({ pool, fermer } = await baseDeTest());
+}, 120_000);
+afterAll(async () => fermer());
+
+const ctx = (): Contexte => ({ auteur: 'essai:principal', correlation: randomBytes(16).toString('hex') });
+
+async function attendre(condition: () => Promise<boolean>, ms = 10_000): Promise<void> {
+  const fin = Date.now() + ms;
+  while (Date.now() < fin) {
+    if (await condition()) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error('délai dépassé');
+}
+
+describe('API-04 et ADM-08 — exécutant des tâches du point d’entrée', () => {
+  it('ADM-08 : une suspension demandée (202) est exécutée par l’exécutant démarré avec le serveur', async () => {
+    const org = await transaction(pool, (c) => creerOrganisation(c, ctx(), 'principal-org', 'principal-org'));
+    const id = await transaction(pool, (c) =>
+      creerTache(c, ctx(), { organisationId: null, type: 'organisation.suspendre', ressourceId: org }),
+    );
+    const alertes: unknown[] = [];
+    const arreter = demarrerExecutant(pool, EXECUTANTS, (e) => alertes.push(e), 50);
+    try {
+      await attendre(async () => (await lireTache(pool, id, null)).etat === 'REUSSIE');
+      const o = await pool.query<{ etat: string }>('SELECT etat FROM organisations WHERE id = $1', [org]);
+      expect(o.rows[0]?.etat).toBe('SUSPENDUE');
+      expect(alertes).toEqual([]);
+    } finally {
+      await arreter();
+    }
+  });
+
+  it('API-04 : l’exécutant arrêté ne prend plus de tâche', async () => {
+    const arreter = demarrerExecutant(pool, EXECUTANTS, () => undefined, 50);
+    await arreter();
+    const org = await transaction(pool, (c) => creerOrganisation(c, ctx(), 'principal-arret', 'principal-arret'));
+    const id = await transaction(pool, (c) =>
+      creerTache(c, ctx(), { organisationId: null, type: 'organisation.suspendre', ressourceId: org }),
+    );
+    await new Promise((r) => setTimeout(r, 300));
+    expect((await lireTache(pool, id, null)).etat).toBe('EN_FILE');
+    // Nettoyage : un autre exécutant la reprend (aucune tâche laissée en file pour les autres essais).
+    const autre = demarrerExecutant(pool, EXECUTANTS, () => undefined, 50);
+    await attendre(async () => (await lireTache(pool, id, null)).etat === 'REUSSIE');
+    await autre();
+  });
+});
+
+describe('E-31 et ADM-05 — configuration d’identité depuis l’environnement', () => {
+  it('E-31 : sans émetteur, ni vérification ni connexion (le profil prod refuse alors de démarrer)', () => {
+    expect(configurationIdentite({})).toEqual({});
+  });
+
+  it('E-31 et ADM-05 : émetteur, client unique du panneau, acr exigés ; connexion déduite de l’origine', () => {
+    const c = configurationIdentite({
+      SOUVERAIN_OIDC_EMETTEUR: 'https://id.exemple.invalid/realms/plateforme',
+      SOUVERAIN_OIDC_ACR: 'webauthn,2',
+      SOUVERAIN_PANNEAU_ORIGINE: 'https://admin.exemple.invalid',
+      SOUVERAIN_OIDC_JETON: 'https://keycloak.interne.invalid/realms/plateforme/protocol/openid-connect/token',
+    });
+    expect(c.oidc?.emetteurs).toEqual([
+      {
+        issuer: 'https://id.exemple.invalid/realms/plateforme',
+        realm: 'plateforme',
+        audience: AUDIENCE_API,
+        clients: [CLIENT_PANNEAU],
+        acr: ['webauthn', '2'],
+      },
+    ]);
+    expect(c.connexion).toEqual({
+      issuer: 'https://id.exemple.invalid/realms/plateforme',
+      client: 'souverain-panneau',
+      redirection: 'https://admin.exemple.invalid/api/v1/connexion/retour',
+      origine: 'https://admin.exemple.invalid',
+      jetonUrl: 'https://keycloak.interne.invalid/realms/plateforme/protocol/openid-connect/token',
+    });
+  });
+
+  it('ADM-05 : une origine avec chemin est refusée', () => {
+    expect(() =>
+      configurationIdentite({
+        SOUVERAIN_OIDC_EMETTEUR: 'https://id.exemple.invalid/realms/plateforme',
+        SOUVERAIN_PANNEAU_ORIGINE: 'https://admin.exemple.invalid/panneau',
+      }),
+    ).toThrow('SOUVERAIN_PANNEAU_ORIGINE');
+  });
+});

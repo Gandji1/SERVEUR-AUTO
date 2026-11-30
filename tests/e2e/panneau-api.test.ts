@@ -1,0 +1,282 @@
+/**
+ * T1-10 et ADM-05 — panneau de PRODUCTION (sans démonstration) branché sur le plan de contrôle réel, en
+ * navigateur réel : connexion par le vrai Keycloak, session par témoin HttpOnly, création et suspension d'un
+ * client (tâche 202 exécutée), sessions, déconnexion. Panneau et API partagent l'origine, comme derrière le
+ * mandataire inverse de production.
+ */
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { extname, join, normalize } from 'node:path';
+import { chromium, type Browser, type Page } from 'playwright-core';
+import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { transaction } from '../../apps/api/src/donnees/base.js';
+import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
+import { VerificateurOidc } from '../../apps/api/src/http/oidc.js';
+import { demarrerExecutant, EXECUTANTS } from '../../apps/api/src/principal.js';
+import { banc, type Banc } from '../integration/api-base.js';
+
+const KC = inject('keycloakUrl');
+const REALM = `plateforme-web-${randomBytes(4).toString('hex')}`;
+const WEB = new URL('../../apps/web', import.meta.url).pathname;
+// Dossier propre à ce fichier : les essais en parallèle ne se partagent pas une construction.
+const DIST = new URL('../../build/dist/web-production', import.meta.url).pathname;
+const TYPES: Readonly<Record<string, string>> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
+let admin = '';
+let b: Banc;
+let frontal: Server;
+let navigateur: Browser;
+let origine = '';
+let arreterExecutant: () => Promise<void> = () => Promise.resolve();
+const mdp = randomBytes(12).toString('hex');
+
+async function adminJson(chemin: string, methode = 'GET', corps?: unknown): Promise<unknown> {
+  const r = await fetch(`${KC}/admin/realms${chemin}`, {
+    method: methode,
+    headers: { authorization: `Bearer ${admin}`, 'content-type': 'application/json' },
+    ...(corps !== undefined ? { body: JSON.stringify(corps) } : {}),
+  });
+  if (!r.ok) throw new Error(`${methode} ${chemin} : ${String(r.status)} ${await r.text()}`);
+  const t = await r.text();
+  return t === '' ? undefined : (JSON.parse(t) as unknown);
+}
+
+const corpsDe = (req: IncomingMessage): Promise<Buffer> =>
+  new Promise((ok, ko) => {
+    const morceaux: Buffer[] = [];
+    req.on('data', (m: Buffer) => morceaux.push(m));
+    req.on('end', () => {
+      ok(Buffer.concat(morceaux));
+    });
+    req.on('error', ko);
+  });
+
+beforeAll(async () => {
+  execFileSync('npx', ['--no-install', 'vite', 'build', '--outDir', DIST, '--emptyOutDir', '--logLevel', 'error'], {
+    cwd: WEB,
+    stdio: 'ignore',
+    env: { ...process.env, NODE_ENV: 'production' },
+  });
+  const dist = DIST;
+  // Frontal : fichiers du panneau, et /api relayé tel quel vers l'API (même origine, témoins compris).
+  frontal = createServer((req, res) => {
+    void (async () => {
+      const url = req.url ?? '/';
+      if (url.startsWith('/api/')) {
+        const corps = await corpsDe(req);
+        const entetes: Record<string, string> = {};
+        for (const [k, v] of Object.entries(req.headers))
+          if (typeof v === 'string' && !['host', 'connection', 'content-length'].includes(k)) entetes[k] = v;
+        const r = await b.serveur.app
+          .getHttpAdapter()
+          .getInstance()
+          .inject({
+            method: req.method as 'GET' | 'POST',
+            url,
+            headers: entetes,
+            ...(corps.length > 0 ? { payload: corps } : {}),
+          });
+        const sortie: Record<string, string | string[]> = {};
+        for (const [k, v] of Object.entries(r.headers))
+          if (v !== undefined && !['content-length', 'connection', 'transfer-encoding'].includes(k))
+            sortie[k] = Array.isArray(v) ? v : String(v);
+        res.writeHead(r.statusCode, sortie).end(r.rawPayload);
+        return;
+      }
+      const chemin = normalize(join(dist, url.split('?')[0]?.replace(/\/$/, '/index.html') ?? '/index.html'));
+      if (!chemin.startsWith(dist)) return void res.writeHead(403).end();
+      try {
+        res
+          .writeHead(200, { 'content-type': TYPES[extname(chemin)] ?? 'application/octet-stream' })
+          .end(readFileSync(chemin));
+      } catch {
+        res.writeHead(404).end();
+      }
+    })();
+  });
+  await new Promise<void>((ok) =>
+    frontal.listen(0, '127.0.0.1', () => {
+      ok();
+    }),
+  );
+  // « localhost » : origine sûre pour le navigateur, qui accepte alors les témoins Secure et __Host- en http.
+  origine = `http://localhost:${String((frontal.address() as AddressInfo).port)}`;
+
+  const t = await fetch(`${KC}/realms/master/protocol/openid-connect/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'password',
+      client_id: 'admin-cli',
+      username: 'admin',
+      password: inject('keycloakAdmin'),
+    }),
+  });
+  admin = ((await t.json()) as { access_token: string }).access_token;
+  await adminJson('', 'POST', {
+    realm: REALM,
+    enabled: true,
+    sslRequired: 'none',
+    clients: [
+      {
+        clientId: 'souverain-panneau',
+        publicClient: true,
+        standardFlowEnabled: true,
+        directAccessGrantsEnabled: false,
+        attributes: { 'pkce.code.challenge.method': 'S256', 'post.logout.redirect.uris': '+' },
+        redirectUris: [`${origine}/api/v1/connexion/retour`],
+        protocolMappers: [
+          {
+            name: 'audience-api',
+            protocol: 'openid-connect',
+            protocolMapper: 'oidc-audience-mapper',
+            config: { 'included.custom.audience': 'souverain-api', 'access.token.claim': 'true' },
+          },
+        ],
+      },
+    ],
+  });
+  await adminJson(`/${REALM}/users`, 'POST', {
+    username: 'admin-essai',
+    enabled: true,
+    emailVerified: true,
+    email: 'admin-essai@essai.invalid',
+    firstName: 'Essai',
+    lastName: 'Admin',
+    credentials: [{ type: 'password', value: mdp, temporary: false }],
+  });
+  const u = (await adminJson(`/${REALM}/users?username=admin-essai&exact=true`)) as { id: string }[];
+  const issuer = `${KC}/realms/${REALM}`;
+  b = await banc({
+    config: {
+      oidc: new VerificateurOidc([
+        { issuer, realm: 'plateforme', audience: 'souverain-api', clients: ['souverain-panneau'], acr: ['1'] },
+      ]),
+      connexion: {
+        issuer,
+        client: 'souverain-panneau',
+        redirection: `${origine}/api/v1/connexion/retour`,
+        origine,
+      },
+    },
+  });
+  await transaction(b.pool, async (c) => {
+    const r = await c.query<{ id: string }>(
+      "INSERT INTO utilisateurs (sujet_oidc, realm) VALUES ($1, 'plateforme') RETURNING id",
+      [u[0]?.id ?? ''],
+    );
+    const id = r.rows[0]?.id ?? '';
+    await enregistrerEvenement(c, {
+      agregatType: 'utilisateur',
+      agregatId: id,
+      version: 1,
+      type: 'utilisateur.cree',
+      donnees: {},
+      correlation: 'essai',
+    });
+    await c.query("INSERT INTO appartenances (utilisateur_id, role) VALUES ($1, 'super_administrateur')", [id]);
+  });
+  arreterExecutant = demarrerExecutant(b.pool, EXECUTANTS, () => undefined, 100);
+  navigateur = await chromium.launch({ args: ['--no-proxy-server'] });
+}, 240_000);
+afterAll(async () => {
+  await navigateur.close();
+  await arreterExecutant();
+  frontal.close();
+  await b.fermer();
+  await adminJson(`/${REALM}`, 'DELETE').catch(() => undefined);
+}, 60_000);
+
+/** Ouvre le panneau : sans session, il conduit au formulaire de Keycloak ; on s'y connecte. */
+async function seConnecter(): Promise<Page> {
+  const page = await (await navigateur.newContext()).newPage();
+  await page.goto(`${origine}/#/clients`);
+  await page.waitForSelector('#kc-form-login', { timeout: 30_000 });
+  await page.fill('#username', 'admin-essai');
+  await page.fill('#password', mdp);
+  await page.click('#kc-login');
+  await page.waitForURL(`${origine}/`, { timeout: 30_000 });
+  return page;
+}
+
+describe('T1-10 et ADM-05 — panneau de production sur l’API réelle', () => {
+  it('ADM-05 : sans session, le panneau mène à Keycloak ; après connexion, témoin HttpOnly et aucun jeton lisible', async () => {
+    const page = await seConnecter();
+    const temoins = await page.context().cookies(origine);
+    const session = temoins.find((c) => c.name === '__Host-souverain-session');
+    expect(session).toMatchObject({ httpOnly: true, secure: true, sameSite: 'Strict', path: '/' });
+    expect(await page.evaluate(() => document.cookie)).not.toContain('souverain-session');
+    expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0);
+    expect(await page.locator('.bandeau-demo').count()).toBe(0);
+    await page.close();
+  }, 90_000);
+
+  it('T1-10 et ADM-08 : créer un client puis le suspendre — la tâche 202 est exécutée et la liste relue', async () => {
+    const page = await seConnecter();
+    await page.goto(`${origine}/#/clients`);
+    await page.waitForSelector('h1:text("Clients")');
+    await page.fill('#client-nom', 'Coopérative des Pêcheurs');
+    expect(await page.inputValue('#client-identifiant')).toBe('cooperative-des-pecheurs');
+    await page.click('button:text("Créer le client")');
+    const ligne = page.locator('tr', { has: page.locator('th', { hasText: 'Coopérative des Pêcheurs' }) });
+    await ligne.waitFor({ timeout: 15_000 });
+    await ligne.getByRole('button', { name: 'Suspendre' }).click();
+    await ligne.getByRole('button', { name: 'Réactiver' }).waitFor({ timeout: 30_000 });
+    const o = await b.pool.query<{ etat: string }>(
+      "SELECT etat FROM organisations WHERE identifiant = 'cooperative-des-pecheurs'",
+    );
+    expect(o.rows[0]?.etat).toBe('SUSPENDUE');
+    // Refus du serveur rendu en français : identifiant déjà pris.
+    await page.fill('#client-nom', 'Coopérative des Pêcheurs');
+    await page.click('button:text("Créer le client")');
+    await expect.poll(() => page.locator('[role="alert"]').textContent()).toContain('déjà pris');
+    await page.close();
+  }, 120_000);
+
+  it('DNS-02 : une extension créée depuis le panneau est enregistrée par le serveur', async () => {
+    const page = await seConnecter();
+    await page.goto(`${origine}/#/extensions`);
+    await page.fill('#extension-nom', 'essaiweb');
+    await page.click('button:text("Créer l’extension")');
+    await page.locator('code', { hasText: '.essaiweb' }).waitFor({ timeout: 15_000 });
+    const r = await b.pool.query("SELECT 1 FROM extensions WHERE nom = 'essaiweb'");
+    expect(r.rowCount).toBe(1);
+    await page.close();
+  }, 90_000);
+
+  it('ADM-05 : « Mes sessions » marque la session courante ; la déconnexion la révoque et mène à Keycloak', async () => {
+    const page = await seConnecter();
+    await page.goto(`${origine}/#/sessions`);
+    await page.locator('td', { hasText: 'Cette session' }).waitFor({ timeout: 15_000 });
+    await page.click('button:text("Se déconnecter")');
+    await page.waitForURL(/\/protocol\/openid-connect\/logout/, { timeout: 15_000 });
+    const r = await page.context().request.get(`${origine}/api/v1/sessions`);
+    expect(r.status()).toBe(401);
+    await page.close();
+  }, 90_000);
+
+  it('T1-10 et docs/securite/verrouillage.md : la construction de production ne contient aucune démonstration', () => {
+    const js = readdirSync(join(DIST, 'assets'))
+      .filter((f) => f.endsWith('.js'))
+      .map((f) => readFileSync(join(DIST, 'assets', f), 'utf8'))
+      .join('\n');
+    for (const trace of ['souverainnet.demonstration', 'boutiquekarim', 'Boutique Karim', 'mairie-ouidah'])
+      expect(js.includes(trace), trace).toBe(false);
+    // Construction de production réelle : React de production (pas de traces de développement).
+    expect(js.includes('registerInternalModuleStart')).toBe(false);
+    expect(js.includes('/connexion')).toBe(true);
+    // Un mode de construction inconnu est refusé (aucune construction « à moitié démonstration »).
+    expect(() =>
+      execFileSync(
+        'npx',
+        ['--no-install', 'vite', 'build', '--mode', 'essai', '--outDir', join(DIST, '..', 'web-refus')],
+        {
+          cwd: WEB,
+          stdio: 'pipe',
+        },
+      ),
+    ).toThrow(/mode de construction inconnu/);
+  });
+});

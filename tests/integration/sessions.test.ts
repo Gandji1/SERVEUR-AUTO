@@ -13,10 +13,12 @@ import { banc, type Banc } from './api-base.js';
 
 const KC = inject('keycloakUrl');
 const REALM = `plateforme-sess-${randomBytes(4).toString('hex')}`;
+const AUTRE = `locataires-sess-${randomBytes(4).toString('hex')}`;
 const ORIGINE = 'https://admin.essai.invalid';
 const RETOUR = `${ORIGINE}/api/v1/connexion/retour`;
 let admin = '';
 let b: Banc;
+let bAutre: Banc;
 let decalageMs = 0;
 const comptes: Record<string, { sujet: string; mdp: string; id: string }> = {};
 
@@ -40,7 +42,7 @@ interface Reponse {
 async function appel(
   methode: 'GET' | 'POST',
   url: string,
-  o: { cookie?: string; origine?: string | null; cle?: boolean } = {},
+  o: { cookie?: string; origine?: string | null; cle?: boolean; banc?: Banc } = {},
 ): Promise<Reponse> {
   const entetes: Record<string, string> = { 'user-agent': 'essai-navigateur/1.0' };
   if (o.cookie !== undefined) entetes['cookie'] = o.cookie;
@@ -48,7 +50,10 @@ async function appel(
     if (o.origine !== null) entetes['origin'] = o.origine ?? ORIGINE;
     if (o.cle !== false) entetes['idempotency-key'] = randomUUID();
   }
-  const r = await b.serveur.app.getHttpAdapter().getInstance().inject({ method: methode, url, headers: entetes });
+  const r = await (o.banc ?? b).serveur.app
+    .getHttpAdapter()
+    .getInstance()
+    .inject({ method: methode, url, headers: entetes });
   let corps: Record<string, unknown> = {};
   try {
     corps = r.json<Record<string, unknown>>();
@@ -112,31 +117,32 @@ beforeAll(async () => {
     }),
   });
   admin = ((await t.json()) as { access_token: string }).access_token;
-  await adminJson('', 'POST', {
-    realm: REALM,
-    enabled: true,
-    sslRequired: 'none',
-    accessTokenLifespan: 300,
-    clients: [
-      {
-        clientId: 'souverain-panneau',
-        publicClient: true,
-        standardFlowEnabled: true,
-        directAccessGrantsEnabled: false,
-        implicitFlowEnabled: false,
-        attributes: { 'pkce.code.challenge.method': 'S256' },
-        redirectUris: [RETOUR],
-        protocolMappers: [
-          {
-            name: 'audience-api',
-            protocol: 'openid-connect',
-            protocolMapper: 'oidc-audience-mapper',
-            config: { 'included.custom.audience': 'souverain-api', 'access.token.claim': 'true' },
-          },
-        ],
-      },
-    ],
-  });
+  for (const nom of [REALM, AUTRE])
+    await adminJson('', 'POST', {
+      realm: nom,
+      enabled: true,
+      sslRequired: 'none',
+      accessTokenLifespan: 300,
+      clients: [
+        {
+          clientId: 'souverain-panneau',
+          publicClient: true,
+          standardFlowEnabled: true,
+          directAccessGrantsEnabled: false,
+          implicitFlowEnabled: false,
+          attributes: { 'pkce.code.challenge.method': 'S256' },
+          redirectUris: [RETOUR],
+          protocolMappers: [
+            {
+              name: 'audience-api',
+              protocol: 'openid-connect',
+              protocolMapper: 'oidc-audience-mapper',
+              config: { 'included.custom.audience': 'souverain-api', 'access.token.claim': 'true' },
+            },
+          ],
+        },
+      ],
+    });
   const issuer = `${KC}/realms/${REALM}`;
   const oidc = new VerificateurOidc([
     { issuer, realm: 'plateforme', audience: 'souverain-api', clients: ['souverain-panneau'], acr: ['1'] },
@@ -151,6 +157,8 @@ beforeAll(async () => {
   for (const [login, roles] of [
     ['sa1', ['super_administrateur']],
     ['op1', ['operateur']],
+    ['op2', ['operateur']],
+    ['sa2', ['super_administrateur']],
     ['inconnu', null],
   ] as const) {
     const mdp = randomBytes(12).toString('hex');
@@ -187,10 +195,32 @@ beforeAll(async () => {
       });
     comptes[login] = { sujet, mdp, id };
   }
+  // Second banc : la connexion du panneau pointe (par erreur de configuration) vers un realm « locataires ».
+  const issuerAutre = `${KC}/realms/${AUTRE}`;
+  bAutre = await banc({
+    config: {
+      oidc: new VerificateurOidc([
+        { issuer: issuerAutre, realm: 'locataires', audience: 'souverain-api', clients: ['souverain-panneau'] },
+      ]),
+      connexion: { issuer: issuerAutre, client: 'souverain-panneau', redirection: RETOUR, origine: ORIGINE },
+    },
+  });
+  const mdpLoc = randomBytes(12).toString('hex');
+  await adminJson(`/${AUTRE}/users`, 'POST', {
+    username: 'loc1',
+    enabled: true,
+    emailVerified: true,
+    email: 'loc1@essai.invalid',
+    firstName: 'Essai',
+    lastName: 'loc1',
+    credentials: [{ type: 'password', value: mdpLoc, temporary: false }],
+  });
+  comptes['loc1'] = { sujet: '', mdp: mdpLoc, id: '' };
 }, 180_000);
 afterAll(async () => {
   await b.fermer();
-  await adminJson(`/${REALM}`, 'DELETE').catch(() => undefined);
+  await bAutre.fermer();
+  for (const nom of [REALM, AUTRE]) await adminJson(`/${nom}`, 'DELETE').catch(() => undefined);
 }, 60_000);
 
 describe('ADM-05 — sessions du panneau', () => {
@@ -274,9 +304,10 @@ describe('ADM-05 — sessions du panneau', () => {
       decalageMs = (14 + 15 + 15) * 60_000 + 1000;
       const r = await appel('GET', '/api/v1/extensions', { cookie });
       expect([r.statut, r.corps['code']]).toEqual([401, 'SESSION_EXPIRED']);
-      // Une session expirée ne revit pas, même si l'horloge revient en arrière.
+      expect(temoins(r)).toContain('__Host-souverain-session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0');
+      // L'expiration est définitive : la session ne revit pas, même si l'horloge revient en arrière.
       decalageMs = (14 + 15) * 60_000;
-      expect((await appel('GET', '/api/v1/extensions', { cookie })).statut).toBe(200);
+      expect((await appel('GET', '/api/v1/extensions', { cookie })).statut).toBe(401);
     } finally {
       decalageMs = 0;
     }
@@ -386,6 +417,141 @@ describe('ADM-05 — sessions du panneau', () => {
       await c.query("UPDATE utilisateurs SET etat = 'SUSPENDU', version = $2 WHERE id = $1", [id, version]);
     });
     expect((await appel('GET', '/api/v1/sessions', { cookie })).statut).toBe(401);
+  });
+
+  it('ADM-01 et ADM-05 : la session porte les droits du compte — opérateur limité, rôle retiré pris en compte', async () => {
+    const op = await connexion('op2');
+    expect((await appel('GET', '/api/v1/extensions', { cookie: op.cookie })).statut).toBe(200);
+    const creation = await appel('POST', '/api/v1/extensions', { cookie: op.cookie });
+    expect([creation.statut, creation.corps['code']]).toEqual([403, 'FORBIDDEN']);
+    const autrui = await appel('GET', `/api/v1/utilisateurs/${comptes['sa1']?.id ?? ''}/sessions`, {
+      cookie: op.cookie,
+    });
+    expect([autrui.statut, autrui.corps['code']]).toEqual([403, 'FORBIDDEN']);
+    // Super-administrateur dont le rôle est retiré : la requête suivante est refusée.
+    const sa = await connexion('sa2');
+    expect(
+      (await appel('GET', `/api/v1/utilisateurs/${comptes['op2']?.id ?? ''}/sessions`, { cookie: sa.cookie })).statut,
+    ).toBe(200);
+    const id = comptes['sa2']?.id ?? '';
+    await transaction(b.pool, async (c) => {
+      await c.query('UPDATE utilisateurs SET version = version + 1 WHERE id = $1', [id]);
+      await c.query(
+        "INSERT INTO evenements_sortants (agregat_type, agregat_id, sequence, type, donnees, correlation) VALUES ('utilisateur', $1, 2, 'utilisateur.role_retire', '{}', 'x')",
+        [id],
+      );
+      await c.query('UPDATE appartenances SET supprime_le = now() WHERE utilisateur_id = $1', [id]);
+    });
+    const apres = await appel('GET', `/api/v1/utilisateurs/${comptes['op2']?.id ?? ''}/sessions`, {
+      cookie: sa.cookie,
+    });
+    expect([apres.statut, apres.corps['code']]).toEqual([403, 'FORBIDDEN']);
+    expect((await appel('GET', '/api/v1/extensions', { cookie: sa.cookie })).statut).toBe(403);
+  });
+
+  it('ADM-05 : un super-administrateur liste et révoque les sessions d’un autre compte (audité)', async () => {
+    const victime = await connexion('op2');
+    const sa = await connexion('sa1');
+    const l = await appel('GET', `/api/v1/utilisateurs/${comptes['op2']?.id ?? ''}/sessions`, { cookie: sa.cookie });
+    const sessions = l.corps['elements'] as { id: string; courante: boolean }[];
+    expect(sessions.length).toBeGreaterThanOrEqual(1);
+    expect(sessions.every((x) => !x.courante)).toBe(true);
+    for (const x of sessions)
+      expect(
+        (
+          await appel('POST', `/api/v1/utilisateurs/${comptes['op2']?.id ?? ''}/sessions/${x.id}/actions/revoquer`, {
+            cookie: sa.cookie,
+          })
+        ).statut,
+      ).toBe(204);
+    expect((await appel('GET', '/api/v1/sessions', { cookie: victime.cookie })).statut).toBe(401);
+    const audit = await b.proprietaire.query<{ auteur: string }>(
+      "SELECT auteur FROM journal_audit WHERE action = 'session.revoquee' AND ressource = $1",
+      [`session/${sessions[0]?.id ?? ''}`],
+    );
+    expect(audit.rows[0]?.auteur).toBe(`oidc:${comptes['sa1']?.sujet ?? ''}`);
+  });
+
+  it('ADM-05 : la liste n’affiche ni les sessions révoquées ni les sessions inactives', async () => {
+    const a = await connexion('sa1');
+    const revoquee = await connexion('sa1');
+    const inactive = await connexion('sa1');
+    const id = async (cookie: string): Promise<string> =>
+      (
+        (await appel('GET', '/api/v1/sessions', { cookie })).corps['elements'] as { id: string; courante: boolean }[]
+      ).find((x) => x.courante)?.id ?? '';
+    const idRevoquee = await id(revoquee.cookie);
+    const idInactive = await id(inactive.cookie);
+    expect((await appel('POST', `/api/v1/sessions/${idRevoquee}/actions/revoquer`, { cookie: a.cookie })).statut).toBe(
+      204,
+    );
+    await b.proprietaire.query("UPDATE sessions SET derniere_activite = now() - interval '16 minutes' WHERE id = $1", [
+      idInactive,
+    ]);
+    const ids = (
+      (await appel('GET', '/api/v1/sessions', { cookie: a.cookie })).corps['elements'] as { id: string }[]
+    ).map((x) => x.id);
+    expect(ids).toContain(await id(a.cookie));
+    expect(ids).not.toContain(idRevoquee);
+    expect(ids).not.toContain(idInactive);
+  });
+
+  it('ADM-05 : un état de connexion de plus de 5 min est refusé', async () => {
+    const c = comptes['sa1'];
+    if (c === undefined) throw new Error('sa1');
+    await b.viderDebit();
+    const debut = await appel('GET', '/api/v1/connexion');
+    const etat = new URL(String(debut.entetes['location'])).searchParams.get('state') ?? '';
+    const retour = await seConnecterChezKeycloak(String(debut.entetes['location']), 'sa1', c.mdp);
+    await b.proprietaire.query(
+      "UPDATE connexions_en_cours SET cree_le = now() - interval '10 minutes', expire_le = now() - interval '5 minutes' - interval '1 second' WHERE etat_empreinte = $1",
+      [createHash('sha256').update(etat).digest()],
+    );
+    const r = await appel('GET', `/api/v1/connexion/retour${retour.search}`, {
+      cookie: valeur(temoins(debut)[0] ?? ''),
+    });
+    expect([r.statut, r.corps['code']]).toEqual([401, 'LOGIN_FAILED']);
+  });
+
+  it('ADM-05 et E-31 : un jeton d’un realm autre que « plateforme » n’ouvre aucune session', async () => {
+    const debut = await appel('GET', '/api/v1/connexion', { banc: bAutre });
+    const retour = await seConnecterChezKeycloak(String(debut.entetes['location']), 'loc1', comptes['loc1']?.mdp ?? '');
+    const r = await appel('GET', `/api/v1/connexion/retour${retour.search}`, {
+      cookie: valeur(temoins(debut)[0] ?? ''),
+      banc: bAutre,
+    });
+    expect([r.statut, r.corps['code']]).toEqual([403, 'FORBIDDEN']);
+    expect(temoins(r).some((t) => t.startsWith('__Host-souverain-session=') && !t.includes('Max-Age=0'))).toBe(false);
+  });
+
+  it('ADM-05 : aucune reconnexion silencieuse — Keycloak redemande l’authentification malgré sa session SSO', async () => {
+    const c = comptes['sa1'];
+    if (c === undefined) throw new Error('sa1');
+    await b.viderDebit();
+    const d1 = await appel('GET', '/api/v1/connexion');
+    expect(new URL(String(d1.entetes['location'])).searchParams.get('prompt')).toBe('login');
+    // Premier passage : on garde les témoins SSO de Keycloak, comme un navigateur.
+    const page = await fetch(String(d1.entetes['location']), { redirect: 'manual' });
+    let cookiesKc = page.headers.getSetCookie().map((x) => x.split(';')[0]);
+    const action =
+      /<form[^>]*id="kc-form-login"[^>]*action="([^"]+)"/.exec(await page.text())?.[1]?.replaceAll('&amp;', '&') ?? '';
+    const r1 = await fetch(action, {
+      method: 'POST',
+      headers: { cookie: cookiesKc.join('; '), 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ username: 'sa1', password: c.mdp, credentialId: '' }),
+      redirect: 'manual',
+    });
+    expect(r1.headers.get('location') ?? '').toMatch(/^https:\/\/admin\.essai\.invalid\//);
+    cookiesKc = [...cookiesKc, ...r1.headers.getSetCookie().map((x) => x.split(';')[0])];
+    expect(cookiesKc.some((x) => x?.startsWith('KEYCLOAK_IDENTITY') === true)).toBe(true);
+    // Seconde connexion avec la session SSO : le formulaire est redemandé (pas de redirection directe).
+    const d2 = await appel('GET', '/api/v1/connexion');
+    const p2 = await fetch(String(d2.entetes['location']), {
+      headers: { cookie: cookiesKc.join('; ') },
+      redirect: 'manual',
+    });
+    expect(p2.status).toBe(200);
+    expect(await p2.text()).toMatch(/id="kc-form-login"/);
   });
 
   it('ADM-05 : témoin mal formé ou dupliqué : aucune authentification', async () => {

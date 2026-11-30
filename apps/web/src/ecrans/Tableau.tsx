@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
-import { APPLICATIONS, capaciteApresPanne, DOMAINES, NOEUDS } from '../donnees/demonstration.js';
+import { APPLICATIONS, DOMAINES, NOEUDS } from '../donnees/apercu.js';
+import { capaciteApresPanne } from '../donnees/demonstration.js';
 import { t } from '../messages.js';
 
 function Tuile(props: {
@@ -17,7 +18,21 @@ function Tuile(props: {
   );
 }
 
-export function Tableau(props: { readonly flux: readonly string[]; readonly clients: number }): ReactElement {
+export function Tableau(props: {
+  readonly flux: readonly string[];
+  readonly clients: number | undefined;
+  readonly demonstration: boolean;
+}): ReactElement {
+  if (!props.demonstration)
+    return (
+      <>
+        <h1>{t('nav.tableau')}</h1>
+        <div className="grille">
+          <Tuile titre={t('nav.clients')} valeur={props.clients === undefined ? '…' : String(props.clients)} />
+          <Tuile titre="Sites, capacité, énergie" valeur="—" detail={t('tableau.non_mesure')} />
+        </div>
+      </>
+    );
   const capacite = capaciteApresPanne(NOEUDS);
   const enErreur = APPLICATIONS.filter((a) => ['DEGRADEE', 'ECHEC'].includes(a.etat)).length;
   const expirent = DOMAINES.filter((d) => ['EXPIRATION_PROCHE', 'GRACE'].includes(d.etat));
@@ -25,7 +40,7 @@ export function Tableau(props: { readonly flux: readonly string[]; readonly clie
     <>
       <h1>{t('nav.tableau')}</h1>
       <div className="grille">
-        <Tuile titre={t('nav.clients')} valeur={String(props.clients)} />
+        <Tuile titre={t('nav.clients')} valeur={props.clients === undefined ? '…' : String(props.clients)} />
         <Tuile
           titre="Sites actifs"
           valeur={String(APPLICATIONS.filter((a) => a.etat === 'EN_SERVICE').length)}

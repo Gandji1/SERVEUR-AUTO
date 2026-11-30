@@ -719,6 +719,40 @@ paths:
       responses:
         '204': { description: Session révoquée }
         default: { $ref: '#/components/responses/Probleme' }
+  /utilisateurs/{utilisateurId}/sessions:
+    get:
+      tags: [identite]
+      operationId: listerSessionsUtilisateur
+      description: ADM-05 — sessions actives d'un autre compte (super-administrateur, table des droits session.administrer).
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Limite'
+        - { name: utilisateurId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Page de sessions
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    required: [elements]
+                    properties:
+                      elements: { type: array, items: { $ref: '#/components/schemas/Session' } }
+        default: { $ref: '#/components/responses/Probleme' }
+  /utilisateurs/{utilisateurId}/sessions/{sessionId}/actions/revoquer:
+    post:
+      tags: [identite]
+      operationId: revoquerSessionUtilisateur
+      description: ADM-05 — révocation définitive et auditée d'une session d'un autre compte (super-administrateur).
+      parameters:
+        - $ref: '#/components/parameters/CleIdempotence'
+        - { name: utilisateurId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: sessionId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Session révoquée }
+        default: { $ref: '#/components/responses/Probleme' }
   /deconnexion:
     post:
       tags: [identite]

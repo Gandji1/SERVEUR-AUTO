@@ -10,6 +10,11 @@
  *   SOUVERAIN_PROXY_SORTIE     hote:port du proxy de sortie (obligatoire en prod)
  *   SOUVERAIN_ECOUTE           adresse:port d'écoute (127.0.0.1:8080 par défaut)
  *   SOUVERAIN_APERCU_DEMO      « oui » : sème une organisation de démonstration (dev seulement)
+ *   SOUVERAIN_OIDC_EMETTEUR    émetteur Keycloak du realm plateforme (E-31 ; obligatoire en prod)
+ *   SOUVERAIN_OIDC_CLES        adresse des clés publiques (facultative : interne à la grappe)
+ *   SOUVERAIN_OIDC_ACR         niveaux d'authentification admis, séparés par des virgules (obligatoire en prod)
+ *   SOUVERAIN_PANNEAU_ORIGINE  origine du panneau (https://admin.<domaine>) : active la connexion (ADM-05)
+ *   SOUVERAIN_OIDC_JETON       point d'échange du code (facultatif : interne à la grappe)
  */
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +27,15 @@ import { recontrolerExtensions } from './domaine/extensions.js';
 import { sceller } from './donnees/audit.js';
 import { purgerIdempotence } from './donnees/idempotence.js';
 import { migrer } from './donnees/migrations.js';
-import { creerServeur, type ConfigApi, type Profil } from './http/serveur.js';
+import { executerSuivante, type Executant } from './domaine/taches.js';
+import { VerificateurOidc } from './http/oidc.js';
+import {
+  creerServeur,
+  executantEssaiCrochet,
+  executantsOrganisation,
+  type ConfigApi,
+  type Profil,
+} from './http/serveur.js';
 import { politiqueSortie } from './http/sortie.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -90,6 +103,80 @@ export async function semerDemonstration(
   }
 }
 
+/** Client OIDC unique du panneau et audience de l'API (realm plateforme, infra/identite/realms/plateforme.json). */
+export const CLIENT_PANNEAU = 'souverain-panneau';
+export const AUDIENCE_API = 'souverain-api';
+
+/**
+ * E-31 et ADM-05 : vérification des jetons Keycloak et connexion du panneau, depuis l'environnement. Sans
+ * émetteur, aucune route de plateforme n'est ouverte (le profil prod refuse alors de démarrer).
+ */
+export function configurationIdentite(env: Env): Pick<ConfigApi, 'oidc' | 'connexion'> {
+  const issuer = env['SOUVERAIN_OIDC_EMETTEUR'];
+  if (issuer === undefined || issuer === '') return {};
+  const acr = (env['SOUVERAIN_OIDC_ACR'] ?? '').split(',').filter((a) => a !== '');
+  const cles = env['SOUVERAIN_OIDC_CLES'];
+  const oidc = new VerificateurOidc([
+    {
+      issuer,
+      realm: 'plateforme',
+      audience: AUDIENCE_API,
+      clients: [CLIENT_PANNEAU],
+      ...(acr.length > 0 ? { acr } : {}),
+      ...(cles !== undefined && cles !== '' ? { jwks: cles } : {}),
+    },
+  ]);
+  const origine = env['SOUVERAIN_PANNEAU_ORIGINE'];
+  if (origine === undefined || origine === '') return { oidc };
+  if (!/^https?:\/\/[^/\s]+$/.test(origine)) throw new Error('SOUVERAIN_PANNEAU_ORIGINE : origine sans chemin');
+  const jeton = env['SOUVERAIN_OIDC_JETON'];
+  return {
+    oidc,
+    connexion: {
+      issuer,
+      client: CLIENT_PANNEAU,
+      redirection: `${origine}/api/v1/connexion/retour`,
+      origine,
+      ...(jeton !== undefined && jeton !== '' ? { jetonUrl: jeton } : {}),
+    },
+  };
+}
+
+/** Exécutants des tâches 202 servies par ce plan de contrôle (ADM-08, API-06). */
+export const EXECUTANTS: Readonly<Record<string, Executant>> = {
+  ...executantsOrganisation,
+  'crochet.essai': executantEssaiCrochet,
+};
+
+/**
+ * API-04 : exécutant des tâches en file — toutes les `intervalleMs`, il vide la file (au plus `parTour` tâches).
+ * Plusieurs instances coexistent sans doublon (FOR UPDATE SKIP LOCKED). Renvoie la fonction d'arrêt.
+ */
+export function demarrerExecutant(
+  pool: Parameters<typeof executerSuivante>[0],
+  executants: Readonly<Record<string, Executant>>,
+  alerter: (e: unknown) => void,
+  intervalleMs = 500,
+  parTour = 50,
+): () => Promise<void> {
+  let enCours: Promise<void> = Promise.resolve();
+  let arrete = false;
+  const tour = async (): Promise<void> => {
+    for (let i = 0; i < parTour && !arrete; i++) {
+      if ((await executerSuivante(pool, executants)) === undefined) return;
+    }
+  };
+  const minuterie = setInterval(() => {
+    enCours = enCours.then(tour).catch(alerter);
+  }, intervalleMs);
+  minuterie.unref();
+  return async () => {
+    arrete = true;
+    clearInterval(minuterie);
+    await enCours;
+  };
+}
+
 export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>; adresse: string }> {
   const brut = env['SOUVERAIN_PROFIL'] ?? 'prod';
   if (brut !== 'dev' && brut !== 'prod') throw new Error('SOUVERAIN_PROFIL : dev ou prod');
@@ -114,6 +201,7 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
   const config: ConfigApi = {
     profil,
     pool,
+    ...configurationIdentite(env),
     ...(valkey !== undefined && abonne !== undefined ? { valkey, abonneValkey: abonne } : {}),
     curseurs: { courante: { id: 'k1', cle: cle(env, 'SOUVERAIN_CLE_CURSEURS', profil) } },
     crochets: {
@@ -160,12 +248,16 @@ export async function demarrer(env: Env): Promise<{ fermer: () => Promise<void>;
     }).catch(() => undefined);
   }, 86_400_000);
   recontrole.unref();
+  const arreterExecutant = demarrerExecutant(pool, EXECUTANTS, (e: unknown) => {
+    config.journal?.('alerte', 'exécutant des tâches en échec', { nom: e instanceof Error ? e.name : '' });
+  });
   return {
     adresse: `http://${hote}:${port}`,
     fermer: async () => {
       clearInterval(purge);
       clearInterval(scellement);
       clearInterval(recontrole);
+      await arreterExecutant();
       await serveur.fermer();
       valkey?.disconnect();
       abonne?.disconnect();

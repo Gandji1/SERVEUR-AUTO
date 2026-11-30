@@ -9,14 +9,34 @@ import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const WEB = new URL('../../apps/web', import.meta.url).pathname;
+// Dossier propre à ce fichier : les essais en parallèle ne se partagent pas une construction.
+const DIST = new URL('../../build/dist/web-demonstration', import.meta.url).pathname;
 const TYPES: Readonly<Record<string, string>> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
 let serveur: Server;
 let navigateur: Browser;
 let base = '';
 
 beforeAll(async () => {
-  execFileSync('npx', ['--no-install', 'vite', 'build', '--logLevel', 'error'], { cwd: WEB, stdio: 'ignore' });
-  const dist = join(WEB, 'dist');
+  execFileSync(
+    'npx',
+    [
+      '--no-install',
+      'vite',
+      'build',
+      '--mode',
+      'demonstration',
+      '--outDir',
+      DIST,
+      '--emptyOutDir',
+      '--logLevel',
+      'error',
+    ],
+    {
+      cwd: WEB,
+      stdio: 'ignore',
+    },
+  );
+  const dist = DIST;
   serveur = createServer((req, res) => {
     const chemin = normalize(
       join(dist, (req.url ?? '/').split('?')[0]?.replace(/\/$/, '/index.html') ?? '/index.html'),

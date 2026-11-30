@@ -158,8 +158,10 @@ const CONDITIONS_GEREES = 'souverain:conditions-gerees';
 const PUBLIQUE = 'souverain:publique';
 /** Route sans authentification (activation de secours) : seulement limitée en débit par adresse. */
 const Publique = (politique: Politique): MethodDecorator => SetMetadata(PUBLIQUE, politique);
-const Plateforme = (action: string, gerees: readonly Condition[] = []): MethodDecorator =>
-  applyDecorators(SetMetadata(PLATEFORME, action), SetMetadata(CONDITIONS_GEREES, gerees));
+/** `propre` : la route ne porte que sur les objets du compte lui-même (portée « propre » de la table). */
+const PROPRE = 'souverain:propre';
+const Plateforme = (action: string, gerees: readonly Condition[] = [], propre = false): MethodDecorator =>
+  applyDecorators(SetMetadata(PLATEFORME, action), SetMetadata(CONDITIONS_GEREES, gerees), SetMetadata(PROPRE, propre));
 
 export interface PrincipalPlateforme {
   readonly genre: 'plateforme';
@@ -171,9 +173,6 @@ export interface PrincipalPlateforme {
   /** ADM-05 : session du panneau qui porte la requête (absente pour un jeton Bearer). */
   readonly session?: string;
 }
-
-/** Action réservée : toute personne authentifiée de la plateforme, sur ses propres données (ses sessions). */
-const SOI = 'compte.soi';
 
 const contextePlateforme = (r: Requete): Contexte & { plateforme: PrincipalPlateforme } => {
   const p = r.souverain?.plateforme;
@@ -254,7 +253,11 @@ class Garde implements CanActivate {
     const portee = this.reflecteur.get<Portee | undefined>(PORTEE, ctx.getHandler());
     // Route mixte (plateforme et locataire) : le genre du jeton décide ; un JWT relève toujours de la plateforme.
     const brutJwt = jeton(req.headers.authorization);
-    const plateformeJeton = brutJwt !== undefined && (VerificateurOidc.estJwt(brutJwt) || brutJwt.startsWith('sec_'));
+    // Sans en-tête Authorization, un témoin de session du panneau (ADM-05) relève aussi de la plateforme.
+    const plateformeJeton =
+      brutJwt !== undefined
+        ? VerificateurOidc.estJwt(brutJwt) || brutJwt.startsWith('sec_')
+        : lireTemoin(req.headers.cookie, TEMOIN_SESSION) !== undefined;
     if (action !== undefined && (portee === undefined || plateformeJeton))
       return this.plateforme(req, rep, action, ctx.getHandler());
     if (portee === undefined) throw new ErreurMetier('FORBIDDEN', 403, 'route sans portée déclarée');
@@ -305,7 +308,6 @@ class Garde implements CanActivate {
         throw e;
       });
       const attributions: Attribution[] = [{ role: 'super_administrateur', organisationId: null }];
-      if (action === SOI) throw new ErreurMetier('FORBIDDEN', 403, 'la session de secours n’a pas de sessions');
       const d = autoriser(attributions, action, { organisationId: null });
       if (!d.permis) throw new ErreurMetier('FORBIDDEN', 403, `droit requis : ${action}`);
       if (d.conditions.length > 0)
@@ -374,8 +376,8 @@ class Garde implements CanActivate {
     handler: ReturnType<ExecutionContext['getHandler']>,
   ): { attributions: Attribution[]; conditions: readonly Condition[] } {
     const attributions = roles.map((role) => ({ role, organisationId: null }));
-    if (action === SOI) return { attributions, conditions: [] };
-    const d = autoriser(attributions, action, { organisationId: null });
+    const propre = this.reflecteur.get<boolean | undefined>(PROPRE, handler) === true;
+    const d = autoriser(attributions, action, { organisationId: null, propre });
     if (!d.permis) throw new ErreurMetier('FORBIDDEN', 403, `droit requis : ${action}`);
     const gerees = this.reflecteur.get<readonly Condition[] | undefined>(CONDITIONS_GEREES, handler) ?? [];
     const nonGerees = d.conditions.filter((c) => !gerees.includes(c));
@@ -402,6 +404,8 @@ class Garde implements CanActivate {
     await this.limiter(rep, `ip:${cleAdresse(req.ip)}`, POLITIQUES.preAuthentification, false);
     const maintenant = (this.config.horloge ?? (() => new Date()))();
     const s = await validerSession(this.config.pool, temoin, maintenant).catch(async (e: unknown) => {
+      // Le témoin d'une session expirée ou révoquée est effacé du navigateur.
+      void rep.header('set-cookie', effacerTemoin(TEMOIN_SESSION));
       await this.limiter(rep, `ip:${cleAdresse(req.ip)}`, POLITIQUES.anonyme);
       throw e;
     });
@@ -1212,7 +1216,7 @@ class ControleurConnexion {
   }
 
   @Get('sessions')
-  @Plateforme(SOI)
+  @Plateforme('session.gerer', [], true)
   async lister(@Req() req: Requete, @Query() q: Record<string, unknown>): Promise<unknown> {
     const x = contextePlateforme(req);
     const principal = `oidc:${x.plateforme.sujet}`;
@@ -1247,14 +1251,67 @@ class ControleurConnexion {
 
   @Post('sessions/:sessionId/actions/revoquer')
   @HttpCode(204)
-  @Plateforme(SOI)
+  @Plateforme('session.gerer', [], true)
   async revoquer(@Req() req: Requete, @Param('sessionId') id: string): Promise<void> {
     const x = contextePlateforme(req);
     await revoquerSession(this.config.pool, x.plateforme.utilisateurId, identifiant(id), x.auteur, req.ip);
   }
 
+  /** ADM-05 : sessions d'un autre compte (super-administrateur, portée globale). */
+  @Get('utilisateurs/:utilisateurId/sessions')
+  @Plateforme('session.administrer')
+  async listerAutrui(
+    @Req() req: Requete,
+    @Param('utilisateurId') utilisateurId: string,
+    @Query() q: Record<string, unknown>,
+  ): Promise<unknown> {
+    const x = contextePlateforme(req);
+    const cible = identifiant(utilisateurId);
+    const principal = `oidc:${x.plateforme.sujet}`;
+    const tri = `listerSessionsUtilisateur:${cible}`;
+    const d = lirePage(q, {}, this.config.curseurs, principal, tri);
+    const maintenant = (this.config.horloge ?? (() => new Date()))();
+    const apres = d.position?.[0];
+    const l = await listerSessions(
+      this.config.pool,
+      cible,
+      maintenant,
+      typeof apres === 'string' ? apres : undefined,
+      d.limite + 1,
+    );
+    return construirePage(
+      l,
+      d,
+      this.config.curseurs,
+      principal,
+      tri,
+      (s) => [s.id],
+      (s) => ({
+        id: s.id,
+        creeLe: horodatage(s.creeLe),
+        derniereActivite: horodatage(s.derniereActivite),
+        expireMax: horodatage(s.expireMax),
+        adresse: s.adresse,
+        agent: s.agent,
+        courante: s.id === x.plateforme.session,
+      }),
+    );
+  }
+
+  @Post('utilisateurs/:utilisateurId/sessions/:sessionId/actions/revoquer')
+  @HttpCode(204)
+  @Plateforme('session.administrer')
+  async revoquerAutrui(
+    @Req() req: Requete,
+    @Param('utilisateurId') utilisateurId: string,
+    @Param('sessionId') id: string,
+  ): Promise<void> {
+    const x = contextePlateforme(req);
+    await revoquerSession(this.config.pool, identifiant(utilisateurId), identifiant(id), x.auteur, req.ip);
+  }
+
   @Post('deconnexion')
-  @Plateforme(SOI)
+  @Plateforme('session.gerer', [], true)
   async deconnecter(@Req() req: Requete, @Res({ passthrough: true }) rep: FastifyReply): Promise<unknown> {
     const x = contextePlateforme(req);
     const c = this.connexion();
