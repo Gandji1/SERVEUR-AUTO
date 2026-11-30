@@ -107,7 +107,8 @@ describe('SEC-07 et E-31 — activation sans fournisseur d’identité', () => {
     // Caractère du MILIEU : ses 6 bits portent des données (le dernier caractère base64url de 32 octets n'en
     // porte que 4 ; y changer un bit de remplissage laisserait la part intacte).
     const p1 = parts[1] ?? '';
-    const pos = p1.lastIndexOf('-') + 20;
+    // Préfixe « secours-<n>- » : le 2e tiret (base64url peut lui-même contenir « - »).
+    const pos = p1.indexOf('-', 'secours-'.length) + 20;
     const alteree = p1.slice(0, pos) + (p1[pos] === 'A' ? 'Q' : 'A') + p1.slice(pos + 1);
     expect(partDepuisTexte(alteree).equals(partDepuisTexte(p1))).toBe(false);
     for (const p of [

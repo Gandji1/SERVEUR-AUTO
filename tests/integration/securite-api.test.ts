@@ -4,6 +4,7 @@
  * identifiants mal formés, curseurs liés à l'opération.
  */
 import { randomUUID } from 'node:crypto';
+import { POLITIQUES } from '../../apps/api/src/http/debit.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { JETONS_ACTIFS_MAX } from '../../apps/api/src/domaine/jetons-api.js';
@@ -173,14 +174,21 @@ describe('S4 — durcissements', () => {
   it('S4-4 : des jetons forgés au bon format sont bornés par adresse avant toute lecture en base', async () => {
     await b.viderDebit();
     const { fabriquerJeton } = await import('../../apps/api/src/domaine/jetons-api.js');
+    const N = 1500;
+    const debut = performance.now();
     const r = await Promise.all(
-      Array.from({ length: 1100 }, () => requete(b.serveur, 'GET', '/api/v1/jobs', { jeton: fabriquerJeton() })),
+      Array.from({ length: N }, () => requete(b.serveur, 'GET', '/api/v1/jobs', { jeton: fabriquerJeton() })),
     );
-    // Refusées par le seau de pré-authentification (1000 en rafale), donc sans requête à la base.
+    const dureeS = (performance.now() - debut) / 1000;
+    // Refusées par le seau de pré-authentification (1000 en rafale, 200 par seconde), donc sans requête à la
+    // base. Borne exacte, indépendante de la vitesse de la machine : au plus 1000 + 200 × durée admises.
     const avantBase = r.filter(
       (x) => x.statut === 429 && String(x.entetes['ratelimit-policy']).startsWith('"pre-authentification"'),
     );
-    expect(avantBase.length).toBeGreaterThanOrEqual(50);
+    const admisesMax =
+      POLITIQUES.preAuthentification.capacite + Math.ceil(POLITIQUES.preAuthentification.parSeconde * dureeS);
+    expect(N - avantBase.length).toBeLessThanOrEqual(admisesMax);
+    expect(avantBase.length).toBeGreaterThan(0);
     expect(r.every((x) => x.statut === 401 || x.statut === 429)).toBe(true);
     await b.viderDebit();
   });
