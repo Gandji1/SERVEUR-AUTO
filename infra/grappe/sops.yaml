@@ -1,0 +1,6 @@
+# SEC-02, ADR-40 : secrets dans Git chiffrés par SOPS avec age. Seules les valeurs (data, stringData) sont
+# chiffrées. Destinataires : clés publiques age des serveurs de contrôle et du coffre du MOA, fournies à la mise
+# en service par SOPS_AGE_RECIPIENTS (aucune clé dans le dépôt, ENG-10 ; clés privées : SOPS_AGE_KEY_FILE).
+creation_rules:
+  - path_regex: .*\.secret\.yaml$
+    encrypted_regex: ^(data|stringData)$

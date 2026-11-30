@@ -1,0 +1,10 @@
+# CLU-01 : une grappe par région, jamais étirée sur un réseau étendu (le consensus d'etcd est sensible à la
+# latence). Chaque grappe a ses 3 serveurs de contrôle dans UNE région ; les régions sont autonomes (INV-08).
+# Les noms de sites sont ceux du plan d'adressage (INF-17) ; à compléter par le MOA (T1-01, T1-02).
+regions:
+  - nom: mere
+    grappe: souverain-mere
+    serveurs:
+      - { nom: poly-1, site: mere-a }
+      - { nom: poly-2, site: mere-a }
+      - { nom: poly-3, site: mere-a }

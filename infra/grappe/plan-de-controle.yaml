@@ -1,0 +1,49 @@
+# CLU-18 : le plan de contrôle s'exécute en au moins deux instances, réparties sur des nœuds distincts, et
+# dispose de sa propre grappe PostgreSQL dédiée (CloudNativePG, 3 instances). Image et empreinte : versions.lock.
+apiVersion: v1
+kind: Namespace
+metadata: { name: souverain-controle }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: souverain-api, namespace: souverain-controle, labels: { app: souverain-api } }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: souverain-api } }
+  template:
+    metadata: { labels: { app: souverain-api } }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      topologySpreadConstraints:
+        - {
+            maxSkew: 1,
+            topologyKey: kubernetes.io/hostname,
+            whenUnsatisfiable: DoNotSchedule,
+            labelSelector: { matchLabels: { app: souverain-api } },
+          }
+      containers:
+        - name: api
+          image: souverainnet/api:essai
+          ports: [{ containerPort: 8080 }]
+          securityContext:
+            { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          envFrom: [{ secretRef: { name: souverain-api } }]
+          readinessProbe: { tcpSocket: { port: 8080 }, periodSeconds: 5 }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: souverain-api, namespace: souverain-controle }
+spec:
+  minAvailable: 1
+  selector: { matchLabels: { app: souverain-api } }
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata: { name: souverain-controle-pg, namespace: souverain-controle }
+spec:
+  instances: 3
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.6
+  primaryUpdateStrategy: unsupervised
+  storage: { size: 20Gi }
+  affinity: { enablePodAntiAffinity: true, topologyKey: kubernetes.io/hostname, podAntiAffinityType: required }

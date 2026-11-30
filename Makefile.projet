@@ -10,6 +10,9 @@ OSV_VERSION := v2.7.1
 STATICCHECK_VERSION := v0.8.2
 GOVULNCHECK_VERSION := v1.10.0
 SYFT_VERSION := v1.57.2
+# ADR-40 : SOPS + age (SEC-02). Binaire publié, vérifié par son empreinte.
+SOPS_VERSION := v3.10.2
+SOPS_SHA256 := 79b0f844237bd4b0446e4dc884dbc1765fc7dedc3968f743d5949c6f2e701739
 TLA_JAR := $(CURDIR)/.outils/tla2tools-1a92ec7.jar
 TLA_SHA256 := eac3ec94b6a590356871ef23d7e23d0d0c494458bff290f107e6f732fb63be30
 
@@ -28,6 +31,8 @@ outils:
 	GOBIN=$(OUTILS) GOFLAGS=-trimpath go install honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION)
 	GOBIN=$(OUTILS) GOFLAGS=-trimpath go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 	GOBIN=$(OUTILS) GOFLAGS=-trimpath go install github.com/anchore/syft/cmd/syft@$(SYFT_VERSION)
+	test -x $(OUTILS)/sops || { curl -sSfL -o $(OUTILS)/sops https://github.com/getsops/sops/releases/download/$(SOPS_VERSION)/sops-$(SOPS_VERSION).linux.amd64 && chmod +x $(OUTILS)/sops; }
+	echo "$(SOPS_SHA256)  $(OUTILS)/sops" | sha256sum -c -
 	test -f $(TLA_JAR) || curl -sSfL -o $(TLA_JAR) https://nightly.tlapl.us/dist/tla2tools-1a92ec7.jar
 	echo "$(TLA_SHA256)  $(TLA_JAR)" | sha256sum -c -
 
