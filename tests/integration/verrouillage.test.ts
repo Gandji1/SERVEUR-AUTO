@@ -104,7 +104,17 @@ beforeAll(async () => {
     requirement: 'REQUIRED',
   });
   await adminJson(`/${REALM}`, 'PUT', { browserFlow: 'souverain-navigateur' });
-  for (const login of ['titulaire', 'cible', 'variante', 'six', 'controle', 'parallele', 'mandataire']) {
+  for (const login of [
+    'titulaire',
+    'cible',
+    'variante',
+    'six',
+    'controle',
+    'parallele',
+    'mandataire',
+    'courriel',
+    'succes',
+  ]) {
     await adminJson(`/${REALM}/users`, 'POST', {
       username: login,
       enabled: true,
@@ -154,6 +164,20 @@ describe('ADM-04 et E-32 — temporisation et verrouillage', () => {
     expect(await tenter('controle', 'mauvais', '198.51.100.30')).toBe('temporise');
     for (const v of ['\u0001controle', '\u000econtrole', 'controle\u001f', '\u0008CONTROLE'])
       expect(await tenter(v, mdpTitulaire, '198.51.100.30')).toBe('temporise');
+  });
+
+  it('ADM-04 : nom et courriel du même compte partagent le même compteur (clé sur le compte résolu)', async () => {
+    const formes = ['courriel', 'courriel@essai.invalid', 'COURRIEL', 'Courriel@Essai.Invalid', 'courriel'];
+    for (const f of formes) expect(await tenter(f, 'mauvais', '198.51.100.50')).toBe('refuse');
+    expect(await tenter('courriel@essai.invalid', mdpTitulaire, '198.51.100.50')).toBe('temporise');
+  });
+
+  it('ADM-04 : une connexion réussie remet à zéro les échecs de ce couple', async () => {
+    for (let i = 0; i < 4; i++) expect(await tenter('succes', 'mauvais', '198.51.100.60')).toBe('refuse');
+    expect(await tenter('succes', mdpTitulaire, '198.51.100.60')).toBe('connecte');
+    // Sans remise à zéro, ces deux échecs seraient le 5e et le 6e : le second serait temporisé.
+    expect(await tenter('succes', 'mauvais', '198.51.100.60')).toBe('refuse');
+    expect(await tenter('succes', 'mauvais', '198.51.100.60')).toBe('refuse');
   });
 
   it('ADM-04 : 40 tentatives simultanées depuis une adresse ne vérifient pas plus de 5 mots de passe', async () => {

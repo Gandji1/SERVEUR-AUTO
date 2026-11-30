@@ -148,10 +148,17 @@ public final class Temporisation {
     magasin.effacer("souv-v:" + clePaire(compte, adr));
   }
 
-  /** Vrai si le compte est sous attaque (échecs depuis au moins 3 adresses dans les 15 dernières minutes). */
+  /** Fin de l'attaque en cours (secondes) ; 0 si aucune. */
+  private long finAttaque(String compte) {
+    return longue(magasin.lire("souv-af:" + base(compte)), "fin");
+  }
+
+  /**
+   * Vrai si le compte est sous attaque : un échec est survenu alors que des échecs venaient d'au moins 3 adresses
+   * dans les 15 dernières minutes, et ce depuis moins de 15 min (chaque tel échec repousse la fin).
+   */
   public boolean sousAttaque(String compte, long maintenantS) {
-    return occupes("souv-aa:" + base(compte) + ":") >= ADRESSES_POUR_ATTAQUE
-        && maintenantS < longue(magasin.lire("souv-at:" + base(compte)), "t") + FENETRE_S;
+    return maintenantS < finAttaque(compte);
   }
 
   /** Secondes à attendre avant une nouvelle tentative de ce couple ; 0 si elle est permise. */
@@ -160,7 +167,7 @@ public final class Temporisation {
     int echecs = entier(paire, "n");
     long attente = Math.max(0, longue(paire, "t") + delaiApres(echecs) - maintenantS);
     if (sousAttaque(compte, maintenantS)) {
-      long finAttaque = longue(magasin.lire("souv-at:" + base(compte)), "t") + FENETRE_S;
+      long finAttaque = finAttaque(compte);
       boolean adresseFautive = echecs >= ECHECS_ADRESSE_SOUS_ATTAQUE;
       boolean plafondAtteint = occupes("souv-ae:" + base(compte) + ":") >= ECHECS_COMPTE_SOUS_ATTAQUE && echecs > 0;
       if (adresseFautive || plafondAtteint) attente = Math.max(attente, finAttaque - maintenantS);
@@ -180,9 +187,11 @@ public final class Temporisation {
     compter("souv-ae:" + b + ":");
     if (magasin.ajouterSiAbsent("souv-a1:" + b + ":" + empreinte(adresse(adr)), FENETRE_S, Map.of()))
       compter("souv-aa:" + b + ":");
-    Map<String, String> t = new HashMap<>();
-    t.put("t", Long.toString(maintenantS));
-    magasin.ecrire("souv-at:" + b, FENETRE_S, t);
+    if (occupes("souv-aa:" + b + ":") >= ADRESSES_POUR_ATTAQUE) {
+      Map<String, String> f = new HashMap<>();
+      f.put("fin", Long.toString(maintenantS + FENETRE_S));
+      magasin.ecrire("souv-af:" + b, FENETRE_S, f);
+    }
   }
 
   /** Une connexion réussie efface les échecs de CE couple seulement. */

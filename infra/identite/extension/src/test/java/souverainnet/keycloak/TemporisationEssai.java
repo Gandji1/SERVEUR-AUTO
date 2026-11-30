@@ -66,10 +66,12 @@ public final class TemporisationEssai {
     String a = nom("alice");
     for (int i = 0; i < 5; i++) t.echec(a, "198.51.100.1", m.maintenant);
     verifier(t.attenteRestante(a, "198.51.100.1", m.maintenant) == 2, "attente 2 s après 5 échecs");
-    verifier(t.attenteRestante(a, "198.51.100.1", m.maintenant + 1) == 1, "attente décroissante");
-    verifier(t.attenteRestante(a, "198.51.100.1", m.maintenant + 2) == 0, "permise à t + délai");
-    // Le compteur du couple est conservé : un échec 899 s plus tard est le 6e (attente 4 s).
-    m.maintenant += 899;
+    m.maintenant += 1;
+    verifier(t.attenteRestante(a, "198.51.100.1", m.maintenant) == 1, "attente décroissante");
+    m.maintenant += 1;
+    verifier(t.attenteRestante(a, "198.51.100.1", m.maintenant) == 0, "permise à t + délai");
+    // Le compteur du couple est conservé : un échec 899 s après le 5e est le 6e (attente 4 s).
+    m.maintenant += 897;
     t.echec(a, "198.51.100.1", m.maintenant);
     verifier(t.attenteRestante(a, "198.51.100.1", m.maintenant) == 4, "compteur du couple conservé 15 min");
     // … puis oublié après 15 min + délai sans échec.
@@ -95,9 +97,38 @@ public final class TemporisationEssai {
     ma.maintenant += 300;
     ta.echec(c, "192.0.2.3", ma.maintenant);
     verifier(ta.sousAttaque(c, ma.maintenant), "3 adresses espacées de 5 min : attaque");
-    verifier(ta.sousAttaque(c, ma.maintenant + 299), "attaque encore active");
-    ma.maintenant += 300;
-    verifier(!ta.sousAttaque(c, ma.maintenant), "première adresse sortie de la fenêtre : plus que 2 adresses");
+    // D31 : sous attaque 15 min après le dernier échec qui a constaté les 3 adresses (ici à T + 600).
+    ma.maintenant += 899;
+    verifier(ta.sousAttaque(c, ma.maintenant), "attaque encore active à 899 s");
+    ma.maintenant += 1;
+    verifier(!ta.sousAttaque(c, ma.maintenant), "attaque levée 900 s après le dernier échec");
+    // Un échec isolé ensuite (une seule adresse encore dans la fenêtre) ne la relance pas.
+    ta.echec(c, "192.0.2.3", ma.maintenant);
+    verifier(!ta.sousAttaque(c, ma.maintenant), "une adresse dans la fenêtre : pas d'attaque");
+
+    // Une seule adresse qui échoue à T, T+300 et T+600 n'est jamais « 3 adresses » (pas d'attaque).
+    Memoire mu = new Memoire();
+    Temporisation tu = new Temporisation(mu, "r");
+    for (int i = 0; i < 3; i++) {
+      tu.echec(nom("unique"), "192.0.2.50", mu.maintenant);
+      mu.maintenant += 300;
+    }
+    verifier(!tu.sousAttaque(nom("unique"), mu.maintenant - 300), "une adresse répétée n'est pas une attaque");
+
+    // La fin d'attaque suit le DERNIER échec : 3 adresses à T, nouvel échec à T+600 → bloquée jusqu'à T+1500.
+    Memoire mf = new Memoire();
+    Temporisation tf = new Temporisation(mf, "r");
+    String f = nom("frank");
+    for (String x : new String[] {"192.0.2.61", "192.0.2.62", "192.0.2.63"})
+      for (int i = 0; i < 3; i++) tf.echec(f, x, mf.maintenant);
+    mf.maintenant += 600;
+    tf.echec(f, "192.0.2.62", mf.maintenant);
+    mf.maintenant += 899;
+    verifier(tf.attenteRestante(f, "192.0.2.62", mf.maintenant) == 1, "attaque prolongée par le dernier échec");
+    // Une adresse sans échec depuis 15 min sort de la fenêtre : ses échecs ne comptent plus.
+    verifier(tf.attenteRestante(f, "192.0.2.61", mf.maintenant) == 0, "échecs de plus de 15 min oubliés");
+    mf.maintenant += 1;
+    verifier(tf.attenteRestante(f, "192.0.2.62", mf.maintenant) == 0, "levée 900 s après le dernier échec");
 
     // E-32 : sous attaque, une adresse avec 2 échecs est admise, avec 3 elle est bloquée jusqu'à la fin (900 s).
     Memoire mv = new Memoire();
@@ -111,8 +142,9 @@ public final class TemporisationEssai {
     verifier(tv.attenteRestante(v, "192.0.2.77", mv.maintenant) == 0, "2 échecs sous attaque : admise");
     tv.echec(v, "192.0.2.77", mv.maintenant);
     verifier(tv.attenteRestante(v, "192.0.2.77", mv.maintenant) == 900, "3 échecs sous attaque : bloquée 900 s");
-    verifier(tv.attenteRestante(v, "192.0.2.77", mv.maintenant + 899) == 1, "encore bloquée à 899 s");
-    mv.maintenant += 900;
+    mv.maintenant += 899;
+    verifier(tv.attenteRestante(v, "192.0.2.77", mv.maintenant) == 1, "encore bloquée à 899 s");
+    mv.maintenant += 1;
     verifier(tv.attenteRestante(v, "192.0.2.77", mv.maintenant) == 0, "blocage levé à 900 s");
 
     // Plafond du compte sous attaque : 9 échecs → une adresse à 1 échec admise ; 10 → bloquée ; saine admise.
