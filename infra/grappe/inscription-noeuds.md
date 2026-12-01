@@ -35,3 +35,8 @@ de la disponibilité de l'API Kubernetes.
 - Preuve de possession de la clé TPM (attestation) : l'empreinte est déclarée par la machine et comparée par un
   humain ; l'attestation relève du banc (T0-07, AUT-04).
 - Ouverture de baie comme signal de sécurité : capteur matériel (INF-07).
+- Lien entre l'étiquette d'identité et l'identité du kubelet : une machine détenant un jeton k3s encore accepté et
+  connaissant le nom et l'identifiant d'un nœud en admission pourrait s'enregistrer avant lui ; risque résiduel
+  fermé par les identités de nœud liées au TPM (E-18, attestation).
+- Déploiement de l'agent sur les machines et application de la politique d'admission par l'installateur de
+  production (aujourd'hui : simulation seulement).
