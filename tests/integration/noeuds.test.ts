@@ -4,7 +4,8 @@
  * réelle à k3s est éprouvée par tests/grappe/grappe.test.ts.
  */
 import { randomBytes } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { demarrerAgent, PERIODE_INVENTAIRE_MS, PERIODE_SIGNAL_MS } from '../../apps/api/src/outils/agent-noeud.js';
 import {
   creerJetonInscription,
   executantsNoeuds,
@@ -23,6 +24,7 @@ function grappeMemoire() {
   const jetons = new Map<string, string>();
   const noeuds = new Map<string, { pret: boolean; noeudId?: string; teinte: boolean }>();
   const retires: string[] = [];
+  const panne = { active: false };
   const porte: PorteGrappe = {
     creerJetonAmorcage(noeudId) {
       const j = `K10${'a'.repeat(64)}::${randomBytes(3).toString('hex')}.${randomBytes(8).toString('hex')}`;
@@ -46,18 +48,23 @@ function grappeMemoire() {
       if (n) n.teinte = false;
       return Promise.resolve();
     },
-    listerNoeudsEtiquetes() {
+    listerNoeudsGrappe() {
       return Promise.resolve(
-        [...noeuds].filter(([, n]) => n.noeudId !== undefined).map(([nom, n]) => ({ nom, noeudId: n.noeudId ?? '' })),
+        [...noeuds].map(([nom, n]) => ({
+          nom,
+          serveur: false,
+          ...(n.noeudId !== undefined ? { noeudId: n.noeudId } : {}),
+        })),
       );
     },
     retirerNoeud(nom) {
+      if (panne.active) return Promise.reject(new Error('API Kubernetes : 503'));
       retires.push(nom);
       noeuds.delete(nom);
       return Promise.resolve();
     },
   };
-  return { porte, jetons, noeuds, retires };
+  return { porte, jetons, noeuds, retires, panne };
 }
 
 let b: Banc;
@@ -80,7 +87,7 @@ async function agir(id: string, evenement: string, parametres: Record<string, un
   const t = await transaction(b.pool, (c) =>
     creerTache(c, x(), { organisationId: null, type: `noeud.${evenement}`, ressourceId: id, parametres }),
   );
-  await executerSuivante(b.pool, executantsNoeuds(g.porte));
+  await executerSuivante(b.pool, executantsNoeuds());
   return (await b.pool.query<{ etat: string }>('SELECT etat FROM taches WHERE id = $1', [t])).rows[0]?.etat ?? '';
 }
 /** Machine inscrite et approuvée, prête à adhérer. */
@@ -132,9 +139,11 @@ describe('CLU-04 et E-20 — une machine non approuvée ne reçoit ni charge ni 
     expect([expire.statut, inconnu.statut]).toEqual([401, 401]);
     expect(expire.corps['detail']).toBe(inconnu.corps['detail']);
     const audit = await b.pool.query<{ apres: { motif: string } }>(
-      "SELECT apres FROM journal_audit WHERE action = 'noeud.inscription_refusee' ORDER BY rang DESC LIMIT 2",
+      "SELECT apres FROM journal_audit WHERE action = 'noeud.inscription_refusee' AND apres->>'nomHote' IN ('poly-2', 'poly-3')",
     );
-    expect(audit.rows.map((r) => r.apres.motif).join(' ')).toMatch(/expiré.*|.*jeton inconnu/);
+    const motifs = audit.rows.map((r) => r.apres.motif);
+    expect(motifs).toContain('jeton inconnu');
+    expect(motifs.some((m) => / expiré$/.test(m))).toBe(true);
     expect(await etat(j.noeudId)).toBe('EN_ATTENTE');
   });
 
@@ -279,6 +288,7 @@ describe('CLU-07 et CLU-08 — signal de vie, injoignable, quarantaine', () => {
     const n = await actif('poly-12');
     expect(await agir(n.id, 'mettre_en_quarantaine', { motif: 'machine volée' })).toBe('REUSSIE');
     expect(await etat(n.id)).toBe('QUARANTAINE');
+    await reconcilierNoeuds(b.pool, g.porte);
     expect(g.retires).toContain('poly-12');
     expect((await requete(b.serveur, 'POST', '/api/v1/agent/signal', { jeton: n.agent, corps: {} })).statut).toBe(401);
     expect(await agir(n.id, 'reinstaller')).toBe('REUSSIE');
@@ -289,5 +299,133 @@ describe('CLU-07 et CLU-08 — signal de vie, injoignable, quarantaine', () => {
       [n.id],
     );
     expect((ancien.rows[0] as { consomme_le: Date | null }).consomme_le).not.toBeNull();
+  });
+});
+
+describe('T1-06 — corrections de la vérification indépendante', () => {
+  it('CLU-04 : un nœud SANS étiquette ni teinte (jeton rejoué sans arguments) est retiré ; un serveur ne l’est pas', async () => {
+    g.noeuds.set('sauvage', { pret: true, teinte: false });
+    const avant = g.retires.length;
+    await reconcilierNoeuds(b.pool, g.porte);
+    expect(g.retires.slice(avant)).toContain('sauvage');
+    const audit = await b.pool.query(
+      "SELECT 1 FROM journal_audit WHERE action = 'noeud.intrus_retire' AND apres->>'nom' = 'sauvage'",
+    );
+    expect(audit.rowCount).toBe(1);
+  });
+
+  it('CLU-08 : API Kubernetes en panne — la quarantaine révoque quand même ; le retrait est fait au rétablissement', async () => {
+    await b.viderDebit();
+    const n = await approuve('poly-14');
+    await requete(b.serveur, 'POST', '/api/v1/agent/adhesion', { jeton: n.agent, corps: {} });
+    g.noeuds.set('poly-14', { pret: true, noeudId: n.id, teinte: true });
+    await reconcilierNoeuds(b.pool, g.porte);
+    g.panne.active = true;
+    try {
+      expect(await agir(n.id, 'mettre_en_quarantaine', { motif: 'vol' })).toBe('REUSSIE');
+      expect((await requete(b.serveur, 'POST', '/api/v1/agent/signal', { jeton: n.agent, corps: {} })).statut).toBe(
+        401,
+      );
+      await expect(reconcilierNoeuds(b.pool, g.porte)).rejects.toThrow(/503/);
+      expect(g.retires).not.toContain('poly-14');
+    } finally {
+      g.panne.active = false;
+    }
+    await reconcilierNoeuds(b.pool, g.porte);
+    expect(g.retires).toContain('poly-14');
+  });
+
+  it('E-20 : un nœud qui a rejoint mais n’est pas prêt reste en admission, teinté', async () => {
+    await b.viderDebit();
+    const n = await approuve('poly-15');
+    await requete(b.serveur, 'POST', '/api/v1/agent/adhesion', { jeton: n.agent, corps: {} });
+    g.noeuds.set('poly-15', { pret: false, noeudId: n.id, teinte: true });
+    await reconcilierNoeuds(b.pool, g.porte);
+    expect(await etat(n.id)).toBe('ADMISSION');
+    expect(g.noeuds.get('poly-15')?.teinte).toBe(true);
+    expect(g.jetons.has(n.id)).toBe(true);
+  });
+
+  it('E-20 : signal de sécurité — empreinte TPM changée → quarantaine immédiate, identité révoquée', async () => {
+    await b.viderDebit();
+    const n = await approuve('poly-16');
+    const ok = await requete(b.serveur, 'POST', '/api/v1/agent/signal', {
+      jeton: n.agent,
+      corps: { empreinteEk: n.ek },
+    });
+    expect(ok.corps['etat']).toBe('ADMISSION');
+    const change = await requete(b.serveur, 'POST', '/api/v1/agent/signal', {
+      jeton: n.agent,
+      corps: { empreinteEk: ek() },
+    });
+    expect(change.corps['etat']).toBe('QUARANTAINE');
+    expect(await etat(n.id)).toBe('QUARANTAINE');
+    expect((await requete(b.serveur, 'POST', '/api/v1/agent/signal', { jeton: n.agent, corps: {} })).statut).toBe(401);
+  });
+
+  it('CLU-07 : inventaire de plus de 2 h signalé périmé ; deux réconciliateurs simultanés ne se gênent pas', async () => {
+    await b.viderDebit();
+    const n = await approuve('poly-17');
+    await requete(b.serveur, 'POST', '/api/v1/agent/adhesion', { jeton: n.agent, corps: {} });
+    g.noeuds.set('poly-17', { pret: true, noeudId: n.id, teinte: true });
+    await reconcilierNoeuds(b.pool, g.porte);
+    await requete(b.serveur, 'POST', '/api/v1/agent/signal', { jeton: n.agent, corps: { inventaire: { cpu: 8 } } });
+    expect((await reconcilierNoeuds(b.pool, g.porte)).inventairesPerimes).not.toContain(n.id);
+    await b.proprietaire.query(
+      "UPDATE signaux_noeuds SET inventaire_le = now() - interval '2 hours 1 minute' WHERE noeud_id = $1",
+      [n.id],
+    );
+    const [r1, r2] = await Promise.all([reconcilierNoeuds(b.pool, g.porte), reconcilierNoeuds(b.pool, g.porte)]);
+    expect([...r1.inventairesPerimes, ...r2.inventairesPerimes]).toContain(n.id);
+  });
+
+  it('CLU-07 : l’agent signale toutes les 10 s, joint l’inventaire au premier signal puis chaque heure, s’arrête si révoqué', async () => {
+    await b.viderDebit();
+    const n = await approuve('poly-18');
+    const envois: { t: number; inventaire: boolean }[] = [];
+    let t = 0;
+    // Transport : la vraie route, par injection Fastify ; horloge et minuteries simulées.
+    const envoyer = (async (_url: string, init: { body: string; headers: Record<string, string> }) => {
+      const corps = JSON.parse(init.body) as Record<string, unknown>;
+      envois.push({ t, inventaire: corps['inventaire'] !== undefined });
+      await b.viderDebit(); // le débit réel (horloge de Valkey) est éprouvé ailleurs ; ici, la cadence
+      const r = await requete(b.serveur, 'POST', '/api/v1/agent/signal', {
+        jeton: init.headers['authorization']?.replace('Bearer ', '') ?? '',
+        corps,
+      });
+      return { status: r.statut, ok: r.statut < 300 };
+    }) as unknown as typeof fetch;
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const a = demarrerAgent({
+        api: 'http://plan-de-controle',
+        identite: n.agent,
+        empreinteEk: () => n.ek,
+        inventaire: () => ({ cpu: 4 }),
+        envoyer,
+        maintenant: () => t,
+      });
+      await a.enCours();
+      for (let i = 0; i < 400; i++) {
+        t += PERIODE_SIGNAL_MS;
+        await vi.advanceTimersByTimeAsync(PERIODE_SIGNAL_MS);
+        await a.enCours();
+      }
+      // 1 signal immédiat + 400 battements : un toutes les 10 s.
+      expect(envois.length).toBe(401);
+      // Inventaire au premier signal, puis à t = 1 h (et pas entre les deux).
+      expect(envois.filter((e) => e.inventaire).map((e) => e.t)).toEqual([0, PERIODE_INVENTAIRE_MS]);
+      // Révocation : l'agent s'arrête.
+      await agir(n.id, 'mettre_en_quarantaine', { motif: 'essai' });
+      t += PERIODE_SIGNAL_MS;
+      await vi.advanceTimersByTimeAsync(PERIODE_SIGNAL_MS);
+      await a.enCours();
+      expect(await a.arrete).toBe('revoque');
+      const apres = envois.length;
+      await vi.advanceTimersByTimeAsync(10 * PERIODE_SIGNAL_MS);
+      expect(envois.length).toBe(apres);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

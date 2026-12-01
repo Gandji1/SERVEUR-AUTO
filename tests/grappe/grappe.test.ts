@@ -700,6 +700,42 @@ describe('T1-06 — adhésion réelle d’un nœud par jeton d’amorçage propr
       expect(kubectl('get', 'node', nomNoeud(n), '-o', 'jsonpath={.spec.taints[*].key}')).not.toContain(
         'souverain.internal/non-admis',
       );
+      // Rejeu SANS teinte ni étiquette (machine hostile) : refusé à l'enregistrement par la politique
+      // d'admission du plan de contrôle (infra/grappe/admission-noeuds.yaml) — jamais présent.
+      // Lancée directement avec l'image k3s (« k3d node create » recopie les arguments du dernier agent créé).
+      const sauvage = `sauvage-${randomBytes(2).toString('hex')}`;
+      try {
+        docker(
+          'run',
+          '-d',
+          '--name',
+          sauvage,
+          '--hostname',
+          sauvage,
+          '--privileged',
+          '--tmpfs',
+          '/run',
+          '--tmpfs',
+          '/var/run',
+          '--network',
+          `k3d-${NOM}`,
+          'mirror.gcr.io/rancher/k3s:v1.36.6-k3s1',
+          'agent',
+          '--server',
+          `https://k3d-${NOM}-serverlb:6443`,
+          '--token',
+          jeton,
+          '--kubelet-arg=fail-cgroupv1=false',
+        );
+        expect(await attendre(() => present(sauvage), 60_000)).toBe(false);
+        expect(journalDocker(sauvage)).toContain('souverain-noeuds-non-admis');
+      } finally {
+        try {
+          docker('rm', '-f', sauvage);
+        } catch {
+          /* absent */
+        }
+      }
       // Usage unique : le jeton est supprimé dès l'adhésion. Constat : k3s accepte encore un jeton DÉJÀ utilisé
       // après suppression de son Secret. La machine qui le rejoue rejoint TEINTÉE (aucune charge) et la porte la
       // voit comme un nœud étiqueté inconnu : le réconciliateur la retire (tests/integration/noeuds.test.ts).
@@ -711,7 +747,7 @@ describe('T1-06 — adhésion réelle d’un nœud par jeton d’amorçage propr
           expect(kubectl('get', 'node', nomNoeud(n2), '-o', 'jsonpath={.spec.taints[*].key}')).toContain(
             'souverain.internal/non-admis',
           );
-          expect(await g.listerNoeudsEtiquetes()).toContainEqual({ nom: nomNoeud(n2), noeudId });
+          expect(await g.listerNoeudsGrappe()).toContainEqual({ nom: nomNoeud(n2), noeudId, serveur: false });
           await g.retirerNoeud(nomNoeud(n2));
           // Retiré, ou réenregistré par son kubelet : jamais avec une charge (teinte de non-admission conservée).
           expect(teintesOuAbsent(nomNoeud(n2))).toMatch(/^(absent|.*souverain\.internal\/(non-admis|quarantaine).*)$/);
@@ -763,7 +799,25 @@ describe('T1-06 — adhésion réelle d’un nœud par jeton d’amorçage propr
       } catch {
         /* absent */
       }
-      await g.supprimerJetonAmorcage(noeudId);
+      // Nettoyage : une indisponibilité passagère de l'API ne doit pas masquer le résultat de l'essai.
+      await g.supprimerJetonAmorcage(noeudId).catch(() => undefined);
     }
   }, 300_000);
+
+  it('E-20 : aucun DaemonSet ne tolère la teinte de non-admission (aucun secret sur un nœud non admis)', () => {
+    const ds = JSON.parse(kubectl('get', 'daemonsets', '-A', '-o', 'json')) as {
+      items: {
+        metadata: { name: string };
+        spec: { template: { spec: { tolerations?: { key?: string; operator?: string }[] } } };
+      }[];
+    };
+    const fautifs = ds.items
+      .filter((d) =>
+        (d.spec.template.spec.tolerations ?? []).some(
+          (t) => (t.operator === 'Exists' && t.key === undefined) || t.key === 'souverain.internal/non-admis',
+        ),
+      )
+      .map((d) => d.metadata.name);
+    expect(fautifs).toEqual([]);
+  });
 });

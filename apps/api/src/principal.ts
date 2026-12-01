@@ -396,12 +396,18 @@ export async function demarrer(
   // CLU-07, CLU-08 : réconciliation des nœuds toutes les 10 s (injoignable, quarantaine, admission).
   const nodes = setInterval(() => {
     if (grappe === undefined) return;
-    void reconcilierNoeuds(pool, grappe).catch((e: unknown) => {
-      config.journal?.('alerte', 'réconciliation des nœuds en échec', { nom: e instanceof Error ? e.name : '' });
-    });
+    void reconcilierNoeuds(pool, grappe).then(
+      (r) => {
+        if (r.inventairesPerimes.length > 0)
+          config.journal?.('alerte', 'inventaire des nœuds périmé (CLU-07)', { noeuds: r.inventairesPerimes });
+      },
+      (e: unknown) => {
+        config.journal?.('alerte', 'réconciliation des nœuds en échec', { nom: e instanceof Error ? e.name : '' });
+      },
+    );
   }, SIGNAL_S * 1000);
   nodes.unref();
-  const executants = grappe === undefined ? EXECUTANTS : { ...EXECUTANTS, ...executantsNoeuds(grappe) };
+  const executants = grappe === undefined ? EXECUTANTS : { ...EXECUTANTS, ...executantsNoeuds() };
   const arreterExecutant = demarrerExecutant(pool, executants, (e: unknown) => {
     config.journal?.('alerte', 'exécutant des tâches en échec', { nom: e instanceof Error ? e.name : '' });
   });

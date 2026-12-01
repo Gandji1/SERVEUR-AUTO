@@ -1,0 +1,50 @@
+# CLU-04, E-20 : la teinte de non-admission est imposée par le PLAN DE CONTRÔLE, pas par la machine. Tout kubelet
+# (groupe system:nodes), hors serveurs de contrôle de la grappe, qui CRÉE son objet Node doit porter la teinte
+# souverain.internal/non-admis (NoExecute) et l'étiquette d'identité souverain.internal/noeud ; il ne peut ensuite
+# ni retirer une teinte de non-admission ou de quarantaine, ni changer son étiquette (seul le plan de contrôle,
+# compte de service, lève la teinte après admission). Une machine qui rejouerait un jeton d'amorçage sans ces
+# arguments est refusée à l'enregistrement.
+# @EXEMPTES@ : liste CEL des identités des serveurs de contrôle (et des nœuds hors inscription de la simulation),
+# remplie à l'installation depuis infra/grappe/regions.yaml.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: souverain-noeuds-non-admis }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ['']
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [nodes]
+  matchConditions:
+    - name: kubelet
+      expression: "request.userInfo.groups.exists(g, g == 'system:nodes')"
+    - name: hors-exemptes
+      expression: '!(request.userInfo.username in @EXEMPTES@)'
+  validations:
+    - expression: >-
+        request.operation != 'CREATE' ||
+        object.spec.?taints.orValue([]).exists(t, t.key == 'souverain.internal/non-admis' && t.effect == 'NoExecute')
+      message: "nœud non admis : la teinte souverain.internal/non-admis (NoExecute) est obligatoire à l'enregistrement"
+    - expression: >-
+        request.operation != 'CREATE' ||
+        object.metadata.?labels.orValue({}).exists(k, k == 'souverain.internal/noeud')
+      message: "nœud non admis : l'étiquette d'identité souverain.internal/noeud est obligatoire"
+    - expression: >-
+        request.operation != 'UPDATE' ||
+        !oldObject.spec.?taints.orValue([]).exists(t, t.key in ['souverain.internal/non-admis', 'souverain.internal/quarantaine']) ||
+        object.spec.?taints.orValue([]).exists(t, t.key in ['souverain.internal/non-admis', 'souverain.internal/quarantaine'])
+      message: 'un nœud ne lève pas lui-même une teinte de non-admission ou de quarantaine'
+    - expression: >-
+        request.operation != 'UPDATE' ||
+        oldObject.metadata.?labels.orValue({})[?'souverain.internal/noeud'].orValue('') ==
+        object.metadata.?labels.orValue({})[?'souverain.internal/noeud'].orValue('')
+      message: "un nœud ne change pas lui-même son étiquette d'identité"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: souverain-noeuds-non-admis }
+spec:
+  policyName: souverain-noeuds-non-admis
+  validationActions: [Deny]

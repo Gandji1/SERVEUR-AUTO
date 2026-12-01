@@ -36,6 +36,13 @@ importer() {
     done
   done
 }
+# CLU-04 : politique d'admission des nœuds ; exemptés : les serveurs de contrôle et l'agent de la simulation (rejoint
+# par le jeton de grappe de k3d, hors inscription).
+admission() {
+  exemptes=$(noeuds | sed 's/^/"system:node:/; s/$/"/' | paste -sd, -)
+  sed "s|@EXEMPTES@|[$exemptes]|" infra/grappe/admission-noeuds.yaml |
+    docker exec -i "k3d-$NOM-server-0" kubectl apply -f - >/dev/null
+}
 CONFIG=.outils/grappe/$NOM.yaml
 AGENT=.outils/grappe/$NOM-agent.yaml
 REGION=${SOUVERAIN_REGION:-mere}
@@ -49,7 +56,7 @@ case ${1:-etat} in
       k3d cluster start "$NOM" >/dev/null 2>&1 || true
       prets=$(docker exec "k3d-$NOM-server-0" kubectl get nodes --no-headers 2>/dev/null | grep -c " Ready " || true)
       if [ "$prets" = 4 ] && cmp -s "$CONFIG" "$CONFIG.neuf" && cmp -s "$AGENT" "$AGENT.neuf"; then
-        rm -f "$CONFIG.neuf" "$AGENT.neuf"; importer; echo "grappe $NOM présente"; exit 0
+        rm -f "$CONFIG.neuf" "$AGENT.neuf"; importer; admission; echo "grappe $NOM présente"; exit 0
       fi
       k3d cluster delete "$NOM" >/dev/null 2>&1 || true
     fi
@@ -76,6 +83,7 @@ case ${1:-etat} in
       docker exec "k3d-$NOM-server-0" kubectl label node "k3d-$NOM-server-$i" --overwrite \
         "topology.kubernetes.io/region=$region" "topology.kubernetes.io/zone=$site" >/dev/null
     done
+    admission
     echo "grappe $NOM créée"
     ;;
   detruire) k3d cluster delete "$NOM" >/dev/null 2>&1 || true; echo "grappe $NOM détruite" ;;

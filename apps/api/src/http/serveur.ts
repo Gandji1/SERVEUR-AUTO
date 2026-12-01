@@ -1559,10 +1559,10 @@ class ControleurNoeuds {
   @HttpCode(200)
   @Publique(POLITIQUES.agentNoeud)
   async signal(@Req() req: Requete, @Body() corps: unknown): Promise<unknown> {
-    const n = validerCorps('signalerNoeud', corps) as { inventaire?: Record<string, unknown> };
+    const n = validerCorps('signalerNoeud', corps) as { inventaire?: Record<string, unknown>; empreinteEk?: string };
     const x = { auteur: 'agent', correlation: req.souverain?.correlation ?? '', adresse: req.ip };
     // Le signal est idempotent par nature (horodatage du serveur) : la clé est exigée, la réponse n'est pas gardée.
-    return signaler(this.config.pool, x, jeton(req.headers.authorization), n.inventaire);
+    return signaler(this.config.pool, x, jeton(req.headers.authorization), n.inventaire, n.empreinteEk);
   }
 
   @Post('agent/adhesion')

@@ -45,8 +45,8 @@ export interface PorteGrappe {
    * nouveau à chaque cycle ; la révocation du certificat relève des identités courtes d'E-18.
    */
   retirerNoeud(nomHote: string): Promise<void>;
-  /** Nœuds de la grappe portant l'étiquette d'identité (rejoints par jeton d'amorçage). */
-  listerNoeudsEtiquetes(): Promise<{ nom: string; noeudId: string }[]>;
+  /** Tous les nœuds de la grappe : nom, étiquette d'identité (si présente), serveur de contrôle ou non. */
+  listerNoeudsGrappe(): Promise<{ nom: string; noeudId?: string; serveur: boolean }[]>;
 }
 
 type EtatNoeud = keyof typeof MACHINES.noeud.etats;
@@ -237,9 +237,15 @@ export async function signaler(
   x: Contexte,
   brut: string | undefined,
   inventaire?: Readonly<Record<string, unknown>>,
+  empreinteEk?: string,
 ): Promise<{ etat: string }> {
   return transaction(pool, async (c) => {
     const n = await authentifierAgent(c, brut);
+    // E-20 : signal de sécurité — empreinte TPM différente de celle de l'inscription : quarantaine immédiate.
+    if (empreinteEk !== undefined && empreinteEk !== n.empreinte_ek) {
+      await quarantaine(c, x, n.id, 'empreinte TPM changée (signal de sécurité)');
+      return { etat: 'QUARANTAINE' };
+    }
     await c.query(
       `INSERT INTO signaux_noeuds (noeud_id, dernier_signal, inventaire, inventaire_le)
          VALUES ($1, now(), $2, CASE WHEN $2::jsonb IS NULL THEN NULL ELSE now() END)
@@ -299,14 +305,17 @@ export async function adhesion(
 }
 
 /** CLU-08 : quarantaine — identité révoquée, nœud retiré de la grappe, secrets exposés à renouveler. */
-async function quarantaine(c: Client, x: Contexte, id: string, grappe: PorteGrappe, motif: string): Promise<void> {
-  const n = await changer(c, x, id, 'mettre_en_quarantaine', {
+/**
+ * CLU-08 : quarantaine — l'identité est révoquée dans la transaction, quoi qu'il arrive à la grappe ; le retrait de
+ * la grappe (nœud isolé, supprimé, jeton d'amorçage effacé) est fait par le réconciliateur, hors transaction, et
+ * répété à chaque cycle tant que le nœud y apparaît (une API Kubernetes indisponible ne bloque pas la révocation).
+ */
+async function quarantaine(c: Client, x: Contexte, id: string, motif: string): Promise<void> {
+  await changer(c, x, id, 'mettre_en_quarantaine', {
     identite_revoquee_le: new Date(),
     renouvellement_requis: true,
   });
   await auditer(c, { auteur: x.auteur, action: 'noeud.quarantaine_motif', ressource: `noeud/${id}`, apres: { motif } });
-  await grappe.supprimerJetonAmorcage(id);
-  if (n.nom_hote !== null) await grappe.retirerNoeud(n.nom_hote);
 }
 
 /** Actions d'administration (tâches 202, ADM-08) ; l'approbation enchaîne l'admission (E-20). */
@@ -323,7 +332,7 @@ export const ACTIONS_NOEUD = {
 } as const;
 export type ActionNoeud = keyof typeof ACTIONS_NOEUD;
 
-export function executantsNoeuds(grappe: PorteGrappe): Readonly<Record<string, Executant>> {
+export function executantsNoeuds(): Readonly<Record<string, Executant>> {
   const executer =
     (evenement: ActionNoeud) =>
     async (c: Client, x: Contexte, t: Tache, p: Record<string, unknown>): Promise<void> => {
@@ -335,7 +344,7 @@ export function executantsNoeuds(grappe: PorteGrappe): Readonly<Record<string, E
         });
         await changer(c, x, id, 'admettre');
       } else if (evenement === 'mettre_en_quarantaine') {
-        await quarantaine(c, x, id, grappe, typeof p['motif'] === 'string' ? p['motif'] : 'décision humaine');
+        await quarantaine(c, x, id, typeof p['motif'] === 'string' ? p['motif'] : 'décision humaine');
       } else if (evenement === 'reinstaller') {
         // E-20 : réinstallation complète — nouvelle clé, nouveau jeton et nouvelle approbation obligatoires.
         await changer(c, x, id, 'reinstaller', {
@@ -344,8 +353,7 @@ export function executantsNoeuds(grappe: PorteGrappe): Readonly<Record<string, E
           adhesion_remise_le: null,
         });
       } else {
-        const n = await changer(c, x, id, evenement);
-        if (evenement === 'retirer' && n.nom_hote !== null) await grappe.retirerNoeud(n.nom_hote);
+        await changer(c, x, id, evenement); // un nœud retiré est enlevé de la grappe par le réconciliateur
       }
     };
   return Object.fromEntries(
@@ -353,11 +361,34 @@ export function executantsNoeuds(grappe: PorteGrappe): Readonly<Record<string, E
   );
 }
 
+/** Inventaire considéré périmé au-delà de 2 h (CLU-07 : actualisé chaque heure). */
+export const INVENTAIRE_PERIME_S = 7_200;
+const VERROU_RECONCILIATION = 0x736f7576; // un seul réconciliateur à la fois, quel que soit le nombre d'instances
+
 /**
- * Réconciliateur (CLU-07, CLU-08, E-20) : injoignable après 60 s sans signal ; quarantaine après 7 jours
- * injoignable (une coupure de 30 min ne révoque rien) ; admission réussie quand le nœud a rejoint et est prêt.
+ * Réconciliateur (CLU-04, CLU-07, CLU-08, E-20), un seul à la fois (verrou consultatif) :
+ * - injoignable après 60 s sans signal ; quarantaine après 7 jours injoignable (30 min ne révoquent rien) ;
+ * - admission réussie quand le nœud a rejoint sous son identité ET est prêt ; usurpation de nom : quarantaine ;
+ * - tout nœud de la grappe, étiqueté ou non, qui n'est ni un serveur de contrôle ni une machine approuvée sous ce
+ *   nom et cette identité (jeton rejoué, nœud en quarantaine ou retiré) est isolé et retiré, à chaque cycle.
+ * Renvoie les nœuds en service dont l'inventaire est périmé (alerte).
  */
-export async function reconcilierNoeuds(pool: pg.Pool, grappe: PorteGrappe): Promise<void> {
+export async function reconcilierNoeuds(pool: pg.Pool, grappe: PorteGrappe): Promise<{ inventairesPerimes: string[] }> {
+  const verrou = await pool.connect();
+  try {
+    const pris = await verrou.query<{ ok: boolean }>('SELECT pg_try_advisory_lock($1) AS ok', [VERROU_RECONCILIATION]);
+    if (pris.rows[0]?.ok !== true) return { inventairesPerimes: [] };
+    try {
+      return await reconcilier(pool, grappe);
+    } finally {
+      await verrou.query('SELECT pg_advisory_unlock($1)', [VERROU_RECONCILIATION]);
+    }
+  } finally {
+    verrou.release();
+  }
+}
+
+async function reconcilier(pool: pg.Pool, grappe: PorteGrappe): Promise<{ inventairesPerimes: string[] }> {
   const x: Contexte = {
     auteur: 'reconciliateur:noeuds',
     correlation: `reconciliation-${randomBytes(6).toString('hex')}`,
@@ -375,18 +406,16 @@ export async function reconcilierNoeuds(pool: pg.Pool, grappe: PorteGrappe): Pro
     [PERDU_JOURS],
   );
   for (const { id } of voles.rows)
-    await transaction(pool, (c) =>
-      quarantaine(c, x, id, grappe, `injoignable depuis plus de ${String(PERDU_JOURS)} jours`),
-    );
+    await transaction(pool, (c) => quarantaine(c, x, id, `injoignable depuis plus de ${String(PERDU_JOURS)} jours`));
   const admissions = await pool.query<{ id: string; nom_hote: string }>(
     "SELECT id, nom_hote FROM noeuds WHERE etat = 'ADMISSION' AND adhesion_remise_le IS NOT NULL",
   );
   for (const n of admissions.rows) {
     const e = await grappe.etatNoeud(n.nom_hote);
     if (!e.present) continue;
-    // Un nœud qui se présente sous ce nom avec une autre identité est mis en quarantaine (usurpation).
+    // Un nœud qui se présente sous ce nom avec une autre identité : usurpation, quarantaine.
     if (e.noeudId !== n.id) {
-      await transaction(pool, (c) => quarantaine(c, x, n.id, grappe, 'étiquette de nœud différente'));
+      await transaction(pool, (c) => quarantaine(c, x, n.id, 'étiquette de nœud différente'));
       continue;
     }
     if (!e.pret) continue;
@@ -394,26 +423,39 @@ export async function reconcilierNoeuds(pool: pg.Pool, grappe: PorteGrappe): Pro
     await grappe.leverTeinte(n.nom_hote);
     await transaction(pool, (c) => changer(c, x, n.id, 'reussir_admission'));
   }
-  // Usage unique du jeton d'amorçage (E-20) : k3s accepte encore, un temps, un jeton DÉJÀ utilisé après la
-  // suppression de son Secret (constaté en simulation, T1-06). Défense : tout nœud étiqueté qui ne correspond pas à
-  // une machine approuvée — même nom ET même identité — est retiré aussitôt (il a rejoint teinté : aucune charge).
+  // Usage unique du jeton d'amorçage (E-20) : k3s accepte encore un jeton DÉJÀ utilisé après la suppression de son
+  // Secret, et un nœud supprimé se réenregistre avec son certificat (constats T1-06). La politique d'admission
+  // (infra/grappe/admission-noeuds.yaml) impose la teinte de non-admission à tout enregistrement ; ici, tout nœud
+  // qui n'est pas attendu est isolé et retiré.
   const connus = await pool.query<{ id: string; nom_hote: string }>(
     `SELECT id, nom_hote FROM noeuds WHERE nom_hote IS NOT NULL
         AND etat IN ('ADMISSION', 'ACTIF', 'CORDONNE', 'VIDANGE', 'MAINTENANCE', 'INJOIGNABLE')`,
   );
   const attendus = new Set(connus.rows.map((r) => `${r.nom_hote}|${r.id}`));
-  for (const k of await grappe.listerNoeudsEtiquetes()) {
-    if (attendus.has(`${k.nom}|${k.noeudId}`)) continue;
+  for (const k of await grappe.listerNoeudsGrappe()) {
+    if (k.serveur || attendus.has(`${k.nom}|${k.noeudId ?? ''}`)) continue;
     await grappe.retirerNoeud(k.nom);
     await transaction(pool, (c) =>
       auditer(c, {
         auteur: x.auteur,
         action: 'noeud.intrus_retire',
-        ressource: `noeud/${k.noeudId}`,
+        ressource: `noeud/${k.noeudId ?? 'sans-identite'}`,
         apres: { nom: k.nom },
       }),
     );
   }
+  // Jetons d'amorçage des nœuds en quarantaine ou retirés : effacés (idempotent).
+  const fermes = await pool.query<{ id: string }>(
+    "SELECT id FROM noeuds WHERE etat IN ('QUARANTAINE', 'RETIRE') AND adhesion_remise_le IS NOT NULL",
+  );
+  for (const { id } of fermes.rows) await grappe.supprimerJetonAmorcage(id);
+  const perimes = await pool.query<{ id: string }>(
+    `SELECT n.id FROM noeuds n LEFT JOIN signaux_noeuds s ON s.noeud_id = n.id
+      WHERE n.etat IN ('ACTIF', 'CORDONNE', 'VIDANGE')
+        AND coalesce(s.inventaire_le, '-infinity') < now() - make_interval(secs => $1)`,
+    [INVENTAIRE_PERIME_S],
+  );
+  return { inventairesPerimes: perimes.rows.map((r) => r.id) };
 }
 
 /** Liste pour le panneau et l'API (noeud.lire). */

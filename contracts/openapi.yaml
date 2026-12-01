@@ -484,6 +484,10 @@ paths:
               additionalProperties: false
               properties:
                 inventaire: { type: object, maxProperties: 50 }
+                empreinteEk:
+                  description: E-20 — empreinte TPM lue à chaque signal ; différente de l'inscription → quarantaine.
+                  type: string
+                  pattern: '^[0-9a-f]{64}$'
       responses:
         '200':
           description: Signal enregistré

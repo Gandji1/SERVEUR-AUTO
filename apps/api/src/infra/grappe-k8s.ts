@@ -130,12 +130,19 @@ export function grappeKubernetes(a: AccesKubernetes): PorteGrappe {
         'levée de la teinte',
       );
     },
-    async listerNoeudsEtiquetes() {
-      const r = await appel('GET', `/api/v1/nodes?labelSelector=${encodeURIComponent(ETIQUETTE_NOEUD)}`);
+    async listerNoeudsGrappe() {
+      const r = await appel('GET', '/api/v1/nodes');
       exiger(r, [200], 'liste des nœuds');
       return (
-        JSON.parse(r.corps) as { items: { metadata: { name: string; labels: Record<string, string> } }[] }
-      ).items.map((n) => ({ nom: n.metadata.name, noeudId: n.metadata.labels[ETIQUETTE_NOEUD] ?? '' }));
+        JSON.parse(r.corps) as { items: { metadata: { name: string; labels?: Record<string, string> } }[] }
+      ).items.map((n) => {
+        const id = n.metadata.labels?.[ETIQUETTE_NOEUD];
+        return {
+          nom: n.metadata.name,
+          ...(id !== undefined ? { noeudId: id } : {}),
+          serveur: n.metadata.labels?.['node-role.kubernetes.io/control-plane'] === 'true',
+        };
+      });
     },
     async retirerNoeud(nomHote) {
       const chemin = `/api/v1/nodes/${encodeURIComponent(nomHote)}`;
