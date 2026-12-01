@@ -5,7 +5,7 @@
  * deux instances avec PostgreSQL dédié (CLU-18), une grappe par région (CLU-01), secrets Git chiffrés par
  * SOPS + age (SEC-02, ADR-40).
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:https';
@@ -20,6 +20,11 @@ const NOM = 'souverain-grappe-essai';
 const OUTILS = join(R, '.outils/bin');
 const docker = (...a: string[]): string =>
   execFileSync('docker', a, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).trim();
+/** Journal complet d'un conteneur : k3s écrit sur la sortie d'erreur, les deux flux sont lus. */
+const journalDocker = (n: string): string => {
+  const r = spawnSync('docker', ['logs', n], { encoding: 'utf8', maxBuffer: 1 << 30 });
+  return `${r.stdout}${r.stderr}`;
+};
 const kubectl = (...a: string[]): string => docker('exec', `k3d-${NOM}-server-1`, 'kubectl', ...a);
 
 interface Acces {
@@ -218,13 +223,25 @@ spec:
     expect(trouve(marque)).toBe(false);
   }, 240_000);
 
-  it('CLU-13 : perte d’un serveur de contrôle sous charge — l’API reste servie, aucune écriture confirmée perdue', async () => {
+  it('CLU-13 : perte brutale du meneur etcd sous charge — l’API reste servie par l’équilibreur, aucune écriture confirmée perdue', async () => {
+    // Le meneur etcd est le serveur qui a remporté l'élection au mandat le plus élevé (journal raft de k3s).
+    const mandat = (i: number): number =>
+      Math.max(
+        0,
+        ...[...journalDocker(`k3d-${NOM}-server-${String(i)}`).matchAll(/became leader at term (\d+)/g)].map((m) =>
+          Number(m[1]),
+        ),
+      );
+    const mandats = [0, 1, 2].map(mandat);
+    const meneur = mandats.indexOf(Math.max(...mandats));
+    const survivant = `k3d-${NOM}-server-${String((meneur + 1) % 3)}`;
+    const kc = (...a: string[]): string => docker('exec', survivant, 'kubectl', ...a);
     const espace = `charge-${randomBytes(3).toString('hex')}`;
-    kubectl('create', 'namespace', espace);
+    kc('create', 'namespace', espace);
     const confirmees: string[] = [];
-    let echecs = 0;
+    const refus: number[] = []; // instants des écritures refusées ou sans réponse
     const ecrire = async (i: number): Promise<void> => {
-      for (let essai = 0; essai < 10; essai++) {
+      for (let essai = 0; essai < 40; essai++) {
         try {
           const r = await kube('POST', `/api/v1/namespaces/${espace}/configmaps`, {
             metadata: { name: `e-${String(i)}` },
@@ -237,10 +254,11 @@ spec:
         } catch {
           /* reprise */
         }
-        echecs++;
-        await new Promise((ok) => setTimeout(ok, 300));
+        refus.push(Date.now());
+        await new Promise((ok) => setTimeout(ok, 250));
       }
     };
+    let arret = 0;
     const charge = (async () => {
       for (let i = 0; i < 120; i++) {
         await ecrire(i);
@@ -248,31 +266,51 @@ spec:
       }
     })();
     await new Promise((ok) => setTimeout(ok, 1500));
-    docker('stop', `k3d-${NOM}-server-0`); // perte d'un serveur de contrôle, en pleine charge
+    arret = Date.now();
+    docker('kill', `k3d-${NOM}-server-${String(meneur)}`); // perte brutale du meneur, en pleine charge
     await charge;
     expect(confirmees).toHaveLength(120);
     // Toute écriture confirmée est relue sur la grappe à 2 serveurs (quorum etcd 2/3).
-    const lus = JSON.parse(kubectl('get', 'configmaps', '-n', espace, '-o', 'json')) as {
+    const lus = JSON.parse(kc('get', 'configmaps', '-n', espace, '-o', 'json')) as {
       items: { metadata: { name: string } }[];
     };
     const noms = new Set(lus.items.map((x) => x.metadata.name));
     for (const c of confirmees) expect(noms.has(c), c).toBe(true);
     expect((await kube('GET', '/readyz')).statut).toBe(200);
+    // Indisponibilité vue des clients : du premier au dernier refus après l'arrêt (élection etcd + bascule de
+    // l'équilibreur). Mesurée en simulation : moins d'une seconde ; borne 10 s.
+    const apres = refus.filter((t) => t >= arret);
+    const indisponibilite = apres.length === 0 ? 0 : Math.max(...apres) - Math.min(...apres);
+    expect(indisponibilite).toBeLessThanOrEqual(10_000);
+    expect(refus.length).toBeLessThanOrEqual(40);
+    // Un nouveau meneur est élu parmi les survivants.
+    const nouveaux = [0, 1, 2].map(mandat);
+    expect(Math.max(...nouveaux)).toBeGreaterThan(Math.max(...mandats));
+    expect(nouveaux.indexOf(Math.max(...nouveaux))).not.toBe(meneur);
     // Le serveur revient et rejoint la grappe.
-    docker('start', `k3d-${NOM}-server-0`);
+    docker('start', `k3d-${NOM}-server-${String(meneur)}`);
     await expect
       .poll(
         () =>
-          kubectl('get', 'nodes', '--no-headers')
+          kc('get', 'nodes', '--no-headers')
             .split('\n')
             .filter((l) => / Ready /.test(l)).length,
-        {
-          timeout: 120_000,
-        },
+        { timeout: 180_000 },
       )
       .toBe(3);
-    expect(echecs).toBeLessThan(60);
-  }, 300_000);
+    await expect
+      .poll(
+        () => {
+          try {
+            return docker('exec', `k3d-${NOM}-server-${String(meneur)}`, 'kubectl', 'get', '--raw', '/readyz');
+          } catch {
+            return '';
+          }
+        },
+        { timeout: 180_000 },
+      )
+      .toBe('ok');
+  }, 400_000);
 
   it('CLU-18 : plan de contrôle en ≥ 2 instances sur nœuds distincts, PostgreSQL dédié — accepté par l’API Kubernetes', () => {
     const docs = readFileSync(join(R, 'infra/grappe/plan-de-controle.yaml'), 'utf8')
@@ -306,6 +344,22 @@ spec:
       );
     } finally {
       rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it('CLU-18 et SEC-11 : les images tierces du plan de contrôle sont figées par l’empreinte de versions.lock', () => {
+    const lock = readFileSync(join(R, 'versions.lock'), 'utf8');
+    const empreintes = new Map(
+      [...lock.matchAll(/^image = (\S+)\nempreinte = (sha256:[0-9a-f]{64})$/gm)].map((m) => [m[1] ?? '', m[2] ?? '']),
+    );
+    const texte = readFileSync(join(R, 'infra/grappe/plan-de-controle.yaml'), 'utf8');
+    const images = [...texte.matchAll(/^\s*(?:image|imageName): (\S+)$/gm)].map((m) => m[1] ?? '');
+    const tierces = images.filter((i) => !i.startsWith('souverainnet/'));
+    expect(tierces.length).toBeGreaterThan(0);
+    for (const i of tierces) {
+      const [nom, empreinte] = i.split('@');
+      expect(empreinte, i).toMatch(/^sha256:[0-9a-f]{64}$/);
+      expect(empreintes.get((nom ?? '').replace(/:[^/:]+$/, '')), i).toBe(empreinte);
     }
   });
 
@@ -464,7 +518,8 @@ spec:
       expect(kubectl('-n', ns, 'get', 'pod', 'api', '-o', 'yaml')).not.toContain(valeur);
       for (const s of [0, 1, 2]) {
         const n = `k3d-${NOM}-server-${String(s)}`;
-        const k3sJournal = execFileSync('docker', ['logs', n], { encoding: 'utf8', stdio: 'pipe', maxBuffer: 1 << 30 });
+        const k3sJournal = journalDocker(n);
+        expect(k3sJournal.length).toBeGreaterThan(1000); // le journal est bien lu
         expect(k3sJournal.includes(valeur), n).toBe(false);
         expect(
           docker(
