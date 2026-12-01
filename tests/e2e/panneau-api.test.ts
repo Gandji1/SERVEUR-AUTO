@@ -254,6 +254,11 @@ describe('T1-10 et ADM-05 — panneau de production sur l’API réelle', () => 
     await ligne.waitFor({ timeout: 15_000 });
     await ligne.getByRole('button', { name: 'Suspendre' }).click();
     await ligne.getByRole('button', { name: 'Réactiver' }).waitFor({ timeout: 30_000 });
+    // Libellés, jamais les codes : cellule d'état et journal de l'action.
+    expect(await ligne.locator('.etat').textContent()).toBe('suspendue');
+    const journal = (await page.locator('.journal').textContent()) ?? '';
+    expect(journal).toContain('suspendue');
+    expect(journal).not.toContain('SUSPENDUE');
     const o = await b.pool.query<{ etat: string }>(
       "SELECT etat FROM organisations WHERE identifiant = 'cooperative-des-pecheurs'",
     );

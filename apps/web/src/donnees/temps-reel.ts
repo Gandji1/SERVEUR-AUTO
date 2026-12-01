@@ -66,9 +66,13 @@ export function useTempsReel(url: string | undefined, maximum = 20): string[] {
     const reception = new Reception();
     let arrete = false;
     let minuterie: ReturnType<typeof setTimeout> | undefined;
-    // Heure des serveurs de la plateforme à l'ouverture (en-tête Date de la page, à la seconde ; serveurs synchronisés
-    // par NTP) : l'horloge du poste n'entre pas en jeu.
-    fetch(`${new URL(url).origin.replace(/^ws/, 'http')}/`, { method: 'HEAD', cache: 'no-store' }).then(
+    // Heure de l'API à l'ouverture (en-tête Date d'une réponse de l'API, à la seconde) : l'horloge du poste n'entre
+    // pas en jeu. Hypothèse : API et base (survenuLe) synchronisées par la source de temps du site (ADR-44).
+    fetch(`${new URL(url).origin.replace(/^ws/, 'http')}/api/v1/sessions`, {
+      method: 'HEAD',
+      cache: 'no-store',
+      credentials: 'same-origin',
+    }).then(
       (r) => {
         // L'en-tête Date est tronqué à la seconde : c'est déjà une borne inférieure de l'ouverture.
         reception.fixerOuverture(Date.parse(r.headers.get('date') ?? ''));

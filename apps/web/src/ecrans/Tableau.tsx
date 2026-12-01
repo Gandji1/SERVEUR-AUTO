@@ -60,7 +60,7 @@ export function Tableau(props: {
         <Tuile
           titre={t('tableau.sites_actifs')}
           valeur={String(APPLICATIONS.filter((a) => a.etat === 'EN_SERVICE').length)}
-          detail={`${String(APPLICATIONS.length)} ${t('tableau.applications')}`}
+          detail={t('tableau.applications', { nombre: String(APPLICATIONS.length) })}
         />
         <Tuile titre={t('tableau.sites_en_erreur')} valeur={String(enErreur)} ton={enErreur > 0 ? 'alerte' : ''} />
         <Tuile

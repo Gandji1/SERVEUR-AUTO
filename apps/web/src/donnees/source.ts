@@ -164,7 +164,10 @@ export class SourceDemonstration implements Source {
     if (n.length < 2 || n.length > 200) throw new RefusSaisie('nom', t('saisie.nom_longueur'));
     const refus = controlerEtiquette(identifiant);
     if (refus !== null)
-      throw new RefusSaisie('identifiant', `${t('saisie.identifiant_refuse')} ${tSi(`etiquette.${refus}`) ?? refus}.`);
+      throw new RefusSaisie(
+        'identifiant',
+        t('saisie.identifiant_refuse', { motif: tSi(`etiquette.${refus}`) ?? refus }),
+      );
     if (this.etat.clients.some((c) => c.identifiant === identifiant && c.etat !== 'SUPPRIMEE'))
       throw new RefusSaisie('identifiant', t('erreur.ORGANIZATION_IDENTIFIER_TAKEN'));
     const c: Client = {
@@ -184,7 +187,10 @@ export class SourceDemonstration implements Source {
     const c = this.etat.clients.find((x) => x.id === id);
     if (c === undefined) throw new RefusSaisie('client', t('saisie.client_introuvable'));
     if (!TRANSITIONS[c.etat].includes(vers))
-      throw new RefusSaisie('client', `${t('saisie.transition_interdite')} ${c.etat} → ${vers}.`);
+      throw new RefusSaisie(
+        'client',
+        t('saisie.transition_interdite', { de: t(`etat.${c.etat}`), vers: t(`etat.${vers}`) }),
+      );
     const n: Client = { ...c, etat: vers };
     this.etat = { ...this.etat, clients: this.etat.clients.map((x) => (x.id === id ? n : x)) };
     this.enregistrer();
@@ -202,7 +208,10 @@ export class SourceDemonstration implements Source {
       this.etat.extensions.map((e) => e.nom),
     );
     if (v.refus !== null)
-      throw new RefusSaisie('extension', `${t('saisie.extension_refusee')} ${tSi(`etiquette.${v.refus}`) ?? v.refus}.`);
+      throw new RefusSaisie(
+        'extension',
+        t('saisie.extension_refusee', { motif: tSi(`etiquette.${v.refus}`) ?? v.refus }),
+      );
     const e: Extension = { nom, creeLe: new Date().toISOString(), voisines: v.voisines };
     this.etat = { ...this.etat, extensions: [...this.etat.extensions, e] };
     this.enregistrer();

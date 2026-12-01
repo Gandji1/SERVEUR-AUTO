@@ -63,11 +63,16 @@ export function phrasesEnDur(source: string): string[] {
   const trouves: string[] = [];
   const phrase = (x: string): boolean => /[A-Za-zÀ-ÿ]{2,}[\s’',:;]+[A-Za-zÀ-ÿ]{2,}/.test(x) || /[À-ÿ]/.test(x);
   const exclu = (n: ts.Node): boolean => {
+    // Dans un appel au catalogue : la clé (premier argument) est exclue, jamais les valeurs des paramètres.
+    for (let p = n.parent as ts.Node | undefined; p !== undefined; p = p.parent as ts.Node | undefined)
+      if (ts.isCallExpression(p) && /^(t|tSi)$/.test(p.expression.getText(f))) {
+        const cle = p.arguments[0];
+        return cle !== undefined && n.pos >= cle.pos && n.end <= cle.end;
+      }
     for (let p = n.parent as ts.Node | undefined; p !== undefined; p = p.parent as ts.Node | undefined) {
       if (ts.isImportDeclaration(p) || ts.isExportDeclaration(p)) return true;
       if (ts.isPropertyAssignment(p) && ['nom', 'client'].includes(p.name.getText(f))) return true;
       if (ts.isJsxAttribute(p) && TECHNIQUES.has(p.name.getText(f))) return true;
-      if (ts.isCallExpression(p) && /^(t|tSi)$/.test(p.expression.getText(f))) return true;
     }
     return false;
   };
@@ -76,6 +81,16 @@ export function phrasesEnDur(source: string): string[] {
       if (phrase(n.text) && !exclu(n)) trouves.push(n.text);
     } else if (ts.isTemplateHead(n) || ts.isTemplateMiddle(n) || ts.isTemplateTail(n)) {
       if (phrase(n.text) && !exclu(n)) trouves.push(n.text);
+    }
+    // Un libellé du catalogue composé dans un gabarit avec autre chose (valeur, code, ponctuation) impose l'ordre
+    // des mots : il doit devenir une clé paramétrée.
+    if (ts.isTemplateExpression(n)) {
+      const appels = n.templateSpans.filter(
+        (x) => ts.isCallExpression(x.expression) && /^(t|tSi)$/.test(x.expression.expression.getText(f)),
+      );
+      const texte = n.head.text + n.templateSpans.map((x) => x.literal.text).join('');
+      if (appels.length > 0 && (n.templateSpans.length > 1 || texte.trim() !== '') && !exclu(n))
+        trouves.push(`gabarit composé : ${n.getText(f)}`);
     }
     ts.forEachChild(n, visiter);
   };
@@ -105,6 +120,11 @@ describe('ADM-07 — phrases hors JSX', () => {
     expect(phrasesEnDur('const m = `Client créé : ${n}`;')).toEqual(['Client créé : ']);
     expect(phrasesEnDur("const d = { nom: 'Boutique Karim', etat: 'ACTIVE' };")).toEqual([]);
     expect(phrasesEnDur('const v = `.${n} est libre${x}.`;')).toEqual([' est libre']);
+    expect(phrasesEnDur("const v = t('k', { nom: `${n} est libre` });")).toEqual([' est libre']);
+    expect(phrasesEnDur("const v = `${t('k')} : ${c.nom} → ${vers}`;")).toEqual([
+      "gabarit composé : `${t('k')} : ${c.nom} → ${vers}`",
+    ]);
+    expect(phrasesEnDur('const v = t(`etat.${e}`);')).toEqual([]);
     expect(phrasesEnDur('const c = <p className="etat ok">{t(\'cle\')}</p>;')).toEqual([]);
   });
 

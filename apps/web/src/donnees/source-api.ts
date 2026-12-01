@@ -73,7 +73,7 @@ export class SourceApi implements Source {
     if (!r.ok) {
       const p = (json ?? {}) as Probleme;
       const code = p.code ?? 'ERREUR';
-      const message = tSi(`erreur.${code}`) ?? p.detail ?? p.title ?? `${t('erreur.http')} ${String(r.status)}`;
+      const message = tSi(`erreur.${code}`) ?? p.detail ?? p.title ?? t('erreur.http', { statut: String(r.status) });
       const champ = p.erreurs?.map((e) => CHAMPS[e.chemin ?? '']).find((c) => c !== undefined);
       if (r.status === 400 || r.status === 409 || r.status === 422)
         throw new RefusSaisie(champ ?? CHAMP_DU_CODE[code] ?? code.toLowerCase(), message);
@@ -122,7 +122,11 @@ export class SourceApi implements Source {
       );
       if (etat.etat === 'REUSSIE') return;
       if (['ECHOUEE', 'COMPENSEE', 'ANNULEE'].includes(etat.etat))
-        throw new ErreurApi(500, etat.erreur?.code ?? etat.etat, `${t('erreur.action_echouee')} (${etat.etat}).`);
+        throw new ErreurApi(
+          500,
+          etat.erreur?.code ?? etat.etat,
+          t('erreur.action_echouee', { etat: tSi(`etat.${etat.etat}`) ?? etat.etat }),
+        );
       await new Promise((ok) => setTimeout(ok, this.attenteTacheMs));
     }
     throw new ErreurApi(504, 'TIMEOUT', t('erreur.action_en_cours'));

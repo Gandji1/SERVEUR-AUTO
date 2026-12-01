@@ -4,6 +4,7 @@
     "rootDir": "..",
     "outDir": "../.cache/tests",
     "types": ["node"],
+    "jsx": "react-jsx",
     "lib": ["ES2024", "DOM"]
   },
   "include": ["**/*.ts", "../vitest.config.ts", "../lab/**/*.ts", "../templates/**/*.ts"],

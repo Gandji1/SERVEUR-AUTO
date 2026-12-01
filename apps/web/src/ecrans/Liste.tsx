@@ -2,7 +2,7 @@ import { useState, type ReactElement } from 'react';
 import { appliquer, type DefinitionMachine } from '../../../../contracts/src/machines.js';
 import { Actions } from '../composants/Actions.js';
 import { Etat } from '../composants/Etat.js';
-import { t, type Cle } from '../messages.js';
+import { t, tSi, type Cle } from '../messages.js';
 
 export interface Colonne<L> {
   readonly titre: Cle;
@@ -57,7 +57,13 @@ export function Liste<L extends { readonly id: string; readonly nom: string; rea
                       const r = appliquer(props.machine, l.etat, evenement);
                       if (!r.ok) return;
                       setLignes((xs) => xs.map((x) => (x.id === l.id ? { ...x, etat: r.etat } : x)));
-                      props.surJournal(`${t('etat.envoye')} ${evenement} · ${l.nom} → ${r.etat}`);
+                      props.surJournal(
+                        t('etat.envoye', {
+                          action: tSi(`machine.${evenement}`) ?? evenement,
+                          nom: l.nom,
+                          etat: tSi(`etat.${r.etat}`) ?? r.etat,
+                        }),
+                      );
                     }}
                   />
                 </td>

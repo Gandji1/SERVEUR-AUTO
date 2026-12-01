@@ -55,7 +55,7 @@ export function Clients(props: {
       setIdentifiant('');
       setLibre(false);
       setErreur(undefined);
-      surJournal(`${t('journal.client_cree')} ${c.nom} (${c.identifiant})`);
+      surJournal(t('journal.client_cree', { nom: c.nom, identifiant: c.identifiant }));
     } catch (e) {
       if (e instanceof RefusSaisie) setErreur({ champ: e.champ, message: e.message });
       else setErreur({ champ: '', message: e instanceof Error ? e.message : t('commun.creation_impossible') });
@@ -186,7 +186,7 @@ export function Clients(props: {
                   <Etat valeur={c.etat} />
                 </td>
                 <td>
-                  <div className="actions" role="group" aria-label={`${t('clients.actions_de')} ${c.nom}`}>
+                  <div className="actions" role="group" aria-label={t('clients.actions_de', { nom: c.nom })}>
                     {transitionsClient(c.etat)
                       .filter((v) => peut(ACTION_ETAT[v]))
                       .map((v) => (

@@ -50,7 +50,7 @@ export function Extensions(props: {
       await relire();
       setSaisie('');
       setErreur(undefined);
-      surJournal(`${t('journal.extension_creee')} .${x.nom}`);
+      surJournal(t('journal.extension_creee', { nom: x.nom }));
     } catch (err) {
       setErreur(err instanceof RefusSaisie || err instanceof Error ? err.message : t('commun.creation_impossible'));
     } finally {

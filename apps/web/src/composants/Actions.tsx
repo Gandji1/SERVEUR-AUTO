@@ -50,7 +50,7 @@ export function Actions(props: {
   const permis = evenementsPermis(props.machine, props.etat).filter((e) => !AUTOMATIQUES.has(e));
   if (permis.length === 0) return <span className="discret">{t('actions.aucune')}</span>;
   return (
-    <div className="actions" role="group" aria-label={`${t('actions.titre')} — ${props.nom}`}>
+    <div className="actions" role="group" aria-label={t('actions.titre_de', { nom: props.nom })}>
       {permis.map((e) => (
         <button
           key={e}
