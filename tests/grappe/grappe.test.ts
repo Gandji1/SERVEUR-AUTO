@@ -830,23 +830,34 @@ describe('T1-06 — adhésion réelle d’un nœud par jeton d’amorçage propr
 
 describe('CLU-13 — adresse virtuelle redondante (keepalived, ADR-45)', () => {
   const VIP = '172.28.0.250';
-  const porteur = (): number =>
-    [0, 1, 2].findIndex((i) => {
-      try {
-        return docker('exec', `k3d-${NOM}-vip-${String(i)}`, 'ip', '-4', 'addr', 'show', 'eth0').includes(`${VIP}/`);
-      } catch {
-        return false;
-      }
-    });
+  const porte = (i: number): boolean => {
+    try {
+      return docker('exec', `k3d-${NOM}-vip-${String(i)}`, 'ip', '-4', 'addr', 'show', 'eth0').includes(`${VIP}/`);
+    } catch {
+      return false; // keepalived arrêté, ou détaché d'un serveur redémarré
+    }
+  };
+  const porteur = (): number => [0, 1, 2].findIndex(porte);
 
   it('CLU-13 : l’API est jointe par l’adresse virtuelle ; la perte du serveur qui la porte ne perd aucune écriture confirmée', async () => {
+    // Simulation : un keepalived partage l'espace réseau de SON serveur ; un serveur redémarré par un essai
+    // précédent (rotation, perte du meneur) le laisse sans interface. On les remet en place (idempotent).
+    execFileSync(join(R, 'infra/grappe/simulation.sh'), ['creer'], { stdio: 'ignore', timeout: 400_000 });
+    // Les trois keepalived sont vivants et attachés à l'interface de leur serveur.
+    for (const i of [0, 1, 2]) {
+      let iface = '';
+      try {
+        iface = docker('exec', `k3d-${NOM}-vip-${String(i)}`, 'ip', '-o', 'link', 'show', 'eth0');
+      } catch {
+        /* absent */
+      }
+      expect(iface, `keepalived du serveur ${String(i)} sans interface eth0`).toContain('eth0');
+    }
     // Élection VRRP (quelques secondes après le démarrage des keepalived).
     await expect.poll(porteur, { timeout: 30_000, interval: 1000 }).toBeGreaterThanOrEqual(0);
     const avant = porteur();
     // Une seule instance porte l'adresse à la fois.
-    const porteurs = [0, 1, 2].filter((i) =>
-      docker('exec', `k3d-${NOM}-vip-${String(i)}`, 'ip', '-4', 'addr', 'show', 'eth0').includes(`${VIP}/`),
-    );
+    const porteurs = [0, 1, 2].filter(porte);
     expect(porteurs).toEqual([avant]);
     const base = `https://${VIP}:6443`;
     expect((await kube('GET', '/readyz', undefined, base)).statut).toBe(200);
