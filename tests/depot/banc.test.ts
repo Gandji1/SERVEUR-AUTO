@@ -37,6 +37,13 @@ describe('ENG-08 — infrastructure du banc décrite en code', () => {
     expect(c['kube-apiserver-arg']).toEqual(expect.arrayContaining(['default-unreachable-toleration-seconds=60']));
   });
 
+  it('CLU-14, E-20 et E-34 : configuration des agents — 200 pods, jeton propre au nœud, adresse virtuelle', () => {
+    const c = parse(readFileSync(`${R}lab/banc/k3s-agent-config.yaml`, 'utf8')) as Record<string, unknown>;
+    expect(c['kubelet-arg']).toContain('max-pods=200');
+    expect(c['token-file']).toBe('/etc/rancher/k3s/token');
+    expect(c['server']).toBe('https://10.60.0.10:6443');
+  });
+
   it('DAT-03 : la grappe PostgreSQL de référence impose une réplique synchrone confirmée et l’anti-affinité stricte', () => {
     const g = parse(readFileSync(`${R}infra/platform/cnpg/grappe-mutualisee.yaml`, 'utf8')) as {
       spec: {

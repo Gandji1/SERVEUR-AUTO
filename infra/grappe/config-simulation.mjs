@@ -22,3 +22,13 @@ export const ECARTS = {
 };
 const sim = Object.fromEntries(Object.entries({ ...ref, ...ECARTS }).filter(([, v]) => v !== undefined));
 if (process.argv[2] !== undefined) writeFileSync(process.argv[2], stringify(sim));
+
+// Agents : configuration du banc (lab/banc/k3s-agent-config.yaml) ; k3d fournit le jeton et l'adresse du serveur.
+const refAgent = parse(readFileSync(`${racine}lab/banc/k3s-agent-config.yaml`, 'utf8'));
+export const ECARTS_AGENT = {
+  'token-file': undefined,
+  server: undefined,
+  'kubelet-arg': [...refAgent['kubelet-arg'], 'fail-cgroupv1=false'],
+};
+const agent = Object.fromEntries(Object.entries({ ...refAgent, ...ECARTS_AGENT }).filter(([, v]) => v !== undefined));
+if (process.argv[3] !== undefined) writeFileSync(process.argv[3], stringify(agent));

@@ -46,10 +46,11 @@ describe('SEC-02 — secrets suivis par Git', () => {
     ).toEqual(['data.autre en clair']);
   });
 
-  it('SEC-02 : tout *.secret.yaml suivi par Git est chiffré par SOPS', () => {
+  it('SEC-02 : tout *.secret.yaml et tout document kind: Secret suivis par Git sont chiffrés par SOPS', () => {
     const suivis = execFileSync('git', ['ls-files', '-z'], { cwd: R, encoding: 'utf8' })
       .split('\0')
-      .filter((f) => /\.secret\.ya?ml$/.test(f));
+      .filter((f) => /\.ya?ml$/.test(f))
+      .filter((f) => /\.secret\.ya?ml$/.test(f) || /^kind:\s*Secret\s*$/m.test(readFileSync(`${R}${f}`, 'utf8')));
     const ecarts = suivis.flatMap((f) => refusSecret(readFileSync(`${R}${f}`, 'utf8')).map((m) => `${f} : ${m}`));
     expect(ecarts).toEqual([]);
   });

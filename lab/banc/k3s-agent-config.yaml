@@ -1,0 +1,5 @@
+# Configuration de référence des agents k3s (nœuds de travail). E-20 : jeton d'amorçage propre au nœud ;
+# E-34 / CLU-14 : 200 pods sur TOUS les nœuds (le /23 par nœud est attribué par les serveurs).
+token-file: /etc/rancher/k3s/token
+server: https://10.60.0.10:6443 # adresse virtuelle keepalived (ADR-45, CLU-13)
+kubelet-arg: [max-pods=200]

@@ -9,7 +9,7 @@ T1-05 ne peut pas la produire.
 1. LUKS2 sur tout disque de données et système. Liaison Clevis par politique **imbriquée** :
 
    ```json
-   {"t":2,"pins":{"tpm2":{"pcr_bank":"sha256","pcr_ids":"7"},"sss":{"t":1,"pins":{"tang":[{"url":"http://tang-a.gestion"},{"url":"http://tang-b.gestion"}]}}}}
+   {"t":2,"pins":{"tpm2":{"pcr_bank":"sha256","pcr_ids":"7"},"sss":{"t":1,"pins":{"tang":[{"url":"http://tang-a.site.souverain.internal:7500"},{"url":"http://tang-b.site.souverain.internal:7500"}]}}}}
    ```
 
    Le TPM est toujours requis ; un seul des deux Tang suffit. Si la version figée de Clevis refuse

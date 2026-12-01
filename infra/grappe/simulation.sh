@@ -3,6 +3,7 @@
 # équilibreur (rôle de l'adresse virtuelle keepalived, CLU-13). Les serveurs reçoivent la configuration de
 # référence lab/banc/k3s-config.yaml, dérivée par config-simulation.mjs avec les seuls écarts propres à Docker
 # (jeton, vxlan, simple pile IPv4, cgroup v1), listés dans ce fichier, plus restrict_oom_score_adj (ci-dessous).
+# Un agent (nœud de travail) reçoit la configuration d'agent du banc. Région simulée : SOUVERAIN_REGION (mere).
 # Usage : simulation.sh creer|detruire|etat — idempotent.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -14,45 +15,66 @@ PAUSE_MIROIR=mirror.gcr.io/rancher/mirrored-pause:3.10.2@sha256:f548e0e8e3dc1896
 # Image d'essai des pods (injection de secrets, SEC-02).
 BUSYBOX=docker.io/library/busybox:1.37.0
 BUSYBOX_MIROIR=mirror.gcr.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+# Images système de k3s (DNS des pods, stockage local, métriques), figées par empreinte.
+SYSTEME=(
+  "mirror.gcr.io/rancher/mirrored-coredns-coredns:1.14.7@sha256:7efd3c635b03efd68c4e8398fc45f0d993d0e9ab016f72c1cefb0fd6d01aa286=docker.io/rancher/mirrored-coredns-coredns:1.14.7"
+  "mirror.gcr.io/rancher/local-path-provisioner:v0.0.37@sha256:e757967a5ec338f6a9b371c5a9688bedaa8c3578ea3dd4db329ea0084be0a86f=docker.io/rancher/local-path-provisioner:v0.0.37"
+  "mirror.gcr.io/rancher/mirrored-metrics-server:v0.9.0@sha256:d9862115e7c7881280d3d75ca26bda8ffc0fc213315979575bf23ce9826205c0=docker.io/rancher/mirrored-metrics-server:v0.9.0"
+)
 # Les nœuds n'atteignent pas Docker Hub : les images (bac à sable, essai), figées par empreinte, sont importées
 # depuis le miroir (idempotent). « k3d image import » se dit réussi sans rien importer ici : import par ctr, vérifié.
+noeuds() { docker ps --format '{{.Names}}' | grep -E "^k3d-$NOM-(server|agent)-[0-9]+$" | sort; }
 importer() {
-  for ref in "$PAUSE_MIROIR=$PAUSE" "$BUSYBOX_MIROIR=$BUSYBOX"; do
+  for ref in "$PAUSE_MIROIR=$PAUSE" "$BUSYBOX_MIROIR=$BUSYBOX" "${SYSTEME[@]}"; do
     miroir=${ref%%=*} local_=${ref#*=}
     docker pull -q "$miroir" >/dev/null
     docker tag "$miroir" "$local_"
-    for i in 0 1 2; do
-      docker exec "k3d-$NOM-server-$i" crictl inspecti "$local_" >/dev/null 2>&1 && continue
-      docker save "$local_" | docker exec -i "k3d-$NOM-server-$i" ctr -n k8s.io images import - >/dev/null 2>&1
-      docker exec "k3d-$NOM-server-$i" crictl inspecti "$local_" >/dev/null
+    for n in $(noeuds); do
+      docker exec "$n" crictl inspecti "$local_" >/dev/null 2>&1 && continue
+      docker save "$local_" | docker exec -i "$n" ctr -n k8s.io images import - >/dev/null 2>&1
+      docker exec "$n" crictl inspecti "$local_" >/dev/null
     done
   done
 }
 CONFIG=.outils/grappe/$NOM.yaml
+AGENT=.outils/grappe/$NOM-agent.yaml
+REGION=${SOUVERAIN_REGION:-mere}
 case ${1:-etat} in
   creer)
     mkdir -p .outils/grappe
     # La configuration des serveurs est celle du banc (lab/banc/k3s-config.yaml), aux écarts Docker près.
-    node infra/grappe/config-simulation.mjs "$CONFIG.neuf"
+    node infra/grappe/config-simulation.mjs "$CONFIG.neuf" "$AGENT.neuf"
     if k3d cluster list "$NOM" >/dev/null 2>&1; then
       # Grappe présente : réutilisée si sa configuration est inchangée et ses 3 serveurs prêts ; sinon recréée.
       k3d cluster start "$NOM" >/dev/null 2>&1 || true
       prets=$(docker exec "k3d-$NOM-server-0" kubectl get nodes --no-headers 2>/dev/null | grep -c " Ready " || true)
-      if [ "$prets" = 3 ] && cmp -s "$CONFIG" "$CONFIG.neuf"; then rm -f "$CONFIG.neuf"; importer; echo "grappe $NOM présente"; exit 0; fi
+      if [ "$prets" = 4 ] && cmp -s "$CONFIG" "$CONFIG.neuf" && cmp -s "$AGENT" "$AGENT.neuf"; then
+        rm -f "$CONFIG.neuf" "$AGENT.neuf"; importer; echo "grappe $NOM présente"; exit 0
+      fi
       k3d cluster delete "$NOM" >/dev/null 2>&1 || true
     fi
-    mv "$CONFIG.neuf" "$CONFIG"
-    k3d cluster create "$NOM" --servers 3 --agents 0 --image "$IMAGE" --wait --timeout 300s \
-      --volume "$PWD/$CONFIG:/etc/rancher/k3s/config.yaml@server:*" >/dev/null
+    mv "$CONFIG.neuf" "$CONFIG"; mv "$AGENT.neuf" "$AGENT"
+    k3d cluster create "$NOM" --servers 3 --agents 1 --image "$IMAGE" --wait --timeout 300s \
+      --volume "$PWD/$CONFIG:/etc/rancher/k3s/config.yaml@server:*" \
+      --volume "$PWD/$AGENT:/etc/rancher/k3s/config.yaml@agent:*" >/dev/null
     importer
     # Noyau d'essai : runc ne peut pas abaisser oom_score_adj dans un conteneur (« Permission denied ») ;
     # containerd le borne alors à sa propre valeur (restrict_oom_score_adj). Jamais en production.
     # Redémarrage un serveur après l'autre : le quorum etcd (2/3) est conservé.
-    for i in 0 1 2; do
-      n="k3d-$NOM-server-$i"
+    for n in $(noeuds); do
       docker exec "$n" sh -c 'D=/var/lib/rancher/k3s/agent/etc/containerd; sed "/^\[plugins.\x27io.containerd.cri.v1.runtime\x27\]\$/a restrict_oom_score_adj = true" $D/config.toml > $D/config-v3.toml.tmpl'
       docker restart "$n" >/dev/null
-      until docker exec "$n" kubectl get node "$n" --no-headers 2>/dev/null | grep -q " Ready "; do sleep 3; done
+      until docker exec "k3d-$NOM-server-0" kubectl get node "$n" --no-headers 2>/dev/null | grep -q " Ready "; do sleep 3; done
+    done
+    # CLU-01 : les serveurs portent la région et le site déclarés dans infra/grappe/regions.yaml.
+    node -e '
+      const { parse } = require("yaml");
+      const r = parse(require("fs").readFileSync("infra/grappe/regions.yaml", "utf8")).regions.find((x) => x.nom === process.argv[1]);
+      if (!r) { console.error("région inconnue : " + process.argv[1]); process.exit(1); }
+      r.serveurs.forEach((s, i) => console.log(i, r.nom, s.site));
+    ' "$REGION" | while read -r i region site; do
+      docker exec "k3d-$NOM-server-0" kubectl label node "k3d-$NOM-server-$i" --overwrite \
+        "topology.kubernetes.io/region=$region" "topology.kubernetes.io/zone=$site" >/dev/null
     done
     echo "grappe $NOM créée"
     ;;
