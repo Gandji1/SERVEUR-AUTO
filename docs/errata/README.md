@@ -30,6 +30,7 @@ Le 28 novembre 2026, le MOA a délégué à Claude Code la conduite du projet sa
 | E-17 | S1 | Garage : synchronisation disque et exposition des ports |
 | E-18 | S1 | PKI : contraintes de noms, révocation, validation ACME |
 | E-19 | S1 | INV-01 et INV-06 contredits par Web Push et les défauts sortants |
+| E-36 | S1 | Interopérabilité externe : pont courriel, chat invité, relais média (L5) |
 | E-02 | S2 | Message d'activation contre ouverture immédiate |
 | E-03 | S2 | Double origine, identité, liens entre sites |
 | E-04 | S2 | Déverrouillage TPM + Tang, socle |
