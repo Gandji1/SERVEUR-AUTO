@@ -97,7 +97,7 @@ describe('T1-04 — socle de site simulé, sans Internet ni grappe', () => {
     }[];
     expect(reseau[0]?.Internal).toBe(true);
     const noms = Object.values(reseau[0]?.Containers ?? {}).map((c) => c.Name);
-    expect(noms.sort()).toEqual(['socle-a', 'socle-b', 'socle-client', 'socle-miroir']);
+    expect(noms.sort()).toEqual(['socle-a', 'socle-b', 'socle-client', 'socle-miroir', 'socle-miroir-b']);
     // Témoin : Internet est bien hors d'atteinte depuis le site.
     const dehors = client('timeout 10 skopeo inspect docker://docker.io/library/busybox:1.37.0');
     expect(dehors.code).not.toBe(0);
@@ -109,7 +109,10 @@ describe('T1-04 — socle de site simulé, sans Internet ni grappe', () => {
       const ecart = /wrong by (-?[0-9.]+) seconds/.exec(t.sortie)?.[1];
       expect(ecart, t.sortie).toBeDefined();
       expect(Math.abs(Number(ecart))).toBeLessThan(0.1);
-      expect(client(`dig +short @${ip} miroir.site.souverain.internal`).sortie.trim()).toBe('10.70.0.20');
+      expect(client(`dig +short @${ip} miroir.site.souverain.internal`).sortie.trim().split('\n').sort()).toEqual([
+        '10.70.0.20',
+        '10.70.0.21',
+      ]);
       const tang = client(
         `echo clair-${ip} | clevis encrypt tang '{"url":"http://${ip}:7500"}' -y > /tmp/t.jwe && clevis decrypt < /tmp/t.jwe`,
       );
@@ -142,15 +145,30 @@ describe('T1-04 — socle de site simulé, sans Internet ni grappe', () => {
     }
   }, 180_000);
 
-  it('OBS-07 : un paquet système et une image s’installent depuis les miroirs du socle, sans Internet', () => {
+  it('OBS-07 : un paquet système s’installe depuis le dépôt SIGNÉ du socle, sans Internet ; un dépôt falsifié est refusé', () => {
+    const source =
+      "rm -f /etc/apt/sources.list.d/*; echo 'deb [signed-by=/usr/share/keyrings/souverain-depot.gpg] http://IP:8080/deb ./' > /etc/apt/sources.list.d/miroir.list";
     const apt = client(
-      "rm -f /etc/apt/sources.list.d/*; echo 'deb [trusted=yes] http://10.70.0.11:8080/deb ./' > /etc/apt/sources.list.d/miroir.list; apt-get update -qq && apt-get install -y -qq hello >/dev/null && hello",
+      `${source.replace('IP', '10.70.0.11')}; apt-get update -qq && apt-get install -y -qq hello >/dev/null && hello`,
     );
     expect(apt.sortie).toContain('Hello, world!');
-    const image = client(
-      'skopeo copy -q --src-tls-verify=false docker://10.70.0.20:5000/library/busybox:1.37.0 oci:/tmp/busybox:1.37.0 && ls /tmp/busybox/blobs/sha256 | wc -l',
-    );
-    expect(image.code, image.sortie).toBe(0);
-    expect(Number(image.sortie.trim())).toBeGreaterThan(1);
+    // Témoin : liste des paquets altérée sur le miroir de socle-b → apt refuse (empreinte signée différente).
+    docker('exec', 'socle-b', 'sh', '-c', 'echo "Package: piege" >> /srv/miroir/deb/Packages');
+    const falsifie = client(`${source.replace('IP', '10.70.0.12')}; apt-get update 2>&1`);
+    expect(falsifie.sortie).toMatch(/Hash Sum mismatch|Hashes do not match|Size mismatch|File has unexpected size/);
+  }, 120_000);
+
+  it('OBS-07 et AUT-01 : une image s’installe depuis le miroir d’images, même à la perte du miroir d’un socle', () => {
+    const tirer = (ip: string) =>
+      client(
+        `rm -rf /tmp/bb && skopeo copy -q --src-tls-verify=false docker://${ip}:5000/library/busybox:1.37.0 oci:/tmp/bb:1.37.0 && ls /tmp/bb/blobs/sha256 | wc -l`,
+      );
+    expect(Number(tirer('10.70.0.20').sortie.trim())).toBeGreaterThan(1);
+    docker('stop', 'socle-miroir');
+    try {
+      expect(Number(tirer('10.70.0.21').sortie.trim())).toBeGreaterThan(1);
+    } finally {
+      docker('start', 'socle-miroir');
+    }
   }, 120_000);
 });
