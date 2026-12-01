@@ -1,0 +1,10 @@
+$ORIGIN site.souverain.internal.
+$TTL 300
+@        IN SOA socle-a.site.souverain.internal. exploitation.site.souverain.internal. 1 3600 600 86400 300
+@        IN NS  socle-a
+@        IN NS  socle-b
+socle-a  IN A   10.70.0.11
+socle-b  IN A   10.70.0.12
+miroir   IN A   10.70.0.20
+tang-a   IN A   10.70.0.11
+tang-b   IN A   10.70.0.12

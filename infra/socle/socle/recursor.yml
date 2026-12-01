@@ -1,0 +1,12 @@
+# INF-12 / ADR-43 : résolution interne du site. La zone interne est servie localement ; aucun transfert.
+incoming:
+  listen: [0.0.0.0]
+  allow_from: [10.0.0.0/8, 127.0.0.0/8]
+recursor:
+  auth_zones:
+    - zone: site.souverain.internal
+      file: /etc/socle/site.zone
+  setuid: root
+  setgid: root
+dnssec:
+  validation: process-no-validate

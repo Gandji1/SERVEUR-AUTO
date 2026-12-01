@@ -231,3 +231,35 @@ adr = ADR-45
 version = 1:2.3.4-1
 source = paquet Ubuntu 26.04 (archive signée de la distribution, ADR-01)
 empreinte = vérifiée par apt (Release signé, sommes SHA-256 de l'archive)
+
+# Socle de site (T1-04) — paquets Ubuntu 26.04 figés, installés par infra/socle/Dockerfile
+
+[chrony]
+adr = ADR-44
+version = 4.8-2ubuntu1
+source = paquet Ubuntu 26.04 (archive signée de la distribution, ADR-01)
+empreinte = vérifiée par apt (Release signé, sommes SHA-256 de l'archive)
+
+[pdns-recursor]
+adr = ADR-43
+version = 5.3.5-1
+source = paquet Ubuntu 26.04 (archive signée de la distribution, ADR-01)
+empreinte = vérifiée par apt (Release signé, sommes SHA-256 de l'archive)
+
+[kea-dhcp4-server]
+adr = ADR-43
+version = 3.0.3-1
+source = paquet Ubuntu 26.04 (archive signée de la distribution, ADR-01)
+empreinte = vérifiée par apt (Release signé, sommes SHA-256 de l'archive)
+
+[tang]
+adr = ADR-25
+version = 15-3ubuntu1
+source = paquet Ubuntu 26.04 (archive signée de la distribution, ADR-01)
+empreinte = vérifiée par apt (Release signé, sommes SHA-256 de l'archive)
+
+[clevis]
+adr = ADR-25
+version = 20-1ubuntu2
+source = paquet Ubuntu 26.04 (archive signée de la distribution, ADR-01)
+empreinte = vérifiée par apt (Release signé, sommes SHA-256 de l'archive)

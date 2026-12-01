@@ -1,0 +1,43 @@
+# AUT-02 / E-06 §2 / TST-31 : graphe unique de démarrage d'un site. Le socle ne dépend d'aucun service de la
+# grappe ; ce graphe est vérifié sans cycle par tests/socle/socle.test.ts.
+noeuds:
+  energie: { couche: site, depend: [] }
+  reseau: { couche: site, depend: [energie] }
+  socle.temps: { couche: socle, depend: [reseau] }
+  socle.dns: { couche: socle, depend: [reseau] }
+  socle.tang: { couche: socle, depend: [reseau] }
+  socle.miroir-images: { couche: socle, depend: [reseau] }
+  socle.miroir-forgejo: { couche: socle, depend: [reseau] }
+  socle.miroir-paquets: { couche: socle, depend: [reseau] }
+  socle.step-ca-intermediaire: { couche: socle, depend: [reseau, socle.temps] }
+  deverrouillage: { couche: grappe, depend: [socle.tang, socle.temps] }
+  etcd: { couche: grappe, depend: [deverrouillage, socle.dns, socle.temps, socle.step-ca-intermediaire] }
+  longhorn: { couche: grappe, depend: [etcd, socle.miroir-images] }
+  bases: { couche: grappe, depend: [longhorn] }
+  stockage-objet: { couche: grappe, depend: [bases] }
+  admission: { couche: grappe, depend: [stockage-objet, socle.miroir-images] }
+  plan-de-controle: { couche: grappe, depend: [admission] }
+  passerelles: { couche: grappe, depend: [plan-de-controle] }
+  applications.or: { couche: grappe, depend: [passerelles] }
+  applications.argent: { couche: grappe, depend: [applications.or] }
+  applications.bronze: { couche: grappe, depend: [applications.argent] }
+  applications.statique: { couche: grappe, depend: [applications.bronze] }
+# Ordre d'E-06 §2, du premier au dernier palier.
+ordre:
+  [
+    energie,
+    reseau,
+    socle.temps,
+    deverrouillage,
+    etcd,
+    longhorn,
+    bases,
+    stockage-objet,
+    admission,
+    plan-de-controle,
+    passerelles,
+    applications.or,
+    applications.argent,
+    applications.bronze,
+    applications.statique,
+  ]

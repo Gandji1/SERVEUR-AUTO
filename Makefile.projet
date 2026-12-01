@@ -64,11 +64,12 @@ lint:
 typecheck:
 	@$(NPX) tsc -b --pretty false
 
-# Deux phases, toutes deux dans la porte : la simulation de grappe (redémarrages de serveurs k3s, 200 pods) passe
+# Deux phases, toutes deux dans la porte : les simulations de grappe (redémarrages de serveurs k3s, 200 pods) et
+# de socle passent
 # après les autres essais, seule, pour ne pas affamer ceux qui ont des délais réels (connexions Keycloak).
 test:
-	@$(NPX) vitest run --coverage --reporter=dot --exclude 'tests/grappe/**'
-	@$(NPX) vitest run --reporter=dot tests/grappe
+	@$(NPX) vitest run --coverage --reporter=dot --exclude 'tests/grappe/**' --exclude 'tests/socle/**'
+	@$(NPX) vitest run --reporter=dot tests/grappe tests/socle
 
 secrets:
 	@$(OUTILS)/gitleaks dir . --no-banner --redact --log-level warn --config .gitleaks.toml
