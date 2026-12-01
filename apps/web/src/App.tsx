@@ -181,7 +181,10 @@ export function App(): ReactElement {
             lignes={NOEUDS}
             colonnes={[
               { titre: 'colonne.roles', valeur: (n) => n.roles },
-              { titre: 'colonne.memoire', valeur: (n) => `${String(n.memoireUtiliseeGo)} / ${String(n.memoireGo)} Go` },
+              {
+                titre: 'colonne.memoire',
+                valeur: (n) => t('unite.go_sur', { utilise: String(n.memoireUtiliseeGo), total: String(n.memoireGo) }),
+              },
             ]}
             surJournal={noter}
           />

@@ -65,7 +65,7 @@ export function Tableau(props: {
         <Tuile titre={t('tableau.sites_en_erreur')} valeur={String(enErreur)} ton={enErreur > 0 ? 'alerte' : ''} />
         <Tuile
           titre={t('tableau.capacite')}
-          valeur={`${String(capacite)} Go`}
+          valeur={t('unite.go', { valeur: String(capacite) })}
           detail={t('tableau.capacite.aide')}
           ton={capacite < 0 ? 'danger' : capacite < 64 ? 'alerte' : 'ok'}
         />

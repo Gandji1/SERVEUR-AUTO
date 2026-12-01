@@ -84,14 +84,29 @@ export function phrasesEnDur(source: string): string[] {
     }
     // Un libellé du catalogue composé dans un gabarit avec autre chose (valeur, code, ponctuation) impose l'ordre
     // des mots : il doit devenir une clé paramétrée.
-    if (ts.isTemplateExpression(n)) {
-      const appels = n.templateSpans.filter(
-        (x) => ts.isCallExpression(x.expression) && /^(t|tSi)$/.test(x.expression.expression.getText(f)),
-      );
+    // Où que soit l'appel dans l'expression (??, ternaire…), et aussi pour une concaténation par +.
+    const contientAppel = (x: ts.Node): boolean => {
+      let oui = false;
+      const voir = (y: ts.Node): void => {
+        if (ts.isCallExpression(y) && /^(t|tSi)$/.test(y.expression.getText(f))) oui = true;
+        else if (!oui) ts.forEachChild(y, voir);
+      };
+      voir(x);
+      return oui;
+    };
+    if (ts.isTemplateExpression(n) && !exclu(n)) {
       const texte = n.head.text + n.templateSpans.map((x) => x.literal.text).join('');
-      if (appels.length > 0 && (n.templateSpans.length > 1 || texte.trim() !== '') && !exclu(n))
+      if (
+        n.templateSpans.some((x) => contientAppel(x.expression)) &&
+        (n.templateSpans.length > 1 || texte.trim() !== '')
+      )
         trouves.push(`gabarit composé : ${n.getText(f)}`);
     }
+    const plus = (x: ts.Node): boolean => ts.isBinaryExpression(x) && x.operatorToken.kind === ts.SyntaxKind.PlusToken;
+    if (plus(n) && !plus(n.parent) && !exclu(n) && contientAppel(n)) trouves.push(`concaténation : ${n.getText(f)}`);
+    // Unités écrites en dur après une valeur (« 12 Go ») ; « % » reste un symbole universel.
+    if ((ts.isTemplateMiddle(n) || ts.isTemplateTail(n)) && /^\s*(Go|Mo|Ko|To|ms|s|h|min)\b/.test(n.text) && !exclu(n))
+      trouves.push(`unité : ${n.text}`);
     ts.forEachChild(n, visiter);
   };
   visiter(f);
@@ -125,6 +140,10 @@ describe('ADM-07 — phrases hors JSX', () => {
       "gabarit composé : `${t('k')} : ${c.nom} → ${vers}`",
     ]);
     expect(phrasesEnDur('const v = t(`etat.${e}`);')).toEqual([]);
+    expect(phrasesEnDur("const v = `${x ? t('a') : t('b')} ${c.nom}`;")).toHaveLength(1);
+    expect(phrasesEnDur("const v = `${tSi(x) ?? t('k')} ${c.nom}`;")).toHaveLength(1);
+    expect(phrasesEnDur("const v = t('k') + ' ' + c.nom;")).toHaveLength(1);
+    expect(phrasesEnDur('const v = `${String(n)} Go`;')).toEqual(['unité :  Go']);
     expect(phrasesEnDur('const c = <p className="etat ok">{t(\'cle\')}</p>;')).toEqual([]);
   });
 
@@ -133,6 +152,34 @@ describe('ADM-07 — phrases hors JSX', () => {
     const ecarts = fichiers(SRC)
       .filter((x) => /\.tsx?$/.test(x) && !exclus.has(x.replace(/^.*\//, '')))
       .flatMap((x) => phrasesEnDur(readFileSync(x, 'utf8')).map((p) => `${x.replace(SRC, '')} : ${p}`));
+    expect(ecarts).toEqual([]);
+  });
+});
+
+describe('ADM-07 — paramètres des libellés', () => {
+  it('ADM-07 : chaque appel t(clé, {…}) fournit exactement les paramètres {x} de la clé', async () => {
+    const { tSi } = await import('../../apps/web/src/messages.js');
+    const ecarts: string[] = [];
+    for (const x of fichiers(SRC).filter((y) => /\.tsx?$/.test(y) && !y.endsWith('messages.ts'))) {
+      const f = ts.createSourceFile(x, readFileSync(x, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      const visiter = (n: ts.Node): void => {
+        const a0 = ts.isCallExpression(n) && n.expression.getText(f) === 't' ? n.arguments[0] : undefined;
+        if (a0 !== undefined && ts.isStringLiteral(a0) && ts.isCallExpression(n)) {
+          const attendus = [...(tSi(a0.text) ?? '').matchAll(/\{(\w+)\}/g)].map((m) => m[1] ?? '').sort();
+          const p = n.arguments[1];
+          const donnes =
+            p !== undefined && ts.isObjectLiteralExpression(p)
+              ? p.properties.map((q) => q.name?.getText(f) ?? '').sort()
+              : [];
+          if (JSON.stringify(attendus) !== JSON.stringify(donnes))
+            ecarts.push(
+              `${x.replace(SRC, '')} : ${a0.text} attend [${attendus.join(', ')}], reçoit [${donnes.join(', ')}]`,
+            );
+        }
+        ts.forEachChild(n, visiter);
+      };
+      visiter(f);
+    }
     expect(ecarts).toEqual([]);
   });
 });

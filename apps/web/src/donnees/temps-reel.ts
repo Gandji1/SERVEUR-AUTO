@@ -22,7 +22,7 @@ export function lireEvenement(brut: string): { id: string; cle: string; texte: s
     return {
       id: m.id,
       cle: `${String(m.agregat.type)}/${m.agregat.id}/${String(m.sequence)}`,
-      texte: `${heure} · ${tSi(`evenement.${m.type}`) ?? t('evenement.autre', { type: m.type })}`,
+      texte: t('flux.ligne', { heure, libelle: tSi(`evenement.${m.type}`) ?? t('evenement.autre', { type: m.type }) }),
       instant: typeof m.survenuLe === 'string' ? Date.parse(m.survenuLe) : Number.NaN,
     };
   } catch {
