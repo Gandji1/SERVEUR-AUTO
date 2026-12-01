@@ -6,12 +6,13 @@
  * SOPS + age (SEC-02, ADR-40).
  */
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
+import { refusSecret } from '../depot/secrets-git.test.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const R = new URL('../../', import.meta.url).pathname;
@@ -323,7 +324,7 @@ spec:
   it('SEC-02 et ADR-40 : un secret versionné est chiffré par SOPS + age ; seul le détenteur de la clé le lit', () => {
     const d = mkdtempSync(join(tmpdir(), 'sops-'));
     try {
-      execFileSync('age-keygen', ['-o', join(d, 'cle.txt')], { stdio: 'pipe' });
+      execFileSync(join(OUTILS, 'age-keygen'), ['-o', join(d, 'cle.txt')], { stdio: 'pipe' });
       const publique = /public key: (age1[0-9a-z]+)/.exec(readFileSync(join(d, 'cle.txt'), 'utf8'))?.[1] ?? '';
       const valeur = `valeur-${randomBytes(8).toString('hex')}`;
       writeFileSync(
@@ -351,8 +352,132 @@ spec:
           env: { ...process.env, SOPS_AGE_KEY_FILE: '/dev/null' },
         }),
       ).toThrow();
+      // Fichier chiffré conforme à la porte du dépôt (tests/depot/secrets-git.test.ts).
+      expect(refusSecret(chiffre)).toEqual([]);
+      // Rotation (ADR-40) : nouvelle clé de données, destinataire remplacé ; l'ancienne clé ne lit plus rien.
+      execFileSync(join(OUTILS, 'age-keygen'), ['-o', join(d, 'cle2.txt')], { stdio: 'pipe' });
+      const publique2 = /public key: (age1[0-9a-z]+)/.exec(readFileSync(join(d, 'cle2.txt'), 'utf8'))?.[1] ?? '';
+      execFileSync(
+        join(OUTILS, 'sops'),
+        ['rotate', '-i', '--add-age', publique2, '--rm-age', publique, join(d, 'chiffre.secret.yaml')],
+        { stdio: 'pipe', env: { ...process.env, SOPS_AGE_KEY_FILE: join(d, 'cle.txt') } },
+      );
+      const tourne = readFileSync(join(d, 'chiffre.secret.yaml'), 'utf8');
+      expect(tourne).not.toContain(valeur);
+      expect(tourne).not.toBe(chiffre);
+      expect(refusSecret(tourne)).toEqual([]);
+      const lu = execFileSync(join(OUTILS, 'sops'), ['--decrypt', join(d, 'chiffre.secret.yaml')], {
+        encoding: 'utf8',
+        env: { ...process.env, SOPS_AGE_KEY_FILE: join(d, 'cle2.txt') },
+      });
+      expect(lu).toContain(valeur);
+      expect(() =>
+        execFileSync(join(OUTILS, 'sops'), ['--decrypt', join(d, 'chiffre.secret.yaml')], {
+          stdio: 'pipe',
+          env: { ...process.env, SOPS_AGE_KEY_FILE: join(d, 'cle.txt') },
+        }),
+      ).toThrow();
     } finally {
       rmSync(d, { recursive: true, force: true });
     }
   });
+
+  it('SEC-02 : rotation de la clé de chiffrement au repos de la grappe ; les secrets restent lisibles', () => {
+    // L'état est indisponible par instants pendant la rotation (« secret-encrypt error ») : relu jusqu'à réponse.
+    const k3s = (...a: string[]): string => {
+      for (let i = 0; ; i++)
+        try {
+          return docker('exec', `k3d-${NOM}-server-0`, 'k3s', 'secrets-encrypt', ...a);
+        } catch (e) {
+          if (i >= 20) throw e;
+          execFileSync('sleep', ['3']);
+        }
+    };
+    const valeur = `ROTATION-${randomBytes(8).toString('hex')}`;
+    const nom = `rotation-${randomBytes(3).toString('hex')}`;
+    kubectl('create', 'secret', 'generic', nom, `--from-literal=v=${valeur}`);
+    try {
+      const avant = k3s('status');
+      expect(avant).toContain('Encryption Status: Enabled');
+      k3s('rotate-keys');
+      let etat = '';
+      for (let i = 0; i < 60 && !etat.includes('reencrypt_finished'); i++) {
+        execFileSync('sleep', ['2']);
+        etat = k3s('status');
+      }
+      expect(etat).toContain('Current Rotation Stage: reencrypt_finished');
+      // Grappe à plusieurs serveurs (procédure k3s, infra/grappe/rotation-secrets.md) : les autres serveurs
+      // chargent la nouvelle clé à leur redémarrage, un par un (quorum conservé).
+      for (const i of [1, 2]) {
+        const n = `k3d-${NOM}-server-${String(i)}`;
+        docker('restart', n);
+        for (let j = 0; j < 60; j++) {
+          try {
+            if (docker('exec', n, 'kubectl', 'get', 'node', n, '--no-headers').includes(' Ready ')) break;
+          } catch {
+            /* serveur en cours de démarrage */
+          }
+          execFileSync('sleep', ['3']);
+        }
+      }
+      const empreinte = (t: string): string => /Server Encryption Hashes: (.*)/.exec(t)?.[1] ?? '';
+      expect(empreinte(etat)).not.toBe(empreinte(avant));
+      const lu = kubectl('get', 'secret', nom, '-o', 'jsonpath={.data.v}');
+      expect(Buffer.from(lu, 'base64').toString()).toBe(valeur);
+    } finally {
+      kubectl('delete', 'secret', nom);
+    }
+  }, 300_000);
+
+  it('SEC-02 : un secret est injecté à l’exécution et n’apparaît dans aucun journal', () => {
+    const valeur = `INJECTE-${randomBytes(8).toString('hex')}`;
+    const ns = `injection-${randomBytes(3).toString('hex')}`;
+    kubectl('create', 'namespace', ns);
+    try {
+      kubectl('-n', ns, 'create', 'secret', 'generic', 'api', `--from-literal=SOUVERAIN_CLE=${valeur}`);
+      // Le compte de service par défaut de l'espace de noms est créé de façon asynchrone.
+      for (let i = 0; i < 30 && !kubectl('-n', ns, 'get', 'serviceaccounts', '-o', 'name').includes('default'); i++)
+        execFileSync('sleep', ['1']);
+      const pod = `apiVersion: v1
+kind: Pod
+metadata: { name: api, namespace: ${ns} }
+spec:
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: api
+      image: docker.io/library/busybox:1.37.0
+      imagePullPolicy: Never
+      envFrom: [{ secretRef: { name: api } }]
+      command: ['sh', '-c', 'printf %s "$SOUVERAIN_CLE" | sha256sum; sleep 3600']
+`;
+      execFileSync('docker', ['exec', '-i', `k3d-${NOM}-server-1`, 'kubectl', 'apply', '-f', '-'], { input: pod });
+      kubectl('-n', ns, 'wait', '--for=condition=Ready', 'pod/api', '--timeout=180s');
+      const attendu = createHash('sha256').update(valeur).digest('hex');
+      let journal = '';
+      for (let i = 0; i < 20 && !journal.includes(attendu); i++) {
+        execFileSync('sleep', ['1']);
+        journal = kubectl('-n', ns, 'logs', 'api');
+      }
+      // La valeur est bien présente dans le processus (son empreinte), jamais dans un journal ni dans l'objet Pod.
+      expect(journal).toContain(attendu);
+      expect(journal).not.toContain(valeur);
+      expect(kubectl('-n', ns, 'get', 'pod', 'api', '-o', 'yaml')).not.toContain(valeur);
+      for (const s of [0, 1, 2]) {
+        const n = `k3d-${NOM}-server-${String(s)}`;
+        const k3sJournal = execFileSync('docker', ['logs', n], { encoding: 'utf8', stdio: 'pipe', maxBuffer: 1 << 30 });
+        expect(k3sJournal.includes(valeur), n).toBe(false);
+        expect(
+          docker(
+            'exec',
+            n,
+            'sh',
+            '-c',
+            `grep -rl ${valeur} /var/log /var/lib/rancher/k3s/agent/containerd/io.containerd.grpc.v1.cri 2>/dev/null || true`,
+          ),
+        ).toBe('');
+      }
+    } finally {
+      kubectl('delete', 'namespace', ns, '--wait=false');
+    }
+  }, 300_000);
 });

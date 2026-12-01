@@ -11,6 +11,23 @@ NOM=${SOUVERAIN_GRAPPE:-souverain-grappe-essai}
 IMAGE=mirror.gcr.io/rancher/k3s:v1.36.6-k3s1
 PAUSE=docker.io/rancher/mirrored-pause:3.10.2
 PAUSE_MIROIR=mirror.gcr.io/rancher/mirrored-pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4
+# Image d'essai des pods (injection de secrets, SEC-02).
+BUSYBOX=docker.io/library/busybox:1.37.0
+BUSYBOX_MIROIR=mirror.gcr.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+# Les nœuds n'atteignent pas Docker Hub : les images (bac à sable, essai), figées par empreinte, sont importées
+# depuis le miroir (idempotent). « k3d image import » se dit réussi sans rien importer ici : import par ctr, vérifié.
+importer() {
+  for ref in "$PAUSE_MIROIR=$PAUSE" "$BUSYBOX_MIROIR=$BUSYBOX"; do
+    miroir=${ref%%=*} local_=${ref#*=}
+    docker pull -q "$miroir" >/dev/null
+    docker tag "$miroir" "$local_"
+    for i in 0 1 2; do
+      docker exec "k3d-$NOM-server-$i" crictl inspecti "$local_" >/dev/null 2>&1 && continue
+      docker save "$local_" | docker exec -i "k3d-$NOM-server-$i" ctr -n k8s.io images import - >/dev/null 2>&1
+      docker exec "k3d-$NOM-server-$i" crictl inspecti "$local_" >/dev/null
+    done
+  done
+}
 CONFIG=.outils/grappe/$NOM.yaml
 case ${1:-etat} in
   creer)
@@ -21,21 +38,13 @@ case ${1:-etat} in
       # Grappe présente : réutilisée si sa configuration est inchangée et ses 3 serveurs prêts ; sinon recréée.
       k3d cluster start "$NOM" >/dev/null 2>&1 || true
       prets=$(docker exec "k3d-$NOM-server-0" kubectl get nodes --no-headers 2>/dev/null | grep -c " Ready " || true)
-      if [ "$prets" = 3 ] && cmp -s "$CONFIG" "$CONFIG.neuf"; then rm -f "$CONFIG.neuf"; echo "grappe $NOM présente"; exit 0; fi
+      if [ "$prets" = 3 ] && cmp -s "$CONFIG" "$CONFIG.neuf"; then rm -f "$CONFIG.neuf"; importer; echo "grappe $NOM présente"; exit 0; fi
       k3d cluster delete "$NOM" >/dev/null 2>&1 || true
     fi
     mv "$CONFIG.neuf" "$CONFIG"
     k3d cluster create "$NOM" --servers 3 --agents 0 --image "$IMAGE" --wait --timeout 300s \
       --volume "$PWD/$CONFIG:/etc/rancher/k3s/config.yaml@server:*" >/dev/null
-    # Les nœuds n'atteignent pas Docker Hub : l'image du bac à sable (pause), figée par empreinte, est importée
-    # depuis le miroir.
-    docker pull -q "$PAUSE_MIROIR" >/dev/null
-    docker tag "$PAUSE_MIROIR" "$PAUSE"
-    # (« k3d image import » se dit réussi sans rien importer ici : import direct par ctr, vérifié ensuite.)
-    for i in 0 1 2; do
-      docker save "$PAUSE" | docker exec -i "k3d-$NOM-server-$i" ctr -n k8s.io images import - >/dev/null
-      docker exec "k3d-$NOM-server-$i" crictl inspecti "$PAUSE" >/dev/null
-    done
+    importer
     # Noyau d'essai : runc ne peut pas abaisser oom_score_adj dans un conteneur (« Permission denied ») ;
     # containerd le borne alors à sa propre valeur (restrict_oom_score_adj). Jamais en production.
     # Redémarrage un serveur après l'autre : le quorum etcd (2/3) est conservé.

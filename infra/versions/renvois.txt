@@ -1,0 +1,17 @@
+# ADR qui annoncent une version figée sans section propre dans versions.lock (contrôlé par controler_adr.py).
+# « ADR-NN = section » : composant déjà figé sous la section citée (ADR de confirmation).
+# « ADR-NN = fichier:<chemin> » : version figée par ce fichier (ex. verrou npm).
+# « ADR-NN = à figer Tn-nn » : composant pas encore introduit ; le ticket cité le fige en l'introduisant.
+ADR-37 = fichier:package-lock.json
+ADR-38 = pgbouncer
+ADR-42 = garage
+ADR-47 = synapse
+ADR-48 = stalwart
+ADR-50 = keycloak
+ADR-51 = coturn
+ADR-52 = dnsdist
+ADR-41 = à figer T2-08
+ADR-44 = à figer T1-04
+ADR-46 = à figer T1-01
+ADR-49 = à figer T5-01
+ADR-43 = à figer T1-04

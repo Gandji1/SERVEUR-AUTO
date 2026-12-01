@@ -176,9 +176,20 @@ describe('SEC-05 — dépendances analysées à chaque construction', () => {
   });
 });
 
+/** Fichiers lus par infra/versions/controler_adr.py. */
+const VERSIONS = [
+  'infra/versions',
+  'docs/tdr',
+  'docs/adr',
+  'docs/PLAN_EXECUTION.md',
+  'versions.lock',
+  'Makefile.projet',
+  'package-lock.json',
+];
+
 describe('ENG-01 et ENG-05 — traçabilité et ADR', () => {
   it('ENG-01 : un composant de versions.lock sans ADR fait échouer la porte', () => {
-    const d = copieDuDepot(['infra/versions', 'docs/tdr', 'docs/adr', 'versions.lock']);
+    const d = copieDuDepot(VERSIONS);
     const verrouille = readFileSync(join(d, 'versions.lock'), 'utf8');
     expect(lancer('python3', ['-I', join(d, 'infra/versions/controler_adr.py')]).status).toBe(0);
     writeFileSync(join(d, 'versions.lock'), verrouille + '\n[inconnu]\nadr = ADR-99\nversion = 1.0.0\n');
@@ -187,8 +198,30 @@ describe('ENG-01 et ENG-05 — traçabilité et ADR', () => {
     expect(r.stdout).toContain('inconnu : ADR-99');
   });
 
+  it('ENG-01 et E-33 : un ADR qui annonce une version figée sans section ni renvoi fait échouer la porte', () => {
+    const d = copieDuDepot(VERSIONS);
+    const renvois = readFileSync(join(d, 'infra/versions/renvois.txt'), 'utf8');
+    writeFileSync(join(d, 'infra/versions/renvois.txt'), renvois.replace(/^ADR-49 = .*$/m, ''));
+    const r = lancer('python3', ['-I', join(d, 'infra/versions/controler_adr.py')]);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('ADR-49 : version annoncée figée, absente de versions.lock et sans renvoi');
+    writeFileSync(join(d, 'infra/versions/renvois.txt'), renvois.replace(/^ADR-49 = .*$/m, 'ADR-49 = à figer T9-99'));
+    expect(lancer('python3', ['-I', join(d, 'infra/versions/controler_adr.py')]).stdout).toContain(
+      'ADR-49 : ticket T9-99 inconnu du plan',
+    );
+  });
+
+  it('ENG-01 et SEC-02 : un outil téléchargé d’une autre version que versions.lock fait échouer la porte', () => {
+    const d = copieDuDepot(VERSIONS);
+    const make = readFileSync(join(d, 'Makefile.projet'), 'utf8');
+    writeFileSync(join(d, 'Makefile.projet'), make.replace(/^SOPS_VERSION := .*$/m, 'SOPS_VERSION := v3.9.0'));
+    const r = lancer('python3', ['-I', join(d, 'infra/versions/controler_adr.py')]);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('sops : Makefile.projet et versions.lock divergent');
+  });
+
   it('ENG-01 : un ADR remplacé ne peut plus être cité', () => {
-    const d = copieDuDepot(['infra/versions', 'docs/tdr', 'docs/adr', 'versions.lock']);
+    const d = copieDuDepot(VERSIONS);
     writeFileSync(join(d, 'versions.lock'), '[webpush]\nadr = ADR-22\nversion = 1.0.0\n');
     expect(lancer('python3', ['-I', join(d, 'infra/versions/controler_adr.py')]).stdout).toContain(
       'ADR-22 inconnu ou remplacé',
@@ -368,7 +401,7 @@ describe('ENG-06, ENG-10, SEC-05 — la porte elle-même ne peut pas être affai
   });
 
   it('ENG-01 : une section de versions.lock sans ligne adr fait échouer la porte', () => {
-    const d = copieDuDepot(['infra/versions', 'docs/tdr', 'docs/adr', 'versions.lock']);
+    const d = copieDuDepot(VERSIONS);
     writeFileSync(join(d, 'versions.lock'), '[orphelin]\nversion = 1.0.0\n');
     const r = lancer('python3', ['-I', join(d, 'infra/versions/controler_adr.py')]);
     expect(r.status).toBe(1);

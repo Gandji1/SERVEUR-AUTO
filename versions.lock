@@ -212,3 +212,22 @@ adr = ADR-54
 version = nightly 1a92ec7 (2026-11-28)
 source = https://nightly.tlapl.us/dist/tla2tools-1a92ec7.jar
 empreinte = sha256:eac3ec94b6a590356871ef23d7e23d0d0c494458bff290f107e6f732fb63be30
+
+# Outils de la grappe (ADR-40, ADR-45) — binaires publiés vérifiés par empreinte, paquets de la distribution
+[sops]
+adr = ADR-40
+version = v3.10.2
+source = https://github.com/getsops/sops/releases/download/v3.10.2/sops-v3.10.2.linux.amd64
+empreinte = sha256:79b0f844237bd4b0446e4dc884dbc1765fc7dedc3968f743d5949c6f2e701739
+
+[age]
+adr = ADR-40
+version = v1.3.2
+source = https://github.com/FiloSottile/age/releases/download/v1.3.2/age-v1.3.2-linux-amd64.tar.gz
+empreinte = sha256:cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10
+
+[keepalived]
+adr = ADR-45
+version = 1:2.3.4-1
+source = paquet Ubuntu 26.04 (archive signée de la distribution, ADR-01)
+empreinte = vérifiée par apt (Release signé, sommes SHA-256 de l'archive)

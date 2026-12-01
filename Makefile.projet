@@ -13,6 +13,8 @@ SYFT_VERSION := v1.57.2
 # ADR-40 : SOPS + age (SEC-02). Binaire publié, vérifié par son empreinte.
 SOPS_VERSION := v3.10.2
 SOPS_SHA256 := 79b0f844237bd4b0446e4dc884dbc1765fc7dedc3968f743d5949c6f2e701739
+AGE_VERSION := v1.3.2
+AGE_SHA256 := cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10
 TLA_JAR := $(CURDIR)/.outils/tla2tools-1a92ec7.jar
 TLA_SHA256 := eac3ec94b6a590356871ef23d7e23d0d0c494458bff290f107e6f732fb63be30
 
@@ -33,6 +35,9 @@ outils:
 	GOBIN=$(OUTILS) GOFLAGS=-trimpath go install github.com/anchore/syft/cmd/syft@$(SYFT_VERSION)
 	test -x $(OUTILS)/sops || { curl -sSfL -o $(OUTILS)/sops https://github.com/getsops/sops/releases/download/$(SOPS_VERSION)/sops-$(SOPS_VERSION).linux.amd64 && chmod +x $(OUTILS)/sops; }
 	echo "$(SOPS_SHA256)  $(OUTILS)/sops" | sha256sum -c -
+	test -f $(OUTILS)/age.tgz || curl -sSfL -o $(OUTILS)/age.tgz https://github.com/FiloSottile/age/releases/download/$(AGE_VERSION)/age-$(AGE_VERSION)-linux-amd64.tar.gz
+	echo "$(AGE_SHA256)  $(OUTILS)/age.tgz" | sha256sum -c -
+	tar -xzf $(OUTILS)/age.tgz -C $(OUTILS) --strip-components=1 age/age age/age-keygen
 	test -f $(TLA_JAR) || curl -sSfL -o $(TLA_JAR) https://nightly.tlapl.us/dist/tla2tools-1a92ec7.jar
 	echo "$(TLA_SHA256)  $(TLA_JAR)" | sha256sum -c -
 
@@ -59,8 +64,11 @@ lint:
 typecheck:
 	@$(NPX) tsc -b --pretty false
 
+# Deux phases, toutes deux dans la porte : la simulation de grappe (redémarrages de serveurs k3s, 200 pods) passe
+# après les autres essais, seule, pour ne pas affamer ceux qui ont des délais réels (connexions Keycloak).
 test:
-	@$(NPX) vitest run --coverage --reporter=dot
+	@$(NPX) vitest run --coverage --reporter=dot --exclude 'tests/grappe/**'
+	@$(NPX) vitest run --reporter=dot tests/grappe
 
 secrets:
 	@$(OUTILS)/gitleaks dir . --no-banner --redact --log-level warn --config .gitleaks.toml
