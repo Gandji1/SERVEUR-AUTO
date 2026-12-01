@@ -43,6 +43,26 @@ admission() {
   sed "s|@EXEMPTES@|[$exemptes]|" infra/grappe/admission-noeuds.yaml |
     docker exec -i "k3d-$NOM-server-0" kubectl apply -f - >/dev/null
 }
+# CLU-13 : adresse virtuelle de l'API portée par keepalived, un par serveur (même espace réseau que le serveur).
+SOUS_RESEAU=172.28.0.0/16
+VIP=172.28.0.250
+vip() {
+  docker build -q -t souverain-keepalived:essai infra/grappe/keepalived >/dev/null
+  ips=$(for i in 0 1 2; do docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "k3d-$NOM-server-$i"; done)
+  for i in 0 1 2; do
+    ip=$(echo "$ips" | sed -n "$((i + 1))p")
+    pairs=$(echo "$ips" | grep -vx "$ip" | sed 's/^/    /')
+    mkdir -p ".outils/grappe/vip-$i"
+    awk -v ip="$ip" -v vip="$VIP/16" -v prio="$((150 - i * 10))" -v pairs="$pairs" \
+      '{ gsub("@INTERFACE@", "eth0"); gsub("@PRIORITE@", prio); gsub("@IP@", ip); gsub("@VIP@", vip);
+         if ($0 ~ /@PAIRS@/) print pairs; else print }' infra/grappe/keepalived/keepalived.conf.modele \
+      > ".outils/grappe/vip-$i/keepalived.conf"
+    docker rm -f "k3d-$NOM-vip-$i" >/dev/null 2>&1 || true
+    docker run -d --name "k3d-$NOM-vip-$i" --network "container:k3d-$NOM-server-$i" --cap-add NET_ADMIN \
+      --cap-add NET_RAW --cap-add NET_BROADCAST -v "$PWD/.outils/grappe/vip-$i/keepalived.conf:/etc/keepalived/keepalived.conf:ro" \
+      souverain-keepalived:essai >/dev/null
+  done
+}
 CONFIG=.outils/grappe/$NOM.yaml
 AGENT=.outils/grappe/$NOM-agent.yaml
 REGION=${SOUVERAIN_REGION:-mere}
@@ -56,12 +76,12 @@ case ${1:-etat} in
       k3d cluster start "$NOM" >/dev/null 2>&1 || true
       prets=$(docker exec "k3d-$NOM-server-0" kubectl get nodes --no-headers 2>/dev/null | grep -c " Ready " || true)
       if [ "$prets" = 4 ] && cmp -s "$CONFIG" "$CONFIG.neuf" && cmp -s "$AGENT" "$AGENT.neuf"; then
-        rm -f "$CONFIG.neuf" "$AGENT.neuf"; importer; admission; echo "grappe $NOM présente"; exit 0
+        rm -f "$CONFIG.neuf" "$AGENT.neuf"; importer; admission; vip; echo "grappe $NOM présente"; exit 0
       fi
       k3d cluster delete "$NOM" >/dev/null 2>&1 || true
     fi
     mv "$CONFIG.neuf" "$CONFIG"; mv "$AGENT.neuf" "$AGENT"
-    k3d cluster create "$NOM" --servers 3 --agents 1 --image "$IMAGE" --wait --timeout 300s \
+    k3d cluster create "$NOM" --servers 3 --agents 1 --image "$IMAGE" --subnet "$SOUS_RESEAU" --wait --timeout 300s \
       --volume "$PWD/$CONFIG:/etc/rancher/k3s/config.yaml@server:*" \
       --volume "$PWD/$AGENT:/etc/rancher/k3s/config.yaml@agent:*" >/dev/null
     importer
@@ -84,9 +104,10 @@ case ${1:-etat} in
         "topology.kubernetes.io/region=$region" "topology.kubernetes.io/zone=$site" >/dev/null
     done
     admission
+    vip
     echo "grappe $NOM créée"
     ;;
-  detruire) k3d cluster delete "$NOM" >/dev/null 2>&1 || true; echo "grappe $NOM détruite" ;;
+  detruire) docker rm -f "k3d-$NOM-vip-0" "k3d-$NOM-vip-1" "k3d-$NOM-vip-2" >/dev/null 2>&1 || true; k3d cluster delete "$NOM" >/dev/null 2>&1 || true; echo "grappe $NOM détruite" ;;
   etat) k3d cluster list "$NOM" 2>/dev/null || echo "grappe absente" ;;
   *) echo "usage : $0 creer|detruire|etat" >&2; exit 2 ;;
 esac

@@ -37,9 +37,14 @@ interface Acces {
 let acces: Acces;
 
 /** Appel de l'API Kubernetes par l'équilibreur (adresse unique de l'API, CLU-13). */
-function kube(methode: string, chemin: string, corps?: unknown): Promise<{ statut: number; corps: string }> {
+function kube(
+  methode: string,
+  chemin: string,
+  corps?: unknown,
+  serveur = acces.serveur,
+): Promise<{ statut: number; corps: string }> {
   return new Promise((ok, ko) => {
-    const u = new URL(chemin, acces.serveur);
+    const u = new URL(chemin, serveur);
     const req = request(
       {
         method: methode,
@@ -148,6 +153,7 @@ describe('T1-05 — grappe d’une région (simulation)', () => {
         'kubelet-arg',
         'service-cidr',
         'token-file',
+        'tls-san',
       ].sort(),
     );
     expect(sim['kube-controller-manager-arg']).toContain('node-cidr-mask-size-ipv4=23');
@@ -820,4 +826,80 @@ describe('T1-06 — adhésion réelle d’un nœud par jeton d’amorçage propr
       .map((d) => d.metadata.name);
     expect(fautifs).toEqual([]);
   });
+});
+
+describe('CLU-13 — adresse virtuelle redondante (keepalived, ADR-45)', () => {
+  const VIP = '172.28.0.250';
+  const porteur = (): number =>
+    [0, 1, 2].findIndex((i) => {
+      try {
+        return docker('exec', `k3d-${NOM}-vip-${String(i)}`, 'ip', '-4', 'addr', 'show', 'eth0').includes(`${VIP}/`);
+      } catch {
+        return false;
+      }
+    });
+
+  it('CLU-13 : l’API est jointe par l’adresse virtuelle ; la perte du serveur qui la porte ne perd aucune écriture confirmée', async () => {
+    // Élection VRRP (quelques secondes après le démarrage des keepalived).
+    await expect.poll(porteur, { timeout: 30_000, interval: 1000 }).toBeGreaterThanOrEqual(0);
+    const avant = porteur();
+    // Une seule instance porte l'adresse à la fois.
+    const porteurs = [0, 1, 2].filter((i) =>
+      docker('exec', `k3d-${NOM}-vip-${String(i)}`, 'ip', '-4', 'addr', 'show', 'eth0').includes(`${VIP}/`),
+    );
+    expect(porteurs).toEqual([avant]);
+    const base = `https://${VIP}:6443`;
+    expect((await kube('GET', '/readyz', undefined, base)).statut).toBe(200);
+    const espace = `vip-${randomBytes(3).toString('hex')}`;
+    expect((await kube('POST', '/api/v1/namespaces', { metadata: { name: espace } }, base)).statut).toBe(201);
+    const reussites: number[] = [];
+    const confirmees: string[] = [];
+    const ecrire = async (i: number): Promise<void> => {
+      for (let essai = 0; essai < 40; essai++) {
+        try {
+          const r = await kube(
+            'POST',
+            `/api/v1/namespaces/${espace}/configmaps`,
+            { metadata: { name: `v-${String(i)}` } },
+            base,
+          );
+          if (r.statut === 201 || r.statut === 409) {
+            confirmees.push(`v-${String(i)}`);
+            reussites.push(Date.now());
+            return;
+          }
+        } catch {
+          /* reprise */
+        }
+        await new Promise((ok) => setTimeout(ok, 250));
+      }
+    };
+    const charge = (async () => {
+      for (let i = 0; i < 120; i++) {
+        await ecrire(i);
+        await new Promise((ok) => setTimeout(ok, 50));
+      }
+    })();
+    await new Promise((ok) => setTimeout(ok, 1500));
+    const arret = Date.now();
+    docker('kill', `k3d-${NOM}-server-${String(avant)}`);
+    try {
+      await charge;
+      expect(confirmees).toHaveLength(120);
+      await expect.poll(porteur, { timeout: 30_000, interval: 1000 }).toBeGreaterThanOrEqual(0);
+      expect(porteur()).not.toBe(avant);
+      const debut = reussites.filter((t) => t <= arret).at(-1) ?? arret;
+      const autour = [debut, ...reussites.filter((t) => t > arret)];
+      expect(Math.max(...autour.slice(1).map((t, k) => t - (autour[k] ?? t)))).toBeLessThanOrEqual(10_000);
+      const lus = JSON.parse((await kube('GET', `/api/v1/namespaces/${espace}/configmaps`, undefined, base)).corps) as {
+        items: { metadata: { name: string } }[];
+      };
+      const noms = new Set(lus.items.map((x) => x.metadata.name));
+      for (const c of confirmees) expect(noms.has(c), c).toBe(true);
+    } finally {
+      docker('start', `k3d-${NOM}-server-${String(avant)}`);
+      // Le keepalived du serveur relancé reprend sa place (même espace réseau, recréé par la simulation).
+      execFileSync(join(R, 'infra/grappe/simulation.sh'), ['creer'], { stdio: 'ignore', timeout: 400_000 });
+    }
+  }, 600_000);
 });

@@ -1,0 +1,30 @@
+# CLU-13, ADR-45 : adresse virtuelle de l'API Kubernetes portée par un des serveurs de contrôle. Chaque serveur
+# vérifie que son API répond ; s'il tombe (ou son API), un autre serveur reprend l'adresse en quelques secondes.
+# Annonces en unicast vers les autres serveurs (réseau de gestion, INF-06) ; aucune annonce hors de ce réseau.
+global_defs {
+  script_user root
+  enable_script_security
+}
+vrrp_script api {
+  script "/usr/bin/timeout 2 /bin/bash -c '</dev/tcp/127.0.0.1/6443'"
+  interval 1
+  fall 2
+  rise 2
+}
+vrrp_instance api {
+  state BACKUP
+  interface @INTERFACE@
+  virtual_router_id 60
+  priority @PRIORITE@
+  advert_int 1
+  unicast_src_ip @IP@
+  unicast_peer {
+@PAIRS@
+  }
+  virtual_ipaddress {
+    @VIP@
+  }
+  track_script {
+    api
+  }
+}
