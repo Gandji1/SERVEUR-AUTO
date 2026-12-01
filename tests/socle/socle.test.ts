@@ -97,7 +97,14 @@ describe('T1-04 — socle de site simulé, sans Internet ni grappe', () => {
     }[];
     expect(reseau[0]?.Internal).toBe(true);
     const noms = Object.values(reseau[0]?.Containers ?? {}).map((c) => c.Name);
-    expect(noms.sort()).toEqual(['socle-a', 'socle-b', 'socle-client', 'socle-miroir', 'socle-miroir-b']);
+    expect(noms.sort()).toEqual([
+      'socle-a',
+      'socle-b',
+      'socle-client',
+      'socle-forgejo',
+      'socle-miroir',
+      'socle-miroir-b',
+    ]);
     // Témoin : Internet est bien hors d'atteinte depuis le site.
     const dehors = client('timeout 10 skopeo inspect docker://docker.io/library/busybox:1.37.0');
     expect(dehors.code).not.toBe(0);
@@ -171,4 +178,35 @@ describe('T1-04 — socle de site simulé, sans Internet ni grappe', () => {
       docker('start', 'socle-miroir');
     }
   }, 120_000);
+
+  it('OBS-07 : une dépendance npm s’installe depuis le registre interne (Forgejo), le registre public étant injoignable', () => {
+    const node = 'mirror.gcr.io/library/node@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f';
+    const npm = (args: string): { code: number; sortie: string } => {
+      const r = spawnSync(
+        'docker',
+        [
+          'run',
+          '--rm',
+          '--network',
+          'souverain-socle',
+          '-e',
+          'npm_config_update_notifier=false',
+          node,
+          'sh',
+          '-c',
+          `cd /tmp && npm init -y >/dev/null && ${args}`,
+        ],
+        { encoding: 'utf8', timeout: 180_000 },
+      );
+      return { code: r.status ?? -1, sortie: `${r.stdout}${r.stderr}` };
+    };
+    const interne = npm(
+      'npm install --registry http://10.70.0.30:3000/api/packages/souverain/npm/ ms@2.1.3 && node -e "console.log(require(\'ms\')(60000))"',
+    );
+    expect(interne.code, interne.sortie).toBe(0);
+    expect(interne.sortie).toContain('1m');
+    // Témoin : le registre public n'est pas joignable depuis le site.
+    const publique = npm('npm install --fetch-retries=0 --fetch-timeout=10000 ms@2.1.3');
+    expect(publique.code).not.toBe(0);
+  }, 400_000);
 });
