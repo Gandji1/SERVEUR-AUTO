@@ -24,7 +24,7 @@ function Flux(props: { readonly flux: readonly string[] }): ReactElement {
     <section aria-labelledby="flux">
       <h2 id="flux">{t('tableau.temps_reel')}</h2>
       <ol className="liste flux" aria-live="polite">
-        {props.flux.length === 0 ? <li className="discret">En attente d'événements…</li> : null}
+        {props.flux.length === 0 ? <li className="discret">{t('tableau.en_attente_d_evenements')}</li> : null}
         {props.flux.map((m, i) => (
           <li key={`${String(i)}-${m}`}>{m}</li>
         ))}
@@ -44,7 +44,7 @@ export function Tableau(props: {
         <h1>{t('nav.tableau')}</h1>
         <div className="grille">
           <Tuile titre={t('nav.clients')} valeur={props.clients === undefined ? '…' : String(props.clients)} />
-          <Tuile titre="Sites, capacité, énergie" valeur="—" detail={t('tableau.non_mesure')} />
+          <Tuile titre={t('tableau.sites_capacite_energie')} valeur="—" detail={t('tableau.non_mesure')} />
         </div>
         <Flux flux={props.flux} />
       </>
@@ -58,22 +58,22 @@ export function Tableau(props: {
       <div className="grille">
         <Tuile titre={t('nav.clients')} valeur={props.clients === undefined ? '…' : String(props.clients)} />
         <Tuile
-          titre="Sites actifs"
+          titre={t('tableau.sites_actifs')}
           valeur={String(APPLICATIONS.filter((a) => a.etat === 'EN_SERVICE').length)}
-          detail={`${String(APPLICATIONS.length)} applications`}
+          detail={`${String(APPLICATIONS.length)} ${t('tableau.applications')}`}
         />
-        <Tuile titre="Sites en erreur" valeur={String(enErreur)} ton={enErreur > 0 ? 'alerte' : ''} />
+        <Tuile titre={t('tableau.sites_en_erreur')} valeur={String(enErreur)} ton={enErreur > 0 ? 'alerte' : ''} />
         <Tuile
           titre={t('tableau.capacite')}
           valeur={`${String(capacite)} Go`}
           detail={t('tableau.capacite.aide')}
           ton={capacite < 0 ? 'danger' : capacite < 64 ? 'alerte' : 'ok'}
         />
-        <Tuile titre="Disque" valeur="31 %" detail="Garage · seuil d'alerte 70 % (DAT-18)" />
+        <Tuile titre={t('tableau.disque')} valeur="31 %" detail={t('tableau.disque.demo')} />
         <Tuile
           titre={t('tableau.energie')}
-          valeur="Région mère : secteur"
-          detail="Batteries 92 % · autonomie estimée 31 h"
+          valeur={t('tableau.energie.demo')}
+          detail={t('tableau.energie.demo_detail')}
           ton="ok"
         />
       </div>

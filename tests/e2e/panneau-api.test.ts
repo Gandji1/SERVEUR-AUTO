@@ -187,6 +187,13 @@ beforeAll(async () => {
   await b.serveur.app.listen(0, '127.0.0.1');
   const portApi = Number(new URL(await b.serveur.app.getUrl()).port);
   frontal.on('upgrade', (req: IncomingMessage, socket, tete: Buffer) => {
+    relais.urls.push(req.url ?? '');
+    if (relais.coupe) {
+      socket.destroy();
+      return;
+    }
+    relais.sockets.add(socket);
+    socket.on('close', () => relais.sockets.delete(socket));
     const amont = connect(portApi, '127.0.0.1', () => {
       const lignes = [`${req.method ?? 'GET'} ${req.url ?? '/'} HTTP/1.1`];
       for (let i = 0; i < req.rawHeaders.length; i += 2)
@@ -208,6 +215,9 @@ afterAll(async () => {
   await b.fermer();
   await adminJson(`/${REALM}`, 'DELETE').catch(() => undefined);
 }, 60_000);
+
+/** Relais WebSocket du frontal : coupure provoquée pour éprouver la reprise du panneau (ADM-10). */
+const relais = { coupe: false, urls: [] as string[], sockets: new Set<{ destroy: () => void }>() };
 
 /** Ouvre le panneau : sans session, il conduit au formulaire de Keycloak ; on s'y connecte. */
 async function seConnecter(): Promise<Page> {
@@ -319,6 +329,161 @@ describe('T1-10 et ADM-05 — panneau de production sur l’API réelle', () => 
     expect(r.status()).toBe(401);
     await page.close();
   }, 90_000);
+
+  it('ADM-07 : chaque écran de production est sans violation grave d’accessibilité et tient dans 375 px', async () => {
+    const page = await seConnecter();
+    await page.setViewportSize({ width: 375, height: 800 });
+    for (const [ecran, titre] of [
+      ['tableau', 'Tableau de bord'],
+      ['clients', 'Clients'],
+      ['extensions', 'Extensions'],
+      ['sessions', 'Mes sessions'],
+    ] as const) {
+      await page.goto(`${origine}/#/${ecran}`);
+      await page.waitForSelector(`h1:text("${titre}")`);
+      await page.waitForLoadState('networkidle');
+      const violations = (await new AxeBuilder({ page }).analyze()).violations.filter((v) =>
+        ['serious', 'critical'].includes(v.impact ?? ''),
+      );
+      expect(violations.map((v) => `${ecran} : ${v.id}`)).toEqual([]);
+      // Aucun défilement horizontal de la page : les tableaux larges défilent dans leur propre région.
+      const largeur = await page.evaluate(() => document.documentElement.scrollWidth);
+      expect(largeur, ecran).toBeLessThanOrEqual(375);
+    }
+    await page.close();
+  }, 120_000);
+
+  it('ADM-07 : parcours au clavier — évitement, saisie, dialogue de confirmation (focus piégé), Échap annule', async () => {
+    const page = await seConnecter();
+    await page.goto(`${origine}/#/clients`);
+    await page.waitForSelector('h1:text("Clients")');
+    await page.waitForLoadState('networkidle');
+    const actif = (): Promise<string> =>
+      page.evaluate(() => {
+        const e = document.activeElement;
+        return e === null ? '' : `${e.tagName}#${e.id}|${e.textContent.trim()}`;
+      });
+    // Premier arrêt : le lien d'évitement ; Entrée mène au contenu principal.
+    // Chargement neuf : le premier arrêt de tabulation est le lien d'évitement.
+    await page.reload();
+    await page.waitForSelector('h1:text("Clients")');
+    await page.keyboard.press('Tab');
+    expect(await actif()).toContain('Aller au contenu');
+    await page.keyboard.press('Enter');
+    // L'évitement mène au contenu sans quitter l'écran.
+    expect(await actif()).toContain('#contenu');
+    expect(page.url()).toContain('#/clients');
+    // Saisie du client au clavier seul.
+    for (let i = 0; i < 40 && !(await actif()).includes('#client-nom'); i++) await page.keyboard.press('Tab');
+    expect(await actif()).toContain('#client-nom');
+    await page.keyboard.type('Clavier seul');
+    await page.keyboard.press('Enter');
+    const ligne = page.locator('tr', { has: page.locator('th', { hasText: 'Clavier seul' }) });
+    await ligne.waitFor({ timeout: 15_000 });
+    // Jusqu'au bouton « Supprimer » de cette ligne, au clavier.
+    const cible = ligne.getByRole('button', { name: 'Supprimer' });
+    for (let i = 0; i < 80 && !(await cible.evaluate((b) => b === document.activeElement)); i++)
+      await page.keyboard.press('Tab');
+    expect(await cible.evaluate((b) => b === document.activeElement)).toBe(true);
+    await page.keyboard.press('Enter');
+    const dialogue = page.getByRole('dialog');
+    await dialogue.waitFor();
+    expect(await dialogue.evaluate((d) => d.contains(document.activeElement))).toBe(true);
+    const violations = (await new AxeBuilder({ page }).analyze()).violations.filter((v) =>
+      ['serious', 'critical'].includes(v.impact ?? ''),
+    );
+    expect(violations.map((v) => v.id)).toEqual([]);
+    // Le focus reste dans la boîte de dialogue modale.
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press('Tab');
+      expect(
+        await dialogue.evaluate((d) => d.contains(document.activeElement) || document.activeElement === document.body),
+      ).toBe(true);
+    }
+    await page.keyboard.press('Escape');
+    await expect.poll(() => dialogue.isVisible()).toBe(false);
+    const r = await b.pool.query<{ etat: string }>("SELECT etat FROM organisations WHERE identifiant = 'clavier-seul'");
+    expect(r.rows[0]?.etat).toBe('ACTIVE');
+    await page.close();
+  }, 120_000);
+
+  it('ADM-05 : révoquer une autre session demande confirmation ; Annuler la garde, Confirmer la ferme', async () => {
+    const autre = await seConnecter();
+    const page = await seConnecter();
+    await page.goto(`${origine}/#/sessions`);
+    await page.locator('td', { hasText: 'Cette session' }).waitFor({ timeout: 15_000 });
+    const avant = await page.getByRole('button', { name: 'Révoquer' }).count();
+    expect(avant).toBeGreaterThan(0);
+    await page.getByRole('button', { name: 'Révoquer' }).first().click();
+    const dialogue = page.getByRole('dialog');
+    await dialogue.getByRole('button', { name: 'Annuler' }).click();
+    await expect.poll(() => dialogue.isVisible()).toBe(false);
+    expect(await page.getByRole('button', { name: 'Révoquer' }).count()).toBe(avant);
+    expect((await autre.context().request.get(`${origine}/api/v1/sessions`)).status()).toBe(200);
+    // Révoquer toutes les autres sessions, chacune confirmée : l'autre onglet perd la sienne.
+    for (let n = avant; n > 0; n--) {
+      await page.getByRole('button', { name: 'Révoquer' }).first().click();
+      await dialogue.getByRole('button', { name: 'Confirmer' }).click();
+      await expect.poll(() => page.getByRole('button', { name: 'Révoquer' }).count(), { timeout: 15_000 }).toBe(n - 1);
+    }
+    expect((await autre.context().request.get(`${origine}/api/v1/sessions`)).status()).toBe(401);
+    expect((await page.context().request.get(`${origine}/api/v1/sessions`)).status()).toBe(200);
+    await autre.close();
+    await page.close();
+  }, 120_000);
+
+  it('ADM-10 : notifications de tâche en temps réel — en file, démarrée, réussie', async () => {
+    const page = await seConnecter();
+    await page.goto(`${origine}/#/tableau`);
+    await page.waitForSelector('h1:text("Tableau de bord")');
+    const autre = await seConnecter();
+    await autre.goto(`${origine}/#/clients`);
+    await autre.fill('#client-nom', 'Tâches en direct');
+    await autre.click('button:text("Créer le client")');
+    const ligne = autre.locator('tr', { has: autre.locator('th', { hasText: 'Tâches en direct' }) });
+    await ligne.waitFor({ timeout: 15_000 });
+    await ligne.getByRole('button', { name: 'Suspendre' }).click();
+    for (const texte of ['Tâche en file', 'Tâche démarrée', 'Tâche réussie'])
+      await page.locator('ol.flux li', { hasText: texte }).first().waitFor({ timeout: 30_000 });
+    await page.locator('ol.flux li', { hasText: 'Client suspendu' }).first().waitFor({ timeout: 30_000 });
+    await autre.close();
+    await page.close();
+  }, 120_000);
+
+  it('ADM-10 : après une coupure, le panneau se reconnecte avec depuis et affiche les événements manqués', async () => {
+    const page = await seConnecter();
+    await page.goto(`${origine}/#/tableau`);
+    await page.waitForSelector('h1:text("Tableau de bord")');
+    const autre = await seConnecter();
+    await autre.goto(`${origine}/#/clients`);
+    const creer = async (nom: string): Promise<void> => {
+      await autre.fill('#client-nom', nom);
+      await autre.click('button:text("Créer le client")');
+      await autre.locator('th', { hasText: nom }).waitFor({ timeout: 15_000 });
+    };
+    // Un premier événement reçu : le panneau connaît désormais un « dernier reçu ».
+    await creer('Avant coupure');
+    const crees = page.locator('ol.flux li', { hasText: 'Client créé' });
+    await crees.first().waitFor({ timeout: 20_000 });
+    const n = await crees.count();
+    // Coupure : connexions fermées, reconnexions refusées pendant la création suivante.
+    relais.coupe = true;
+    relais.urls.length = 0;
+    for (const x of relais.sockets) x.destroy();
+    await creer('Pendant coupure');
+    await expect.poll(() => relais.urls.length, { timeout: 20_000 }).toBeGreaterThan(0);
+    await new Promise((ok) => setTimeout(ok, 1500));
+    expect(await crees.count()).toBe(n);
+    relais.coupe = false;
+    // Reprise : l'événement manqué est rejoué, une seule fois.
+    await expect.poll(() => crees.count(), { timeout: 60_000 }).toBe(n + 1);
+    // Le panneau du tableau (qui avait reçu un événement) se reconnecte en demandant la reprise.
+    expect(relais.urls.some((u) => u.includes('depuis='))).toBe(true);
+    await new Promise((ok) => setTimeout(ok, 1500));
+    expect(await crees.count()).toBe(n + 1);
+    await autre.close();
+    await page.close();
+  }, 150_000);
 
   it('T1-10 et docs/securite/verrouillage.md : la construction de production ne contient aucune démonstration', () => {
     const js = readdirSync(join(DIST, 'assets'))

@@ -1,3 +1,4 @@
+import { t } from '../messages.js';
 import table from '../../../../contracts/droits.yaml?raw';
 import { autoriser, lireTable, type Role } from '../../../../contracts/src/droits-regles.js';
 
@@ -10,10 +11,10 @@ const TABLE = lireTable(table);
 export const ROLES_PLATEFORME = ['super_administrateur', 'operateur', 'support', 'auditeur'] as const;
 export type RolePlateforme = (typeof ROLES_PLATEFORME)[number];
 export const LIBELLES_ROLE: Readonly<Record<RolePlateforme, string>> = {
-  super_administrateur: 'Super-administrateur',
-  operateur: 'Opérateur',
-  support: 'Support',
-  auditeur: 'Auditeur',
+  super_administrateur: t('role.super_administrateur'),
+  operateur: t('role.operateur'),
+  support: t('role.support'),
+  auditeur: t('role.auditeur'),
 };
 
 /** Vrai si le rôle peut faire l'action sur la plateforme (portée globale), d'après contracts/droits.yaml. */

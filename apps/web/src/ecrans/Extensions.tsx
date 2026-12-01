@@ -1,3 +1,4 @@
+import { t } from '../messages.js';
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import {
   extensionSaisie,
@@ -31,7 +32,7 @@ export function Extensions(props: {
   }, [source]);
   useEffect(() => {
     relire().catch((e: unknown) => {
-      setErreur(e instanceof Error ? e.message : 'Lecture impossible.');
+      setErreur(e instanceof Error ? e.message : t('commun.lecture_impossible'));
     });
   }, [relire]);
   const nom = extensionSaisie(saisie);
@@ -49,9 +50,9 @@ export function Extensions(props: {
       await relire();
       setSaisie('');
       setErreur(undefined);
-      surJournal(`Extension créée : .${x.nom}`);
+      surJournal(`${t('journal.extension_creee')} .${x.nom}`);
     } catch (err) {
-      setErreur(err instanceof RefusSaisie || err instanceof Error ? err.message : 'Création impossible.');
+      setErreur(err instanceof RefusSaisie || err instanceof Error ? err.message : t('commun.creation_impossible'));
     } finally {
       setOccupe(false);
     }
@@ -60,18 +61,18 @@ export function Extensions(props: {
   if (!peut('extension.lire'))
     return (
       <>
-        <h1>Extensions</h1>
+        <h1>{t('extensions.extensions')}</h1>
         <p className="discret" role="note">
-          Votre rôle ne donne pas accès aux extensions.
+          {t('extensions.votre_role_ne_donne_pas_acces_aux_extens')}
         </p>
       </>
     );
   return (
     <>
-      <h1>Extensions</h1>
+      <h1>{t('extensions.extensions')}</h1>
       {peut('extension.gerer') ? null : (
         <p className="discret" role="note">
-          Lecture seule : seul le super-administrateur crée une extension.
+          {t('extensions.lecture_seule_seul_le_super_administrate')}
         </p>
       )}
       {peut('extension.gerer') ? (
@@ -82,14 +83,14 @@ export function Extensions(props: {
             void creer();
           }}
         >
-          <h2>Nouvelle extension</h2>
+          <h2>{t('extensions.nouvelle_extension')}</h2>
           <p className="discret">
-            Chaque extension est vérifiée contre la racine publique d’Internet (instantané IANA n° {VERSION_RACINE}) :
-            une collision est interdite.
+            {t('extensions.chaque_extension_est_verifiee_contre_la_')} {VERSION_RACINE}
+            {t('extensions.une_collision_est_interdite')}
           </p>
           <div className="champs">
             <label htmlFor="extension-nom">
-              Extension
+              {t('extensions.extension')}
               <span className="prefixe-saisie">
                 <span aria-hidden="true">.</span>
                 <input
@@ -99,7 +100,7 @@ export function Extensions(props: {
                     setSaisie(e.target.value);
                     setErreur(undefined);
                   }}
-                  placeholder="ex. benin"
+                  placeholder={t('extensions.ex_benin')}
                   aria-invalid={verdict?.refus !== null && verdict !== undefined}
                   aria-describedby="extension-verdict"
                   spellCheck={false}
@@ -112,12 +113,12 @@ export function Extensions(props: {
               className="principal"
               disabled={occupe || verdict === undefined || verdict.refus !== null}
             >
-              Créer l’extension
+              {t('extensions.creer_l_extension')}
             </button>
           </div>
           <p id="extension-verdict" className={verdict?.refus ? 'erreur' : 'discret'} aria-live="polite">
             {verdict === undefined
-              ? 'Saisissez une extension pour la vérifier.'
+              ? t('extensions.saisir_pour_verifier')
               : verdict.refus !== null
                 ? `.${nom} : ${verdict.refus}.`
                 : `.${nom} est libre${verdict.voisines.length > 0 ? ` — proche de .${verdict.voisines.join(', .')} (à examiner pour la charte, DNS-18)` : ''}.`}
@@ -132,22 +133,22 @@ export function Extensions(props: {
 
       {extensions === undefined ? (
         <p className="discret" role="status">
-          Chargement des extensions…
+          {t('extensions.chargement_des_extensions')}
         </p>
       ) : null}
       <div
         className="tableau-defilant"
         role="region"
-        aria-label="Liste des extensions"
+        aria-label={t('extensions.liste_des_extensions')}
         aria-busy={occupe || extensions === undefined}
         tabIndex={0}
       >
         <table>
           <thead>
             <tr>
-              <th scope="col">Extension</th>
-              <th scope="col">Créée le</th>
-              <th scope="col">Voisines publiques</th>
+              <th scope="col">{t('extensions.extension')}</th>
+              <th scope="col">{t('extensions.creee_le')}</th>
+              <th scope="col">{t('extensions.voisines_publiques')}</th>
             </tr>
           </thead>
           <tbody>
@@ -161,7 +162,7 @@ export function Extensions(props: {
                   {x.voisines.length > 0 ? (
                     x.voisines.map((v) => `.${v}`).join(', ')
                   ) : (
-                    <span className="discret">aucune</span>
+                    <span className="discret">{t('extensions.aucune')}</span>
                   )}
                 </td>
               </tr>

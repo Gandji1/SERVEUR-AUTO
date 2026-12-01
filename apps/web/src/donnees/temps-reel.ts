@@ -1,25 +1,14 @@
 import { useEffect, useState } from 'react';
+import { tSi } from '../messages.js';
 import { fluxDemonstration } from './apercu.js';
 
 /**
  * ADM-10 : notifications d'état et de tâches en temps réel par WebSocket, reconnexion avec délai croissant
  * borné. Sans URL : flux fictif en construction « demonstration », aucun flux ailleurs.
  */
-const LIBELLES: Readonly<Record<string, string>> = {
-  'organisation.creee': 'Client créé',
-  'organisation.suspendue': 'Client suspendu',
-  'organisation.active': 'Client réactivé',
-  'organisation.supprimee': 'Client supprimé',
-  'tache.en_file': 'Tâche en file',
-  'tache.en_cours': 'Tâche démarrée',
-  'tache.reussie': 'Tâche réussie',
-  'tache.echouee': 'Tâche en échec',
-  'tache.compensee': 'Tâche compensée',
-  'extension.creee': 'Extension créée',
-};
 
 /** Message du flux (contracts : MessageEvenement) rendu en français ; tout autre contenu est ignoré. */
-export function lireEvenement(brut: string): { id: string; cle: string; texte: string } | undefined {
+export function lireEvenement(brut: string): { id: string; cle: string; texte: string; instant: number } | undefined {
   try {
     const m = JSON.parse(brut) as {
       id?: unknown;
@@ -33,7 +22,8 @@ export function lireEvenement(brut: string): { id: string; cle: string; texte: s
     return {
       id: m.id,
       cle: `${String(m.agregat.type)}/${m.agregat.id}/${String(m.sequence)}`,
-      texte: `${heure} · ${LIBELLES[m.type] ?? m.type}`,
+      texte: `${heure} · ${tSi(`evenement.${m.type}`) ?? m.type}`,
+      instant: typeof m.survenuLe === 'string' ? Date.parse(m.survenuLe) : Number.NaN,
     };
   } catch {
     return undefined;
@@ -51,6 +41,7 @@ export function useTempsReel(url: string | undefined, maximum = 20): string[] {
     let delai = 1000;
     let dernier: string | undefined;
     const vus = new Set<string>();
+    let plancher: number | undefined;
     let arrete = false;
     let minuterie: ReturnType<typeof setTimeout> | undefined;
     const ouvrir = (): void => {
@@ -63,6 +54,10 @@ export function useTempsReel(url: string | undefined, maximum = 20): string[] {
         const m = lireEvenement(e.data);
         if (m === undefined) return;
         if (vus.has(m.cle)) return; // remise « au moins une fois » : dédoublonnage par (agrégat, séquence)
+        // La marge de recouvrement du rejeu ramène aussi des événements antérieurs à l'ouverture du panneau :
+        // seuls ceux survenus depuis le premier événement reçu sont des événements « manqués ».
+        if (plancher === undefined) plancher = m.instant;
+        else if (m.instant < plancher) return;
         vus.add(m.cle);
         dernier = m.id;
         recevoir(m.texte);

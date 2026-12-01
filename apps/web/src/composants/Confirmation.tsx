@@ -6,8 +6,10 @@ import { t } from '../messages.js';
  * Boîte de dialogue modale native (focus piégé, Échap pour annuler).
  */
 export function Confirmation(props: {
-  readonly nom: string;
+  /** Nom exact à saisir ; absent pour une action réversible côté compte (révocation d'une session). */
+  readonly nom?: string;
   readonly action: string;
+  readonly message?: string;
   readonly ouvert: boolean;
   readonly surConfirmation: () => void;
   readonly surAnnulation: () => void;
@@ -28,24 +30,33 @@ export function Confirmation(props: {
       <h2 id={`${id}-titre`}>
         {t('confirmation.titre')} : {props.action}
       </h2>
-      <p>{t('confirmation.irreversible')}</p>
-      <label htmlFor={`${id}-nom`}>
-        {t('confirmation.saisir')} <strong>{props.nom}</strong>
-      </label>
-      <input
-        id={`${id}-nom`}
-        autoComplete="off"
-        spellCheck={false}
-        value={saisie}
-        onChange={(e) => {
-          setSaisie(e.target.value);
-        }}
-      />
+      <p>{props.message ?? t('confirmation.irreversible')}</p>
+      {props.nom !== undefined ? (
+        <>
+          <label htmlFor={`${id}-nom`}>
+            {t('confirmation.saisir')} <strong>{props.nom}</strong>
+          </label>
+          <input
+            id={`${id}-nom`}
+            autoComplete="off"
+            spellCheck={false}
+            value={saisie}
+            onChange={(e) => {
+              setSaisie(e.target.value);
+            }}
+          />
+        </>
+      ) : null}
       <div className="boutons">
         <button type="button" onClick={props.surAnnulation}>
           {t('confirmation.annuler')}
         </button>
-        <button type="button" className="danger" disabled={saisie !== props.nom} onClick={props.surConfirmation}>
+        <button
+          type="button"
+          className="danger"
+          disabled={props.nom !== undefined && saisie !== props.nom}
+          onClick={props.surConfirmation}
+        >
           {t('confirmation.valider')}
         </button>
       </div>

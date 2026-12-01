@@ -1,10 +1,7 @@
+import { t, tSi } from '../messages.js';
 import racine from '../../../../contracts/racine-publique.txt?raw';
 import { controlerEtiquette } from '../../../../contracts/src/etiquette.js';
-import {
-  controlerExtension,
-  lireRacinePublique,
-  MESSAGES_REFUS_EXTENSION,
-} from '../../../../contracts/src/extensions.js';
+import { controlerExtension, lireRacinePublique } from '../../../../contracts/src/extensions.js';
 
 /**
  * Source des données du panneau. Deux implantations : l'API du plan de contrôle (branchée au ticket T1-10, après
@@ -75,20 +72,11 @@ export function verifierExtension(
   existantes: readonly string[],
 ): { refus: string | null; voisines: readonly string[] } {
   const v = controlerExtension(nom, RACINE_PUBLIQUE, new Set(existantes));
-  return { refus: v.refus === null ? null : MESSAGES_REFUS_EXTENSION[v.refus], voisines: v.voisines };
+  return { refus: v.refus === null ? null : (tSi(`etiquette.${v.refus}`) ?? v.refus), voisines: v.voisines };
 }
 
 /** Saisie d'extension ramenée à sa forme canonique (« .Benin » → « benin »). */
 export const extensionSaisie = (brute: string): string => brute.trim().toLowerCase().replace(/^\./, '');
-
-const MESSAGES_ETIQUETTE: Readonly<Record<string, string>> = {
-  LONGUEUR: 'de 2 à 63 caractères',
-  CARACTERE: 'lettres minuscules, chiffres et tirets seulement',
-  TIRET_BORD: 'pas de tiret au début ni à la fin',
-  DOUBLE_TIRET: 'pas de double tiret',
-  SANS_LETTRE: 'au moins une lettre',
-  RESERVE: 'nom réservé',
-};
 
 /** Identifiant proposé à partir du nom : minuscules, sans accents, tirets simples. */
 export function identifiantPropose(nom: string): string {
@@ -173,12 +161,12 @@ export class SourceDemonstration implements Source {
   async creerClient(nom: string, identifiant: string): Promise<Client> {
     await Promise.resolve();
     const n = nom.trim();
-    if (n.length < 2 || n.length > 200) throw new RefusSaisie('nom', 'Le nom compte de 2 à 200 caractères.');
+    if (n.length < 2 || n.length > 200) throw new RefusSaisie('nom', t('saisie.nom_longueur'));
     const refus = controlerEtiquette(identifiant);
     if (refus !== null)
-      throw new RefusSaisie('identifiant', `Identifiant refusé : ${MESSAGES_ETIQUETTE[refus] ?? refus}.`);
+      throw new RefusSaisie('identifiant', `${t('saisie.identifiant_refuse')} ${tSi(`etiquette.${refus}`) ?? refus}.`);
     if (this.etat.clients.some((c) => c.identifiant === identifiant && c.etat !== 'SUPPRIMEE'))
-      throw new RefusSaisie('identifiant', 'Cet identifiant est déjà pris par un autre client.');
+      throw new RefusSaisie('identifiant', t('erreur.ORGANIZATION_IDENTIFIER_TAKEN'));
     const c: Client = {
       id: crypto.randomUUID(),
       nom: n,
@@ -194,9 +182,9 @@ export class SourceDemonstration implements Source {
   async changerEtatClient(id: string, vers: EtatClient): Promise<void> {
     await Promise.resolve();
     const c = this.etat.clients.find((x) => x.id === id);
-    if (c === undefined) throw new RefusSaisie('client', 'Client introuvable.');
+    if (c === undefined) throw new RefusSaisie('client', t('saisie.client_introuvable'));
     if (!TRANSITIONS[c.etat].includes(vers))
-      throw new RefusSaisie('client', `Transition interdite : ${c.etat} → ${vers}.`);
+      throw new RefusSaisie('client', `${t('saisie.transition_interdite')} ${c.etat} → ${vers}.`);
     const n: Client = { ...c, etat: vers };
     this.etat = { ...this.etat, clients: this.etat.clients.map((x) => (x.id === id ? n : x)) };
     this.enregistrer();
@@ -213,7 +201,8 @@ export class SourceDemonstration implements Source {
       nom,
       this.etat.extensions.map((e) => e.nom),
     );
-    if (v.refus !== null) throw new RefusSaisie('extension', `Extension refusée : ${v.refus}.`);
+    if (v.refus !== null)
+      throw new RefusSaisie('extension', `${t('saisie.extension_refusee')} ${tSi(`etiquette.${v.refus}`) ?? v.refus}.`);
     const e: Extension = { nom, creeLe: new Date().toISOString(), voisines: v.voisines };
     this.etat = { ...this.etat, extensions: [...this.etat.extensions, e] };
     this.enregistrer();

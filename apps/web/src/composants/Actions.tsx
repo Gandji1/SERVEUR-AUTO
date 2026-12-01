@@ -1,6 +1,6 @@
 import { useState, type ReactElement } from 'react';
 import { evenementsPermis, type DefinitionMachine } from '../../../../contracts/src/machines.js';
-import { t } from '../messages.js';
+import { t, tSi } from '../messages.js';
 import { Confirmation } from './Confirmation.js';
 
 const DESTRUCTIVES = new Set([
@@ -36,8 +36,7 @@ const AUTOMATIQUES = new Set([
 ]);
 
 function libelle(evenement: string): string {
-  const s = evenement.replaceAll('_', ' ');
-  return s.charAt(0).toUpperCase() + s.slice(1);
+  return tSi(`machine.${evenement}`) ?? evenement;
 }
 
 /** Les actions proposées sont exactement les événements permis par la machine à états du contrat. */

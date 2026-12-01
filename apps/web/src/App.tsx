@@ -77,7 +77,15 @@ export function App(): ReactElement {
   };
   return (
     <>
-      <a className="evitement" href="#contenu">
+      <a
+        className="evitement"
+        href="#contenu"
+        onClick={(e) => {
+          // Le routage passe par l'ancre : l'évitement déplace le focus sans changer d'écran.
+          e.preventDefault();
+          document.getElementById('contenu')?.focus();
+        }}
+      >
         {t('app.evitement')}
       </a>
       {DEMONSTRATION ? (
@@ -86,7 +94,7 @@ export function App(): ReactElement {
         </p>
       ) : null}
       <header className="entete">
-        <span className="marque">SouverainNet</span>
+        <span className="marque">{t('app.souverainnet')}</span>
         <nav aria-label={t('nav.principale')}>
           <ul>
             {ECRANS.map((e) => (
@@ -100,7 +108,7 @@ export function App(): ReactElement {
         </nav>
         {DEMONSTRATION ? (
           <label className="role-demo">
-            Rôle simulé
+            {t('app.role_simule')}
             <select
               value={role}
               onChange={(e) => {

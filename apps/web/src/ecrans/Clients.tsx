@@ -1,3 +1,4 @@
+import { t } from '../messages.js';
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { Confirmation } from '../composants/Confirmation.js';
 import { Etat } from '../composants/Etat.js';
@@ -10,11 +11,6 @@ import {
   type Source,
 } from '../donnees/source.js';
 
-const LIBELLE: Readonly<Record<EtatClient, string>> = {
-  ACTIVE: 'Réactiver',
-  SUSPENDUE: 'Suspendre',
-  SUPPRIMEE: 'Supprimer',
-};
 const ACTION_ETAT: Readonly<Record<EtatClient, string>> = {
   ACTIVE: 'organisation.reactiver',
   SUSPENDUE: 'organisation.suspendre',
@@ -40,7 +36,7 @@ export function Clients(props: {
   }, [source]);
   useEffect(() => {
     relire().catch((e: unknown) => {
-      setEchec(e instanceof Error ? e.message : 'Lecture impossible.');
+      setEchec(e instanceof Error ? e.message : t('commun.lecture_impossible'));
     });
   }, [relire]);
   const [nom, setNom] = useState('');
@@ -59,10 +55,10 @@ export function Clients(props: {
       setIdentifiant('');
       setLibre(false);
       setErreur(undefined);
-      surJournal(`Client créé : ${c.nom} (${c.identifiant})`);
+      surJournal(`${t('journal.client_cree')} ${c.nom} (${c.identifiant})`);
     } catch (e) {
       if (e instanceof RefusSaisie) setErreur({ champ: e.champ, message: e.message });
-      else setErreur({ champ: '', message: e instanceof Error ? e.message : 'Création impossible.' });
+      else setErreur({ champ: '', message: e instanceof Error ? e.message : t('commun.creation_impossible') });
     } finally {
       setOccupe(false);
     }
@@ -72,9 +68,9 @@ export function Clients(props: {
     setEchec(undefined);
     try {
       await source.changerEtatClient(c.id, vers);
-      surJournal(`${LIBELLE[vers]} : ${c.nom} → ${vers}`);
+      surJournal(`${t(`client_action.${vers}`)} : ${c.nom} → ${vers}`);
     } catch (e) {
-      setEchec(e instanceof Error ? e.message : 'Action impossible.');
+      setEchec(e instanceof Error ? e.message : t('commun.action_impossible'));
     } finally {
       await relire().catch(() => undefined);
       setOccupe(false);
@@ -84,18 +80,18 @@ export function Clients(props: {
   if (!peut('organisation.lire'))
     return (
       <>
-        <h1>Clients</h1>
+        <h1>{t('clients.clients')}</h1>
         <p className="discret" role="note">
-          Votre rôle ne donne pas accès à la liste des clients.
+          {t('clients.votre_role_ne_donne_pas_acces_a_la_liste')}
         </p>
       </>
     );
   return (
     <>
-      <h1>Clients</h1>
+      <h1>{t('clients.clients')}</h1>
       {peut('organisation.creer') ? null : (
         <p className="discret" role="note">
-          Lecture seule : votre rôle ne permet pas de créer un client.
+          {t('clients.lecture_seule_votre_role_ne_permet_pas_d')}
         </p>
       )}
       {peut('organisation.creer') ? (
@@ -107,26 +103,26 @@ export function Clients(props: {
           }}
           aria-describedby="aide-client"
         >
-          <h2>Nouveau client</h2>
+          <h2>{t('clients.nouveau_client')}</h2>
           <p id="aide-client" className="discret">
-            Une organisation cliente : ses applications, ses noms et ses membres lui appartiennent.
+            {t('clients.une_organisation_cliente_ses_application')}
           </p>
           <div className="champs">
             <label htmlFor="client-nom">
-              Nom
+              {t('clients.nom')}
               <input
                 id="client-nom"
                 value={nom}
                 onChange={(e) => {
                   setNom(e.target.value);
                 }}
-                placeholder="ex. Coopérative des Pêcheurs"
+                placeholder={t('clients.ex_cooperative_des_pecheurs')}
                 aria-invalid={erreur?.champ === 'nom'}
                 required
               />
             </label>
             <label htmlFor="client-identifiant">
-              Identifiant
+              {t('clients.identifiant')}
               <input
                 id="client-identifiant"
                 value={ident}
@@ -140,7 +136,7 @@ export function Clients(props: {
               />
             </label>
             <button type="submit" className="principal" disabled={occupe}>
-              Créer le client
+              {t('clients.creer_le_client')}
             </button>
           </div>
           {erreur !== undefined ? (
@@ -158,24 +154,24 @@ export function Clients(props: {
       ) : null}
       {clients === undefined ? (
         <p className="discret" role="status">
-          Chargement des clients…
+          {t('clients.chargement_des_clients')}
         </p>
       ) : null}
       <div
         className="tableau-defilant"
         role="region"
-        aria-label="Liste des clients"
+        aria-label={t('clients.liste_des_clients')}
         aria-busy={occupe || clients === undefined}
         tabIndex={0}
       >
         <table>
           <thead>
             <tr>
-              <th scope="col">Nom</th>
-              <th scope="col">Identifiant</th>
-              <th scope="col">Créé le</th>
-              <th scope="col">État</th>
-              <th scope="col">Actions</th>
+              <th scope="col">{t('clients.nom')}</th>
+              <th scope="col">{t('clients.identifiant')}</th>
+              <th scope="col">{t('clients.cree_le')}</th>
+              <th scope="col">{t('clients.etat')}</th>
+              <th scope="col">{t('clients.actions')}</th>
             </tr>
           </thead>
           <tbody>
@@ -190,7 +186,7 @@ export function Clients(props: {
                   <Etat valeur={c.etat} />
                 </td>
                 <td>
-                  <div className="actions" role="group" aria-label={`Actions — ${c.nom}`}>
+                  <div className="actions" role="group" aria-label={`${t('clients.actions_de')} ${c.nom}`}>
                     {transitionsClient(c.etat)
                       .filter((v) => peut(ACTION_ETAT[v]))
                       .map((v) => (
@@ -204,11 +200,11 @@ export function Clients(props: {
                             else void changer(c, v);
                           }}
                         >
-                          {LIBELLE[v]}
+                          {t(`client_action.${v}`)}
                         </button>
                       ))}
                     {transitionsClient(c.etat).filter((v) => peut(ACTION_ETAT[v])).length === 0 ? (
-                      <span className="discret">Aucune action</span>
+                      <span className="discret">{t('clients.aucune_action')}</span>
                     ) : null}
                   </div>
                 </td>
@@ -219,7 +215,7 @@ export function Clients(props: {
       </div>
       <Confirmation
         nom={aSupprimer?.identifiant ?? ''}
-        action="Supprimer le client"
+        action={t('clients.supprimer_le_client')}
         ouvert={aSupprimer !== undefined}
         surAnnulation={() => {
           setASupprimer(undefined);
