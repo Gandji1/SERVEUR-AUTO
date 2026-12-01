@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 /**
  * Point d'entrée du plan de contrôle. Configuration par variables d'environnement uniquement (aucun secret dans
  * le dépôt) :
@@ -50,8 +51,30 @@ import {
   type Profil,
 } from './http/serveur.js';
 import { politiqueSortie } from './http/sortie.js';
+import { executantsNoeuds, reconcilierNoeuds, SIGNAL_S, type PorteGrappe } from './domaine/noeuds.js';
+import { grappeKubernetes } from './infra/grappe-k8s.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
+
+/**
+ * CLU-04, E-20 : accès à l'API Kubernetes de la région depuis le pod du plan de contrôle (compte de service,
+ * droits limités aux Secrets d'amorçage de kube-system et aux nœuds). Absent hors grappe : aucune adhésion.
+ */
+export function grappeDeLEnvironnement(
+  env: Env,
+  dossier = '/var/run/secrets/kubernetes.io/serviceaccount',
+): PorteGrappe | undefined {
+  const hote = env['KUBERNETES_SERVICE_HOST'];
+  const empreinteAc = env['SOUVERAIN_K3S_EMPREINTE_AC'];
+  if (hote === undefined || empreinteAc === undefined) return undefined;
+  if (!/^[0-9a-f]{64}$/.test(empreinteAc)) throw new Error('SOUVERAIN_K3S_EMPREINTE_AC : SHA-256 hexadécimal attendu');
+  return grappeKubernetes({
+    serveur: `https://${hote.includes(':') ? `[${hote}]` : hote}:${env['KUBERNETES_SERVICE_PORT'] ?? '443'}`,
+    ca: readFileSync(`${dossier}/ca.crt`),
+    jeton: () => readFileSync(`${dossier}/token`, 'utf8').trim(),
+    empreinteAc,
+  });
+}
 
 const exiger = (env: Env, nom: string): string => {
   const v = env[nom];
@@ -299,9 +322,11 @@ export async function demarrer(
         });
   const proxy = env['SOUVERAIN_PROXY_SORTIE'];
   const [hoteProxy, portProxy] = proxy?.split(':') ?? [];
+  const grappe = grappeDeLEnvironnement(env);
   const config: ConfigApi = {
     profil,
     pool,
+    ...(grappe !== undefined ? { grappe } : {}),
     ...configurationIdentite(env),
     ...(valkey !== undefined && abonne !== undefined ? { valkey, abonneValkey: abonne } : {}),
     curseurs: { courante: { id: 'k1', cle: cle(env, 'SOUVERAIN_CLE_CURSEURS', profil) } },
@@ -368,7 +393,16 @@ export async function demarrer(
     });
   }, 30_000);
   collecteConnexions.unref();
-  const arreterExecutant = demarrerExecutant(pool, EXECUTANTS, (e: unknown) => {
+  // CLU-07, CLU-08 : réconciliation des nœuds toutes les 10 s (injoignable, quarantaine, admission).
+  const nodes = setInterval(() => {
+    if (grappe === undefined) return;
+    void reconcilierNoeuds(pool, grappe).catch((e: unknown) => {
+      config.journal?.('alerte', 'réconciliation des nœuds en échec', { nom: e instanceof Error ? e.name : '' });
+    });
+  }, SIGNAL_S * 1000);
+  nodes.unref();
+  const executants = grappe === undefined ? EXECUTANTS : { ...EXECUTANTS, ...executantsNoeuds(grappe) };
+  const arreterExecutant = demarrerExecutant(pool, executants, (e: unknown) => {
     config.journal?.('alerte', 'exécutant des tâches en échec', { nom: e instanceof Error ? e.name : '' });
   });
   const arreterPublieur = demarrerPublieur(
@@ -403,6 +437,7 @@ export async function demarrer(
     adresse: await serveur.app.getUrl(),
     fermer: async () => {
       clearInterval(purge);
+      clearInterval(nodes);
       clearInterval(scellement);
       clearInterval(recontrole);
       clearInterval(ancrage);

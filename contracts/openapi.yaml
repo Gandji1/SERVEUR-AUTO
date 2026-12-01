@@ -401,6 +401,127 @@ paths:
                 properties:
                   jeton: { type: string, writeOnly: false, minLength: 32 }
                   expireLe: { $ref: '#/components/schemas/Horodatage' }
+                  noeudId: { $ref: '#/components/schemas/Uuid' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /nodes:
+    get:
+      tags: [infrastructure]
+      operationId: listerNoeuds
+      description: CLU-04 à CLU-08 — nœuds, état de la machine `noeud.json`, dernier signal de vie.
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Limite'
+      responses:
+        '200':
+          description: Nœuds
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [elements, suivant]
+                properties:
+                  elements:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, etat, region, roles, nomHote, dernierSignal, secretsARenouveler]
+                      properties:
+                        id: { $ref: '#/components/schemas/Uuid' }
+                        etat: { type: string }
+                        region: { type: string }
+                        roles: { type: array, items: { type: string } }
+                        nomHote: { type: [string, 'null'] }
+                        dernierSignal: { oneOf: [{ $ref: '#/components/schemas/Horodatage' }, { type: 'null' }] }
+                        secretsARenouveler: { type: boolean }
+                  suivant: { type: 'null' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /agent/inscription:
+    post:
+      tags: [infrastructure]
+      operationId: inscrireNoeud
+      security: []
+      description: |
+        CLU-04, E-20 — inscription d'une machine avec le jeton d'inscription (usage unique, 1 h) et l'empreinte
+        de la clé d'endossement de son TPM. Rend l'identité de l'agent (jetonAgent), une seule fois. Refus uniforme (401).
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [jeton, empreinteEk, nomHote]
+              properties:
+                jeton: { type: string, minLength: 32, maxLength: 128 }
+                empreinteEk: { type: string, pattern: '^[0-9a-f]{64}$' }
+                nomHote: { type: string, pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$' }
+      responses:
+        '201':
+          description: Machine inscrite, en attente d'approbation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [noeudId, jetonAgent]
+                properties:
+                  noeudId: { $ref: '#/components/schemas/Uuid' }
+                  jetonAgent: { type: string, description: Identité de l'agent (« nod_ »), montrée une seule fois. }
+        default: { $ref: '#/components/responses/Probleme' }
+  /agent/signal:
+    post:
+      tags: [infrastructure]
+      operationId: signalerNoeud
+      security: [{ identiteNoeud: [] }]
+      description: CLU-07 — signal de vie (toutes les 10 s) et inventaire (chaque heure) ; identité d'agent requise.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                inventaire: { type: object, maxProperties: 50 }
+      responses:
+        '200':
+          description: Signal enregistré
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [etat]
+                properties:
+                  etat: { type: string }
+        default: { $ref: '#/components/responses/Probleme' }
+  /agent/adhesion:
+    post:
+      tags: [infrastructure]
+      operationId: adhesionNoeud
+      security: [{ identiteNoeud: [] }]
+      description: |
+        CLU-04, E-20 — jeton d'amorçage de la grappe (1 h), remis UNE fois et seulement à un nœud approuvé ; le
+        nœud rejoint avec la teinte de non-admission, levée à l'admission.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        '201':
+          description: Jeton d'amorçage
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jeton, nomHote, teinte, etiquette]
+                properties:
+                  jeton: { type: string }
+                  nomHote: { type: string }
+                  teinte: { type: string }
+                  etiquette: { type: string }
         default: { $ref: '#/components/responses/Probleme' }
   /nodes/{noeudId}/actions/{evenement}:
     parameters:
@@ -850,6 +971,10 @@ paths:
         default: { $ref: '#/components/responses/Probleme' }
 components:
   securitySchemes:
+    identiteNoeud:
+      type: http
+      scheme: bearer
+      description: CLU-04, E-20 — identité d'agent « nod_ » remise à l'inscription ; révoquée en quarantaine (CLU-08).
     jetonApi:
       type: http
       scheme: bearer

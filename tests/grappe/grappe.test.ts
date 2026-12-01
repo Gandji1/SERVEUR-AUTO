@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { refusSecret } from '../depot/secrets-git.test.js';
+import { grappeKubernetes } from '../../apps/api/src/infra/grappe-k8s.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const R = new URL('../../', import.meta.url).pathname;
@@ -612,8 +613,13 @@ spec:
       expect(journal).toContain(attendu);
       expect(journal).not.toContain(valeur);
       expect(kubectl('-n', ns, 'get', 'pod', 'api', '-o', 'yaml')).not.toContain(valeur);
-      for (const s of [0, 1, 2]) {
-        const n = `k3d-${NOM}-server-${String(s)}`;
+      // Tous les nœuds, agent compris ; témoin : l'empreinte est trouvée par la même recherche sur le nœud du pod.
+      const hote = kubectl('-n', ns, 'get', 'pod', 'api', '-o', 'jsonpath={.spec.nodeName}');
+      expect(
+        docker('exec', hote, 'sh', '-c', `grep -rl ${attendu} /var/log/pods 2>/dev/null | head -1`),
+        'témoin',
+      ).not.toBe('');
+      for (const n of [0, 1, 2].map((i) => `k3d-${NOM}-server-${String(i)}`).concat(`k3d-${NOM}-agent-0`)) {
         const k3sJournal = journalDocker(n);
         expect(k3sJournal.length).toBeGreaterThan(1000); // le journal est bien lu
         expect(k3sJournal.includes(valeur), n).toBe(false);
@@ -629,6 +635,135 @@ spec:
       }
     } finally {
       kubectl('delete', 'namespace', ns, '--wait=false');
+    }
+  }, 300_000);
+});
+
+describe('T1-06 — adhésion réelle d’un nœud par jeton d’amorçage propre au nœud (CLU-04, E-20)', () => {
+  const k3d = (...a: string[]): string => execFileSync(join(OUTILS, 'k3d'), a, { encoding: 'utf8', stdio: 'pipe' });
+  const nomNoeud = (n: string): string => `k3d-${n}-0`;
+  const rejoindre = (n: string, jeton: string, noeudId: string): void => {
+    k3d(
+      'node',
+      'create',
+      n,
+      '--cluster',
+      NOM,
+      '--role',
+      'agent',
+      '--token',
+      jeton,
+      '--wait=false',
+      '--k3s-arg',
+      '--kubelet-arg=fail-cgroupv1=false',
+      '--k3s-arg',
+      `--node-label=souverain.internal/noeud=${noeudId}`,
+      '--k3s-arg',
+      '--node-taint=souverain.internal/non-admis=true:NoExecute',
+    );
+  };
+  const teintesOuAbsent = (n: string): string => {
+    try {
+      return kubectl('get', 'node', n, '-o', 'jsonpath={.spec.taints[*].key}');
+    } catch {
+      return 'absent';
+    }
+  };
+  const present = (n: string): boolean => kubectl('get', 'nodes', '-o', 'name').includes(`node/${n}`);
+  const attendre = async (cond: () => boolean, ms: number): Promise<boolean> => {
+    for (const fin = Date.now() + ms; Date.now() < fin; await new Promise((r) => setTimeout(r, 2000)))
+      if (cond()) return true;
+    return cond();
+  };
+
+  it('CLU-04 et E-20 : jeton émis par la porte de la grappe → le nœud rejoint, étiqueté et teinté ; teinte levée ; rejeu et retrait sans charge', async () => {
+    const empreinteAc =
+      docker('exec', `k3d-${NOM}-server-0`, 'sha256sum', '/var/lib/rancher/k3s/server/tls/server-ca.crt').split(
+        ' ',
+      )[0] ?? '';
+    const g = grappeKubernetes({ ...acces, empreinteAc });
+    const noeudId = randomBytes(8).toString('hex');
+    const jeton = await g.creerJetonAmorcage(noeudId, 3600);
+    expect(jeton).toMatch(new RegExp(`^K10${empreinteAc}::[a-z0-9]{6}\\.[a-z0-9]{16}$`));
+    const n = `adhesion-${randomBytes(2).toString('hex')}`;
+    try {
+      rejoindre(n, jeton, noeudId);
+      expect(await attendre(() => present(nomNoeud(n)), 180_000)).toBe(true);
+      await expect
+        .poll(async () => (await g.etatNoeud(nomNoeud(n))).pret, { timeout: 180_000, interval: 3000 })
+        .toBe(true);
+      expect((await g.etatNoeud(nomNoeud(n))).noeudId).toBe(noeudId);
+      expect(kubectl('get', 'node', nomNoeud(n), '-o', 'jsonpath={.spec.taints[*].key}')).toContain(
+        'souverain.internal/non-admis',
+      );
+      await g.leverTeinte(nomNoeud(n));
+      expect(kubectl('get', 'node', nomNoeud(n), '-o', 'jsonpath={.spec.taints[*].key}')).not.toContain(
+        'souverain.internal/non-admis',
+      );
+      // Usage unique : le jeton est supprimé dès l'adhésion. Constat : k3s accepte encore un jeton DÉJÀ utilisé
+      // après suppression de son Secret. La machine qui le rejoue rejoint TEINTÉE (aucune charge) et la porte la
+      // voit comme un nœud étiqueté inconnu : le réconciliateur la retire (tests/integration/noeuds.test.ts).
+      await g.supprimerJetonAmorcage(noeudId);
+      const n2 = `rejoue-${randomBytes(2).toString('hex')}`;
+      try {
+        rejoindre(n2, jeton, noeudId);
+        if (await attendre(() => present(nomNoeud(n2)), 60_000)) {
+          expect(kubectl('get', 'node', nomNoeud(n2), '-o', 'jsonpath={.spec.taints[*].key}')).toContain(
+            'souverain.internal/non-admis',
+          );
+          expect(await g.listerNoeudsEtiquetes()).toContainEqual({ nom: nomNoeud(n2), noeudId });
+          await g.retirerNoeud(nomNoeud(n2));
+          // Retiré, ou réenregistré par son kubelet : jamais avec une charge (teinte de non-admission conservée).
+          expect(teintesOuAbsent(nomNoeud(n2))).toMatch(/^(absent|.*souverain\.internal\/(non-admis|quarantaine).*)$/);
+        }
+      } finally {
+        try {
+          k3d('node', 'delete', nomNoeud(n2));
+        } catch {
+          /* absent */
+        }
+      }
+      // Quarantaine : isolé (teinte NoExecute, non ordonnançable) puis supprimé ; s'il se réenregistre, son
+      // kubelet le recrée avec les teintes de son inscription (non-admis) : aucune charge.
+      await g.retirerNoeud(nomNoeud(n));
+      expect(teintesOuAbsent(nomNoeud(n))).toMatch(/^(absent|.*souverain\.internal\/(non-admis|quarantaine).*)$/);
+      expect(
+        kubectl('get', 'secret', '-n', 'kube-system', '--ignore-not-found', `${nomNoeud(n)}.node-password.k3s`),
+      ).toBe('');
+    } finally {
+      try {
+        k3d('node', 'delete', nomNoeud(n));
+      } catch {
+        /* absent */
+      }
+      try {
+        kubectl('delete', 'node', nomNoeud(n), '--ignore-not-found');
+      } catch {
+        /* absent */
+      }
+    }
+  }, 600_000);
+
+  it('CLU-04 : un jeton d’amorçage expiré est refusé', async () => {
+    const empreinteAc =
+      docker('exec', `k3d-${NOM}-server-0`, 'sha256sum', '/var/lib/rancher/k3s/server/tls/server-ca.crt').split(
+        ' ',
+      )[0] ?? '';
+    const g = grappeKubernetes({ ...acces, empreinteAc });
+    const noeudId = randomBytes(8).toString('hex');
+    const jeton = await g.creerJetonAmorcage(noeudId, 1);
+    await new Promise((r) => setTimeout(r, 3000));
+    const n = `expire-${randomBytes(2).toString('hex')}`;
+    try {
+      rejoindre(n, jeton, noeudId);
+      expect(await attendre(() => present(nomNoeud(n)), 60_000)).toBe(false);
+    } finally {
+      try {
+        k3d('node', 'delete', nomNoeud(n));
+      } catch {
+        /* absent */
+      }
+      await g.supprimerJetonAmorcage(noeudId);
     }
   }, 300_000);
 });

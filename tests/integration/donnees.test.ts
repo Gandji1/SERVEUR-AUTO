@@ -707,7 +707,8 @@ describe('Défauts de la quatrième vérification — non-régression', () => {
       'domaines',
       'utilisateurs CASCADE',
       'appartenances',
-      'jetons_inscription',
+      'jetons_inscription CASCADE',
+      'noeuds CASCADE',
       'evenements_sortants CASCADE',
     ])
       await expect(proprietaire.query(`TRUNCATE ${table}`), table).rejects.toThrow('suppression logique seulement');

@@ -23,6 +23,10 @@ export const POLITIQUES = {
   preAuthentification: { nom: 'pre-authentification', capacite: 1000, parSeconde: 200 },
   /** SEC-07 : activation de secours — 5 essais, puis 1 par minute et par adresse. */
   secours: { nom: 'secours', capacite: 5, parSeconde: 1 / 60 },
+  /** CLU-04 : inscription d'une machine — 10 essais, puis 1 par minute et par adresse. */
+  inscriptionNoeud: { nom: 'inscription-noeud', capacite: 10, parSeconde: 1 / 60 },
+  /** CLU-07 : agents des nœuds (signal toutes les 10 s, adhésion) — par adresse. */
+  agentNoeud: { nom: 'agent-noeud', capacite: 30, parSeconde: 1 },
   /** Seaux de l'organisation, partagés par tous ses jetons (multiplier les jetons ne multiplie pas le débit). */
   organisationLecture: { nom: 'organisation-lecture', capacite: 300, parSeconde: 60 },
   organisationEcriture: { nom: 'organisation-ecriture', capacite: 60, parSeconde: 15 },

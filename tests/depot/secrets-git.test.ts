@@ -28,8 +28,23 @@ export function refusSecret(texte: string): string[] {
   return refus;
 }
 
+/** Un document YAML du fichier est-il un Secret Kubernetes (quelle que soit la forme du texte) ? */
+export function estSecret(texte: string): boolean {
+  return parseAllDocuments(texte).some((d) => {
+    try {
+      return (d.toJS() as { kind?: unknown } | null)?.kind === 'Secret';
+    } catch {
+      return false;
+    }
+  });
+}
+
 describe('SEC-02 — secrets suivis par Git', () => {
   it('SEC-02 : le contrôle refuse un secret en clair ou sans bloc sops (témoins)', () => {
+    for (const forme of ['kind: Secret', 'kind: "Secret"', "kind: 'Secret'", 'kind: Secret # commentaire'])
+      expect(estSecret(`apiVersion: v1\n${forme}\nstringData: { a: b }\n`), forme).toBe(true);
+    expect(estSecret('kind: ConfigMap\n---\nkind: Secret\n')).toBe(true);
+    expect(estSecret('kind: ConfigMap\n')).toBe(false);
     expect(refusSecret('kind: Secret\nstringData:\n  mdp: abc\n')).toEqual([
       'bloc sops absent',
       'stringData.mdp en clair',
@@ -50,7 +65,7 @@ describe('SEC-02 — secrets suivis par Git', () => {
     const suivis = execFileSync('git', ['ls-files', '-z'], { cwd: R, encoding: 'utf8' })
       .split('\0')
       .filter((f) => /\.ya?ml$/.test(f))
-      .filter((f) => /\.secret\.ya?ml$/.test(f) || /^kind:\s*Secret\s*$/m.test(readFileSync(`${R}${f}`, 'utf8')));
+      .filter((f) => /\.secret\.ya?ml$/.test(f) || estSecret(readFileSync(`${R}${f}`, 'utf8')));
     const ecarts = suivis.flatMap((f) => refusSecret(readFileSync(`${R}${f}`, 'utf8')).map((m) => `${f} : ${m}`));
     expect(ecarts).toEqual([]);
   });

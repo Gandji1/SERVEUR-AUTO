@@ -60,10 +60,14 @@ describe('API-01 — contrat OpenAPI 3.1 écrit avant le code', () => {
     // Exceptions, et elles seules : l'activation du compte de secours (SEC-07, E-31 §5), utilisable quand le
     // fournisseur d'identité est indisponible (3 parts sur 5 d'un secret scellé) ; le début et le retour de la
     // connexion du panneau (ADM-05), qui précèdent par nature toute authentification.
-    const publiques = ['activerSecours', 'debuterConnexion', 'terminerConnexion'];
+    // L'inscription d'une machine (CLU-04, E-20) précède aussi toute identité : son jeton d'usage unique est
+    // dans le corps. Les autres appels de l'agent exigent l'identité de nœud remise à l'inscription.
+    const publiques = ['activerSecours', 'debuterConnexion', 'terminerConnexion', 'inscrireNoeud'];
+    const agent = ['signalerNoeud', 'adhesionNoeud'];
     for (const [chemin, m, op] of operations()) {
       const securite = (op as { security?: unknown }).security;
       if (publiques.includes(op.operationId ?? '')) expect(securite, chemin).toEqual([]);
+      else if (agent.includes(op.operationId ?? '')) expect(securite, chemin).toEqual([{ identiteNoeud: [] }]);
       else expect(securite, `${m} ${chemin}`).toBeUndefined();
     }
   });

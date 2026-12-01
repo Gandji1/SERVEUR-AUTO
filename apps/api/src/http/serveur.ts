@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import 'reflect-metadata';
 import type { IncomingMessage } from 'node:http';
 import { isIP } from 'node:net';
@@ -42,6 +43,15 @@ import {
 } from '../domaine/jetons-api.js';
 import { creerTache, lireTache, type Tache } from '../domaine/taches.js';
 import { creerExtension, listerExtensions } from '../domaine/extensions.js';
+import {
+  adhesion,
+  creerJetonInscription,
+  inscrire,
+  listerNoeuds,
+  signaler,
+  type ActionNoeud,
+  type PorteGrappe,
+} from '../domaine/noeuds.js';
 import { activer, sessionSecours } from '../domaine/secours.js';
 import {
   consommerRetour,
@@ -114,6 +124,8 @@ export interface ConfigApi {
   readonly tamponTempsReel?: number;
   readonly journal?: (niveau: 'info' | 'alerte' | 'erreur', message: string, champs?: Record<string, unknown>) => void;
   readonly horloge?: () => Date;
+  /** CLU-04, E-20 : accès à la grappe de la région (jetons d'amorçage, nœuds) ; absent : aucune adhésion. */
+  readonly grappe?: PorteGrappe;
 }
 
 /**
@@ -1352,6 +1364,237 @@ export interface Serveur {
 }
 
 /** Contrôleurs de l'API (source unique : le module et l'inventaire des routes en dérivent). */
+/**
+ * CLU-04 à CLU-08, E-20 : nœuds. Côté administration : jetons d'inscription, liste, actions (tâches 202, une route
+ * par action pour que chacune porte son droit). Côté agent : inscription (jeton d'usage unique), signal de vie,
+ * adhésion à la grappe (jeton d'amorçage remis une fois, après approbation).
+ */
+@Controller('api/v1')
+class ControleurNoeuds {
+  constructor(@Inject(CONFIG) private readonly config: ConfigApi) {}
+
+  @Get('nodes')
+  @Plateforme('noeud.lire')
+  async lister(): Promise<unknown> {
+    const l = await listerNoeuds(this.config.pool);
+    return {
+      elements: l.map((n) => ({
+        ...n,
+        dernierSignal: n.dernierSignal === null ? null : horodatage(n.dernierSignal),
+      })),
+      suivant: null,
+    };
+  }
+
+  @Post('nodes/enrollment-tokens')
+  @Plateforme('jeton_noeud.creer')
+  async creerJeton(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    const n = validerCorps('creerJetonInscription', corps) as { region: string; roles: string[] };
+    const r = await idempotentPlateforme(this.config, req, 'creerJetonInscription', corps, async (c, x) => {
+      const j = await creerJetonInscription(c, x, n.region, n.roles);
+      return { statut: 201, reponse: { jeton: j.jeton, expireLe: horodatage(j.expireLe), noeudId: j.noeudId } };
+    });
+    return envoyer(rep, r);
+  }
+
+  @Post('nodes/:noeudId/actions/approuver')
+  @Plateforme('noeud.approuver')
+  approuver(
+    @Req() q: Requete,
+    @Res({ passthrough: true }) r: FastifyReply,
+    @Param('noeudId') id: string,
+    @Body() b: unknown,
+  ): Promise<unknown> {
+    return this.agir(q, r, id, b, 'approuver');
+  }
+
+  @Post('nodes/:noeudId/actions/rejeter')
+  @Plateforme('noeud.approuver')
+  rejeter(
+    @Req() q: Requete,
+    @Res({ passthrough: true }) r: FastifyReply,
+    @Param('noeudId') id: string,
+    @Body() b: unknown,
+  ): Promise<unknown> {
+    return this.agir(q, r, id, b, 'rejeter');
+  }
+
+  @Post('nodes/:noeudId/actions/mettre_en_quarantaine')
+  @Plateforme('noeud.approuver')
+  quarantaine(
+    @Req() q: Requete,
+    @Res({ passthrough: true }) r: FastifyReply,
+    @Param('noeudId') id: string,
+    @Body() b: unknown,
+  ): Promise<unknown> {
+    return this.agir(q, r, id, b, 'mettre_en_quarantaine');
+  }
+
+  @Post('nodes/:noeudId/actions/reinstaller')
+  @Plateforme('noeud.approuver')
+  reinstaller(
+    @Req() q: Requete,
+    @Res({ passthrough: true }) r: FastifyReply,
+    @Param('noeudId') id: string,
+    @Body() b: unknown,
+  ): Promise<unknown> {
+    return this.agir(q, r, id, b, 'reinstaller');
+  }
+
+  @Post('nodes/:noeudId/actions/cordonner')
+  @Plateforme('noeud.maintenance')
+  cordonner(
+    @Req() q: Requete,
+    @Res({ passthrough: true }) r: FastifyReply,
+    @Param('noeudId') id: string,
+    @Body() b: unknown,
+  ): Promise<unknown> {
+    return this.agir(q, r, id, b, 'cordonner');
+  }
+
+  @Post('nodes/:noeudId/actions/decordonner')
+  @Plateforme('noeud.maintenance')
+  decordonner(
+    @Req() q: Requete,
+    @Res({ passthrough: true }) r: FastifyReply,
+    @Param('noeudId') id: string,
+    @Body() b: unknown,
+  ): Promise<unknown> {
+    return this.agir(q, r, id, b, 'decordonner');
+  }
+
+  @Post('nodes/:noeudId/actions/vidanger')
+  @Plateforme('noeud.maintenance')
+  vidanger(
+    @Req() q: Requete,
+    @Res({ passthrough: true }) r: FastifyReply,
+    @Param('noeudId') id: string,
+    @Body() b: unknown,
+  ): Promise<unknown> {
+    return this.agir(q, r, id, b, 'vidanger');
+  }
+
+  @Post('nodes/:noeudId/actions/annuler')
+  @Plateforme('noeud.maintenance')
+  annuler(
+    @Req() q: Requete,
+    @Res({ passthrough: true }) r: FastifyReply,
+    @Param('noeudId') id: string,
+    @Body() b: unknown,
+  ): Promise<unknown> {
+    return this.agir(q, r, id, b, 'annuler');
+  }
+
+  @Post('nodes/:noeudId/actions/retirer')
+  @Plateforme('noeud.retirer', ['double_approbation'])
+  retirer(
+    @Req() q: Requete,
+    @Res({ passthrough: true }) r: FastifyReply,
+    @Param('noeudId') id: string,
+    @Body() b: unknown,
+  ): Promise<unknown> {
+    return this.agir(q, r, id, b, 'retirer');
+  }
+
+  private async agir(
+    req: Requete,
+    rep: FastifyReply,
+    id: string,
+    corps: unknown,
+    evenement: ActionNoeud,
+  ): Promise<unknown> {
+    identifiant(id, 'NODE_NOT_FOUND');
+    const p = validerCorps('agirSurNoeud', corps) as { empreinteComparee?: string; motif?: string };
+    if (evenement === 'approuver' && p.empreinteComparee === undefined)
+      throw new ErreurMetier('VALIDATION_FAILED', 422, 'empreinteComparee obligatoire pour approuver (E-20)');
+    const r = await idempotentPlateforme(this.config, req, `agirSurNoeud:${evenement}`, corps, async (c, x) => {
+      const n = await c.query('SELECT 1 FROM noeuds WHERE id = $1', [id]);
+      if (n.rowCount !== 1) throw new ErreurMetier('NODE_NOT_FOUND', 404, 'nœud introuvable');
+      const tacheId = await creerTache(c, x, {
+        organisationId: null,
+        type: `noeud.${evenement}`,
+        ressourceId: id,
+        parametres: { demandeur: x.auteur, correlation: x.correlation, ...p },
+      });
+      await auditer(c, {
+        auteur: x.auteur,
+        action: `noeud.demande_${evenement}`,
+        ressource: `noeud/${id}`,
+        apres: { tache: tacheId, ...(p.motif !== undefined ? { motif: p.motif } : {}) },
+        ...(x.adresse ? { adresse: x.adresse } : {}),
+      });
+      return { statut: 202, reponse: { tacheId, etat: 'EN_FILE', ressourceId: id } };
+    });
+    return envoyer(rep, r, `/api/v1/jobs/${(r.reponse as { tacheId: string }).tacheId}`);
+  }
+
+  @Post('agent/inscription')
+  @Publique(POLITIQUES.inscriptionNoeud)
+  async inscription(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    const n = validerCorps('inscrireNoeud', corps) as { jeton: string; empreinteEk: string; nomHote: string };
+    const x = {
+      auteur: `agent-ip:${cleAdresse(req.ip)}`,
+      correlation: req.souverain?.correlation ?? '',
+      adresse: req.ip,
+    };
+    const r = await executerUneFois(
+      this.config.pool,
+      { organisation: 'plateforme', principal: `inscription-ip:${cleAdresse(req.ip)}`, operation: 'inscrireNoeud' },
+      req.headers['idempotency-key'] as string,
+      corps,
+      async () => ({ statut: 201, reponse: await inscrire(this.config.pool, x, n) }),
+    );
+    return envoyer(rep, r);
+  }
+
+  @Post('agent/signal')
+  @HttpCode(200)
+  @Publique(POLITIQUES.agentNoeud)
+  async signal(@Req() req: Requete, @Body() corps: unknown): Promise<unknown> {
+    const n = validerCorps('signalerNoeud', corps) as { inventaire?: Record<string, unknown> };
+    const x = { auteur: 'agent', correlation: req.souverain?.correlation ?? '', adresse: req.ip };
+    // Le signal est idempotent par nature (horodatage du serveur) : la clé est exigée, la réponse n'est pas gardée.
+    return signaler(this.config.pool, x, jeton(req.headers.authorization), n.inventaire);
+  }
+
+  @Post('agent/adhesion')
+  @Publique(POLITIQUES.agentNoeud)
+  async adhesion(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    validerCorps('adhesionNoeud', corps);
+    const grappe = this.config.grappe;
+    if (grappe === undefined) throw new ErreurMetier('CLUSTER_UNAVAILABLE', 503, 'grappe de la région injoignable');
+    const brut = jeton(req.headers.authorization);
+    const x = { auteur: 'agent', correlation: req.souverain?.correlation ?? '', adresse: req.ip };
+    const r = await executerUneFois(
+      this.config.pool,
+      {
+        organisation: 'plateforme',
+        principal: `agent:${createHash('sha256')
+          .update(brut ?? '')
+          .digest('hex')
+          .slice(0, 32)}`,
+        operation: 'adhesionNoeud',
+      },
+      req.headers['idempotency-key'] as string,
+      corps,
+      async () => ({ statut: 201, reponse: await adhesion(this.config.pool, x, brut, grappe) }),
+    );
+    return envoyer(rep, r);
+  }
+}
+
 const CONTROLEURS = [
   ControleurAudit,
   ControleurSecours,
@@ -1361,6 +1604,7 @@ const CONTROLEURS = [
   ControleurOrganisations,
   ControleurTaches,
   ControleurCrochets,
+  ControleurNoeuds,
 ] as const;
 
 export interface RoutePlateforme {

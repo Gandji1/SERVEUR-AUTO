@@ -113,6 +113,9 @@ export const VALEURS_SECRETES: readonly RegExp[] = [
   /AGE-SECRET-KEY-1[0-9A-Z]{50,}/u,
   /snk_[0-9a-f]{72}/u,
   /whsec_[A-Za-z0-9+/]{20,}/u,
+  // CLU-04, E-20 : jetons d'inscription et identités d'agent des nœuds ; jetons d'amorçage k3s.
+  /nod_(ins_)?[A-Za-z0-9_-]{43}/u,
+  /K10[0-9a-f]{64}::[a-z0-9]{6}\.[a-z0-9]{16}/u,
 ];
 
 export function motsDeCle(cle: string): string[] {

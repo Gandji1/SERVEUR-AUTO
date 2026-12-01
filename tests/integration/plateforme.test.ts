@@ -496,6 +496,17 @@ describe('ADM-01 — matrice rôles × routes de la plateforme, éprouvée contr
     'POST /api/v1/organizations/:organisationId/actions/reactiver': 'organisation.reactiver',
     'POST /api/v1/organizations/:organisationId/actions/supprimer': 'organisation.supprimer',
     'GET /api/v1/jobs/:tacheId': 'tache.lire',
+    'GET /api/v1/nodes': 'noeud.lire',
+    'POST /api/v1/nodes/enrollment-tokens': 'jeton_noeud.creer',
+    'POST /api/v1/nodes/:noeudId/actions/approuver': 'noeud.approuver',
+    'POST /api/v1/nodes/:noeudId/actions/rejeter': 'noeud.approuver',
+    'POST /api/v1/nodes/:noeudId/actions/mettre_en_quarantaine': 'noeud.approuver',
+    'POST /api/v1/nodes/:noeudId/actions/reinstaller': 'noeud.approuver',
+    'POST /api/v1/nodes/:noeudId/actions/cordonner': 'noeud.maintenance',
+    'POST /api/v1/nodes/:noeudId/actions/decordonner': 'noeud.maintenance',
+    'POST /api/v1/nodes/:noeudId/actions/vidanger': 'noeud.maintenance',
+    'POST /api/v1/nodes/:noeudId/actions/annuler': 'noeud.maintenance',
+    'POST /api/v1/nodes/:noeudId/actions/retirer': 'noeud.retirer',
   };
 
   it('ADM-01 : chaque route de plateforme est gardée par l’action attendue, et aucune route n’échappe à la liste', () => {
