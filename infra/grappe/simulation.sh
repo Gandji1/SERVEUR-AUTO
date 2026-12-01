@@ -1,35 +1,50 @@
 #!/usr/bin/env bash
 # Simulation de la grappe d'une région (T1-05) : 3 serveurs k3s (etcd intégré, quorum 2/3) derrière un
-# équilibreur (rôle de l'adresse virtuelle keepalived, CLU-13), avec les réglages de la configuration de
-# référence lab/banc/k3s-config.yaml : chiffrement des secrets au repos (SEC-02), 200 pods par nœud et /23 par
-# nœud (CLU-14), traefik et servicelb désactivés.
-# Écarts propres à la simulation (Docker), documentés et sans effet sur les preuves visées :
-#  - flannel « wireguard-native » n'est pas disponible dans un conteneur : vxlan est utilisé ici ;
-#  - le noyau de l'environnement d'essai est en cgroup v1 : « fail-cgroupv1=false » (jamais en production).
+# équilibreur (rôle de l'adresse virtuelle keepalived, CLU-13). Les serveurs reçoivent la configuration de
+# référence lab/banc/k3s-config.yaml, dérivée par config-simulation.mjs avec les seuls écarts propres à Docker
+# (jeton, vxlan, simple pile IPv4, cgroup v1), listés dans ce fichier, plus restrict_oom_score_adj (ci-dessous).
 # Usage : simulation.sh creer|detruire|etat — idempotent.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export PATH="$PWD/.outils/bin:$PATH"
 NOM=${SOUVERAIN_GRAPPE:-souverain-grappe-essai}
 IMAGE=mirror.gcr.io/rancher/k3s:v1.36.6-k3s1
+PAUSE=docker.io/rancher/mirrored-pause:3.10.2
+PAUSE_MIROIR=mirror.gcr.io/rancher/mirrored-pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4
+CONFIG=.outils/grappe/$NOM.yaml
 case ${1:-etat} in
   creer)
+    mkdir -p .outils/grappe
+    # La configuration des serveurs est celle du banc (lab/banc/k3s-config.yaml), aux écarts Docker près.
+    node infra/grappe/config-simulation.mjs "$CONFIG.neuf"
     if k3d cluster list "$NOM" >/dev/null 2>&1; then
-      # Grappe présente : réutilisée si ses 3 serveurs sont prêts ; sinon (redémarrage de l'hôte) recréée.
+      # Grappe présente : réutilisée si sa configuration est inchangée et ses 3 serveurs prêts ; sinon recréée.
       k3d cluster start "$NOM" >/dev/null 2>&1 || true
       prets=$(docker exec "k3d-$NOM-server-0" kubectl get nodes --no-headers 2>/dev/null | grep -c " Ready " || true)
-      if [ "$prets" = 3 ]; then echo "grappe $NOM présente"; exit 0; fi
+      if [ "$prets" = 3 ] && cmp -s "$CONFIG" "$CONFIG.neuf"; then rm -f "$CONFIG.neuf"; echo "grappe $NOM présente"; exit 0; fi
       k3d cluster delete "$NOM" >/dev/null 2>&1 || true
     fi
+    mv "$CONFIG.neuf" "$CONFIG"
     k3d cluster create "$NOM" --servers 3 --agents 0 --image "$IMAGE" --wait --timeout 300s \
-      --k3s-arg "--secrets-encryption@server:*" \
-      --k3s-arg "--cluster-cidr=10.42.0.0/16@server:*" \
-      --k3s-arg "--service-cidr=10.43.0.0/16@server:*" \
-      --k3s-arg "--kube-controller-manager-arg=node-cidr-mask-size-ipv4=23@server:*" \
-      --k3s-arg "--kubelet-arg=max-pods=200@server:*" \
-      --k3s-arg "--kubelet-arg=fail-cgroupv1=false@server:*" \
-      --k3s-arg "--disable=traefik@server:*" \
-      --k3s-arg "--disable=servicelb@server:*" >/dev/null
+      --volume "$PWD/$CONFIG:/etc/rancher/k3s/config.yaml@server:*" >/dev/null
+    # Les nœuds n'atteignent pas Docker Hub : l'image du bac à sable (pause), figée par empreinte, est importée
+    # depuis le miroir.
+    docker pull -q "$PAUSE_MIROIR" >/dev/null
+    docker tag "$PAUSE_MIROIR" "$PAUSE"
+    # (« k3d image import » se dit réussi sans rien importer ici : import direct par ctr, vérifié ensuite.)
+    for i in 0 1 2; do
+      docker save "$PAUSE" | docker exec -i "k3d-$NOM-server-$i" ctr -n k8s.io images import - >/dev/null
+      docker exec "k3d-$NOM-server-$i" crictl inspecti "$PAUSE" >/dev/null
+    done
+    # Noyau d'essai : runc ne peut pas abaisser oom_score_adj dans un conteneur (« Permission denied ») ;
+    # containerd le borne alors à sa propre valeur (restrict_oom_score_adj). Jamais en production.
+    # Redémarrage un serveur après l'autre : le quorum etcd (2/3) est conservé.
+    for i in 0 1 2; do
+      n="k3d-$NOM-server-$i"
+      docker exec "$n" sh -c 'D=/var/lib/rancher/k3s/agent/etc/containerd; sed "/^\[plugins.\x27io.containerd.cri.v1.runtime\x27\]\$/a restrict_oom_score_adj = true" $D/config.toml > $D/config-v3.toml.tmpl'
+      docker restart "$n" >/dev/null
+      until docker exec "$n" kubectl get node "$n" --no-headers 2>/dev/null | grep -q " Ready "; do sleep 3; done
+    done
     echo "grappe $NOM créée"
     ;;
   detruire) k3d cluster delete "$NOM" >/dev/null 2>&1 || true; echo "grappe $NOM détruite" ;;

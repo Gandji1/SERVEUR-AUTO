@@ -1,0 +1,24 @@
+// Configuration k3s de la simulation DÉRIVÉE de la configuration de référence (lab/banc/k3s-config.yaml), avec
+// les seuls écarts propres à Docker, listés ici (T1-05). Usage : node config-simulation.mjs <sortie>.
+/* global process, URL */
+import { readFileSync, writeFileSync } from 'node:fs';
+import { parse, stringify } from 'yaml';
+
+const racine = new URL('../../', import.meta.url).pathname;
+const ref = parse(readFileSync(`${racine}lab/banc/k3s-config.yaml`, 'utf8'));
+export const ECARTS = {
+  // k3d fournit le jeton de grappe ; en production il reste dans /etc/rancher/k3s/token (E-20).
+  'token-file': undefined,
+  // wireguard-native exige le module noyau, absent d'un conteneur.
+  'flannel-backend': 'vxlan',
+  // Le réseau Docker d'essai n'a pas d'IPv6 : simple pile IPv4, mêmes plages.
+  'cluster-cidr': String(ref['cluster-cidr']).split(',')[0],
+  'service-cidr': String(ref['service-cidr']).split(',')[0],
+  'kube-controller-manager-arg': ref['kube-controller-manager-arg'].filter(
+    (a) => !a.startsWith('node-cidr-mask-size-ipv6'),
+  ),
+  // Noyau d'essai en cgroup v1 (jamais en production).
+  'kubelet-arg': [...ref['kubelet-arg'], 'fail-cgroupv1=false'],
+};
+const sim = Object.fromEntries(Object.entries({ ...ref, ...ECARTS }).filter(([, v]) => v !== undefined));
+if (process.argv[2] !== undefined) writeFileSync(process.argv[2], stringify(sim));

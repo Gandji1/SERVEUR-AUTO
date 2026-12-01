@@ -7,8 +7,9 @@ flannel-backend: wireguard-native # chiffrement des pods entre nœuds (E-26)
 secrets-encryption: true # SEC-02
 cluster-cidr: 10.42.0.0/16,fd42::/56 # plan d'adressage, double pile (INF-17, E-34)
 service-cidr: 10.43.0.0/16,fd43::/112
-node-cidr-mask-size-ipv4: 23 # 200 pods par nœud (CLU-14)
-kube-controller-manager-arg: [node-monitor-grace-period=20s]
+# 200 pods par nœud (CLU-14) : /23 par nœud en IPv4 (510 adresses), /64 en IPv6 dans le /56. Ces masques sont des
+# options du gestionnaire de contrôleurs, pas de k3s (une clé de premier niveau serait ignorée : « Unknown flag »).
+kube-controller-manager-arg: [node-monitor-grace-period=20s, node-cidr-mask-size-ipv4=23, node-cidr-mask-size-ipv6=64]
 kube-apiserver-arg:
   [
     enable-admission-plugins=NodeRestriction,

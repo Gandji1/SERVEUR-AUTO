@@ -17,7 +17,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 const R = new URL('../../', import.meta.url).pathname;
 const NOM = 'souverain-grappe-essai';
 const OUTILS = join(R, '.outils/bin');
-const docker = (...a: string[]): string => execFileSync('docker', a, { encoding: 'utf8' }).trim();
+const docker = (...a: string[]): string =>
+  execFileSync('docker', a, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).trim();
 const kubectl = (...a: string[]): string => docker('exec', `k3d-${NOM}-server-1`, 'kubectl', ...a);
 
 interface Acces {
@@ -102,12 +103,96 @@ describe('T1-05 — grappe d’une région (simulation)', () => {
       expect(x.spec.podCIDR).toMatch(/^10\.42\.\d+\.0\/23$/);
       expect(x.metadata.labels['node-role.kubernetes.io/control-plane']).toBe('true');
     }
-    // La simulation suit la configuration de référence (lab/banc/k3s-config.yaml).
-    const ref = readFileSync(join(R, 'lab/banc/k3s-config.yaml'), 'utf8');
-    expect(ref).toMatch(/node-cidr-mask-size-ipv4: 23/);
-    expect(ref).toMatch(/max-pods=200/);
-    expect(ref).toMatch(/secrets-encryption: true/);
+    // Les serveurs tournent avec la configuration du banc (lab/banc/k3s-config.yaml), aux seuls écarts Docker
+    // près : le fichier monté est celui que dérive config-simulation.mjs du fichier de référence ACTUEL.
+    const dossier = mkdtempSync(join(tmpdir(), 'cfg-'));
+    execFileSync('node', [join(R, 'infra/grappe/config-simulation.mjs'), join(dossier, 'c.yaml')]);
+    const attendu = readFileSync(join(dossier, 'c.yaml'), 'utf8');
+    rmSync(dossier, { recursive: true });
+    for (const s of [0, 1, 2])
+      expect(docker('exec', `k3d-${NOM}-server-${String(s)}`, 'cat', '/etc/rancher/k3s/config.yaml')).toBe(
+        attendu.trim(),
+      );
+    const ref = parse(readFileSync(join(R, 'lab/banc/k3s-config.yaml'), 'utf8')) as Record<string, unknown>;
+    const sim = parse(attendu) as Record<string, unknown>;
+    const ecarts = Object.keys(ref).filter((k) => JSON.stringify(ref[k]) !== JSON.stringify(sim[k]));
+    expect(ecarts.sort()).toEqual(
+      [
+        'cluster-cidr',
+        'flannel-backend',
+        'kube-controller-manager-arg',
+        'kubelet-arg',
+        'service-cidr',
+        'token-file',
+      ].sort(),
+    );
+    expect(sim['kube-controller-manager-arg']).toContain('node-cidr-mask-size-ipv4=23');
+    expect(sim['kubelet-arg']).toContain('max-pods=200');
   });
+
+  it('CLU-14 : en charge, un nœud porte 200 pods en marche, adresses prises dans son /23 ; le 201e est refusé', () => {
+    const cible = `k3d-${NOM}-server-2`;
+    const image = 'docker.io/rancher/mirrored-pause:3.10.2';
+    const ns = `charge-clu14-${randomBytes(3).toString('hex')}`;
+    kubectl('create', 'namespace', ns);
+    try {
+      const deja = kubectl('get', 'pods', '-A', '--field-selector', `spec.nodeName=${cible}`, '--no-headers')
+        .split('\n')
+        .filter((l) => l.trim() !== '' && !/Completed|Succeeded|Failed/.test(l)).length;
+      const n = 200 - deja;
+      const modele = (nom: string, repliques: number): string => `apiVersion: apps/v1
+kind: Deployment
+metadata: { name: ${nom}, namespace: ${ns} }
+spec:
+  replicas: ${String(repliques)}
+  selector: { matchLabels: { app: ${nom} } }
+  template:
+    metadata: { labels: { app: ${nom} } }
+    spec:
+      nodeSelector: { kubernetes.io/hostname: ${cible} }
+      terminationGracePeriodSeconds: 0
+      containers: [{ name: p, image: ${image}, imagePullPolicy: Never, resources: { requests: { cpu: 1m, memory: 1Mi } } }]
+`;
+      execFileSync('docker', ['exec', '-i', cible, 'kubectl', 'apply', '-f', '-'], { input: modele('charge', n) });
+      execFileSync(
+        'docker',
+        ['exec', cible, 'kubectl', '-n', ns, 'rollout', 'status', 'deployment/charge', '--timeout=600s'],
+        { stdio: 'pipe' },
+      );
+      const pods = JSON.parse(kubectl('-n', ns, 'get', 'pods', '-o', 'json')) as {
+        items: { spec: { nodeName: string }; status: { phase: string; podIP: string } }[];
+      };
+      expect(pods.items.filter((p) => p.status.phase === 'Running')).toHaveLength(n);
+      const cidr = kubectl('get', 'node', cible, '-o', 'jsonpath={.spec.podCIDR}');
+      const [base] = cidr.split('/');
+      const [a, b, c] = (base ?? '').split('.').map(Number);
+      for (const p of pods.items) {
+        expect(p.spec.nodeName).toBe(cible);
+        const [x, y, z] = p.status.podIP.split('.').map(Number);
+        expect([x, y]).toEqual([a, b]);
+        expect(z === c || z === (c ?? 0) + 1).toBe(true);
+      }
+      // Témoin de la limite : un pod de plus sur ce nœud n'est pas placé (« Too many pods »).
+      execFileSync('docker', ['exec', '-i', cible, 'kubectl', 'apply', '-f', '-'], { input: modele('de-trop', 1) });
+      let motif = '';
+      for (let i = 0; i < 30 && !motif.includes('Too many pods'); i++) {
+        execFileSync('sleep', ['2']);
+        motif = kubectl(
+          '-n',
+          ns,
+          'get',
+          'events',
+          '--field-selector',
+          'reason=FailedScheduling',
+          '-o',
+          'jsonpath={.items[*].message}',
+        );
+      }
+      expect(motif).toContain('Too many pods');
+    } finally {
+      kubectl('delete', 'namespace', ns, '--wait=false');
+    }
+  }, 900_000);
 
   it('SEC-02 : un secret de la grappe n’est jamais en clair dans etcd (chiffrement au repos)', () => {
     const marque = `SECRET-EN-CLAIR-${randomBytes(8).toString('hex')}`;
