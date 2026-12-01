@@ -209,4 +209,46 @@ describe('T1-04 — socle de site simulé, sans Internet ni grappe', () => {
     const publique = npm('npm install --fetch-retries=0 --fetch-timeout=10000 ms@2.1.3');
     expect(publique.code).not.toBe(0);
   }, 400_000);
+
+  it('OBS-07 : une dépendance Go se construit depuis le registre interne (sommes go.sum vérifiées), sans Internet', () => {
+    const go = 'mirror.gcr.io/library/golang@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280';
+    const fichiers: Record<string, string> = {
+      'go.mod': 'module essai/m\n\ngo 1.24\n\nrequire golang.org/x/text v0.21.0\n',
+      'go.sum':
+        'golang.org/x/text v0.21.0 h1:zyQAAkrwaneQ066sspRyJaG9VNi/YJ1NfzcGB3hZ/qo=\n' +
+        'golang.org/x/text v0.21.0/go.mod h1:4IBbMaMmOPCJ8SecivzSH54+73PCFmPWxNTLm+vZkEQ=\n',
+      'main.go':
+        'package main\n\nimport (\n\t"fmt"\n\n\t"golang.org/x/text/cases"\n\t"golang.org/x/text/language"\n)\n\n' +
+        'func main() { fmt.Println(cases.Title(language.French).String("souverain")) }\n',
+    };
+    const source = ['mkdir -p /tmp/m && cd /tmp/m']
+      .concat(Object.entries(fichiers).map(([n, c]) => `echo ${Buffer.from(c).toString('base64')} | base64 -d > ${n}`))
+      .join(' && ');
+    const construire = (proxy: string): { code: number; sortie: string } => {
+      const r = spawnSync(
+        'docker',
+        [
+          'run',
+          '--rm',
+          '--network',
+          'souverain-socle',
+          '-e',
+          `GOPROXY=${proxy}`,
+          '-e',
+          'GOTOOLCHAIN=local',
+          go,
+          'sh',
+          '-c',
+          `${source} && go run .`,
+        ],
+        { encoding: 'utf8', timeout: 300_000 },
+      );
+      return { code: r.status ?? -1, sortie: `${r.stdout}${r.stderr}` };
+    };
+    const interne = construire('http://10.70.0.30:3000/api/packages/souverain/go');
+    expect(interne.code, interne.sortie).toBe(0);
+    expect(interne.sortie).toContain('Souverain');
+    // Témoin : le proxy public n'est pas joignable depuis le site.
+    expect(construire('https://proxy.golang.org').code).not.toBe(0);
+  }, 600_000);
 });

@@ -56,6 +56,10 @@ case ${1:-creer} in
         --registry http://10.70.0.30:3000/api/packages/souverain/npm/ >/dev/null
     )
     rm -rf "$travail"
+    # Dépendance Go : module tiré du proxy public par l'hôte, déposé dans le registre Go de Forgejo.
+    zip=$(cd /tmp && GOFLAGS=-mod=mod go mod download -json golang.org/x/text@v0.21.0 | sed -n 's/.*"Zip": "\(.*\)".*/\1/p')
+    curl -sf --noproxy '*' -X PUT -H "Authorization: token $jeton" -F "file=@$zip" \
+      http://10.70.0.30:3000/api/packages/souverain/go/upload >/dev/null
     echo "socle créé"
     ;;
   *) echo "usage : $0 creer|detruire" >&2; exit 2 ;;
