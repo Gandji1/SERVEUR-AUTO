@@ -60,9 +60,8 @@ const fr = {
   'extensions.lecture_seule_seul_le_super_administrate':
     'Lecture seule : seul le super-administrateur crée une extension.',
   'extensions.nouvelle_extension': 'Nouvelle extension',
-  'extensions.chaque_extension_est_verifiee_contre_la_':
-    'Chaque extension est vérifiée contre la racine publique d’Internet (instantané IANA n°',
-  'extensions.une_collision_est_interdite': ') :\n            une collision est interdite.',
+  'extensions.verification_racine':
+    'Chaque extension est vérifiée contre la racine publique d’Internet (instantané IANA n° {version}) : une collision est interdite.',
   'extensions.extension': 'Extension',
   'extensions.ex_benin': 'ex. benin',
   'extensions.creer_l_extension': 'Créer l’extension',
@@ -202,12 +201,60 @@ const fr = {
   'tableau.energie.demo': 'Région mère : secteur',
   'tableau.energie.demo_detail': 'Batteries 92 % · autonomie estimée 31 h',
   'clients.supprimer_le_client': 'Supprimer le client',
+  'etat.ACTIF': 'actif',
+  'etat.ACTIVE': 'active',
+  'etat.ADMISSION': 'admission',
+  'etat.ANNULEE': 'annulée',
+  'etat.APPROUVE': 'approuve',
+  'etat.ARRETEE': 'arrêtée',
+  'etat.BLOQUE': 'bloqué',
+  'etat.BROUILLON': 'brouillon',
+  'etat.COMPENSATION': 'compensation',
+  'etat.COMPENSEE': 'compensée',
+  'etat.CORDONNE': 'isolé (cordon)',
+  'etat.DEGRADEE': 'dégradée',
+  'etat.DESACTIVEE': 'désactivée',
+  'etat.DISPONIBLE': 'disponible',
+  'etat.ECHEC': 'échec',
+  'etat.ECHOUEE': 'échouée',
+  'etat.EN_ATTENTE': 'en attente',
+  'etat.EN_COURS': 'en cours',
+  'etat.EN_FILE': 'en file',
+  'etat.EN_SERVICE': 'en service',
+  'etat.EXPIRATION_PROCHE': 'expiration proche',
+  'etat.GRACE': 'grâce',
+  'etat.GRACE_SUSPENDUE': 'grace suspendue',
+  'etat.INJOIGNABLE': 'injoignable',
+  'etat.INSCRIT': 'inscrit',
+  'etat.MAINTENANCE': 'maintenance',
+  'etat.MISE_A_JOUR': 'mise à jour',
+  'etat.PROVISIONNEMENT': 'provisionnement',
+  'etat.QUARANTAINE': 'quarantaine',
+  'etat.RESERVE': 'réservé',
+  'etat.RETENTION': 'rétention',
+  'etat.RETIRE': 'retiré',
+  'etat.RETOUR_ARRIERE': 'retour arrière',
+  'etat.REUSSIE': 'réussie',
+  'etat.SUPPRESSION': 'suppression',
+  'etat.SUPPRIMEE': 'supprimée',
+  'etat.SUSPENDU': 'suspendu',
+  'etat.SUSPENDUE': 'suspendue',
+  'etat.TRANSFERT_EN_ATTENTE': 'transfert en attente',
+  'etat.VIDANGE': 'vidange',
+  'app.locale': 'fr-FR',
+  'extensions.verdict_refus': '.{nom} : {refus}.',
+  'extensions.verdict_libre': '.{nom} est libre.',
+  'extensions.verdict_proche': '.{nom} est libre — proche de {voisines} (à examiner pour la charte, DNS-18).',
+  'journal.etat_client': '{action} : {nom} → {etat}',
+  'evenement.autre': 'Événement ({type})',
 } as const;
 
 export type Cle = keyof typeof fr;
 
-export function t(cle: Cle): string {
-  return fr[cle];
+/** Libellé du catalogue ; les paramètres nommés {x} sont remplacés (l'ordre des mots reste à la traduction). */
+export function t(cle: Cle, parametres?: Readonly<Record<string, string>>): string {
+  const brut: string = fr[cle];
+  return parametres === undefined ? brut : brut.replace(/\{(\w+)\}/g, (m, n: string) => parametres[n] ?? m);
 }
 
 /** Libellé d'une clé construite (événement, code d'erreur…) ; undefined si le catalogue ne la connaît pas. */

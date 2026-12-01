@@ -26,7 +26,11 @@ describe('ENG-08 — infrastructure du banc décrite en code', () => {
   it('CLU-14 et E-34 : configuration k3s de référence — 200 pods, /23, double pile, éviction ≤ 60 s, secrets chiffrés', () => {
     const c = parse(readFileSync(`${R}lab/banc/k3s-config.yaml`, 'utf8')) as Record<string, unknown>;
     expect(c['kubelet-arg']).toContain('max-pods=200');
-    expect(c['node-cidr-mask-size-ipv4']).toBe(23);
+    // Masques par nœud : arguments du gestionnaire de contrôleurs ; k3s ignore une clé de premier niveau inconnue.
+    expect(c['kube-controller-manager-arg']).toEqual(
+      expect.arrayContaining(['node-cidr-mask-size-ipv4=23', 'node-cidr-mask-size-ipv6=64']),
+    );
+    expect(Object.keys(c).filter((k) => k.startsWith('node-cidr'))).toEqual([]);
     expect(String(c['cluster-cidr'])).toContain('fd42::/56');
     expect(c['secrets-encryption']).toBe(true);
     expect(c['flannel-backend']).toBe('wireguard-native');

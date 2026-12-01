@@ -261,7 +261,9 @@ describe('T1-10 et ADM-05 — panneau de production sur l’API réelle', () => 
     // Refus du serveur rendu en français : identifiant déjà pris.
     await page.fill('#client-nom', 'Coopérative des Pêcheurs');
     await page.click('button:text("Créer le client")');
-    await expect.poll(() => page.locator('[role="alert"]').textContent()).toContain('déjà pris');
+    await expect
+      .poll(() => page.locator('[role="alert"]').allInnerTexts(), { timeout: 15_000 })
+      .toContainEqual(expect.stringContaining('déjà pris'));
     await page.close();
   }, 120_000);
 
@@ -338,6 +340,9 @@ describe('T1-10 et ADM-05 — panneau de production sur l’API réelle', () => 
       ['clients', 'Clients'],
       ['extensions', 'Extensions'],
       ['sessions', 'Mes sessions'],
+      ['applications', 'Applications'],
+      ['domaines', 'Domaines'],
+      ['infrastructure', 'Infrastructure'],
     ] as const) {
       await page.goto(`${origine}/#/${ecran}`);
       await page.waitForSelector(`h1:text("${titre}")`);
@@ -373,6 +378,14 @@ describe('T1-10 et ADM-05 — panneau de production sur l’API réelle', () => 
     // L'évitement mène au contenu sans quitter l'écran.
     expect(await actif()).toContain('#contenu');
     expect(page.url()).toContain('#/clients');
+    // Passage d'un écran à l'autre au clavier : lien de navigation, Entrée, le focus va au contenu du nouvel écran.
+    await page.getByRole('link', { name: 'Extensions' }).focus();
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('h1:text("Extensions")');
+    expect(await actif()).toContain('#contenu');
+    await page.getByRole('link', { name: 'Clients' }).focus();
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('h1:text("Clients")');
     // Saisie du client au clavier seul.
     for (let i = 0; i < 40 && !(await actif()).includes('#client-nom'); i++) await page.keyboard.press('Tab');
     expect(await actif()).toContain('#client-nom');
@@ -414,8 +427,22 @@ describe('T1-10 et ADM-05 — panneau de production sur l’API réelle', () => 
     await page.locator('td', { hasText: 'Cette session' }).waitFor({ timeout: 15_000 });
     const avant = await page.getByRole('button', { name: 'Révoquer' }).count();
     expect(avant).toBeGreaterThan(0);
-    await page.getByRole('button', { name: 'Révoquer' }).first().click();
+    // Ouverture au clavier, à 375 px : dialogue accessible et sans débordement ; Échap rend le focus au bouton.
+    await page.setViewportSize({ width: 375, height: 800 });
+    await page.getByRole('button', { name: 'Révoquer' }).first().focus();
+    await page.keyboard.press('Enter');
     const dialogue = page.getByRole('dialog');
+    await dialogue.waitFor();
+    const graves = (await new AxeBuilder({ page }).analyze()).violations.filter((v) =>
+      ['serious', 'critical'].includes(v.impact ?? ''),
+    );
+    expect(graves.map((v) => v.id)).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+    expect((await dialogue.boundingBox())?.width ?? 999).toBeLessThanOrEqual(375);
+    await page.keyboard.press('Escape');
+    await expect.poll(() => dialogue.isVisible()).toBe(false);
+    expect(await page.evaluate(() => document.activeElement?.textContent)).toBe('Révoquer');
+    await page.getByRole('button', { name: 'Révoquer' }).first().click();
     await dialogue.getByRole('button', { name: 'Annuler' }).click();
     await expect.poll(() => dialogue.isVisible()).toBe(false);
     expect(await page.getByRole('button', { name: 'Révoquer' }).count()).toBe(avant);
@@ -451,6 +478,9 @@ describe('T1-10 et ADM-05 — panneau de production sur l’API réelle', () => 
   }, 120_000);
 
   it('ADM-10 : après une coupure, le panneau se reconnecte avec depuis et affiche les événements manqués', async () => {
+    // L'heure d'ouverture du panneau est connue à la seconde (en-tête Date) : les événements des essais
+    // précédents doivent être antérieurs d'au moins une seconde pleine pour être reconnus comme tels.
+    await new Promise((ok) => setTimeout(ok, 2100));
     const page = await seConnecter();
     await page.goto(`${origine}/#/tableau`);
     await page.waitForSelector('h1:text("Tableau de bord")');

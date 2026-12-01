@@ -17,7 +17,7 @@ const ACTION_ETAT: Readonly<Record<EtatClient, string>> = {
   SUPPRIMEE: 'organisation.supprimer',
 };
 const date = (iso: string): string =>
-  new Date(iso).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' });
+  new Date(iso).toLocaleDateString(t('app.locale'), { day: 'numeric', month: 'short', year: 'numeric' });
 
 /** Super-administrateur : créer un client (organisation), le suspendre, le réactiver ou le supprimer (ADM-08). */
 export function Clients(props: {
@@ -68,7 +68,7 @@ export function Clients(props: {
     setEchec(undefined);
     try {
       await source.changerEtatClient(c.id, vers);
-      surJournal(`${t(`client_action.${vers}`)} : ${c.nom} → ${vers}`);
+      surJournal(t('journal.etat_client', { action: t(`client_action.${vers}`), nom: c.nom, etat: t(`etat.${vers}`) }));
     } catch (e) {
       setEchec(e instanceof Error ? e.message : t('commun.action_impossible'));
     } finally {

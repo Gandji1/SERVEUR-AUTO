@@ -10,7 +10,7 @@ import {
 } from '../donnees/source.js';
 
 const date = (iso: string): string =>
-  new Date(iso).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' });
+  new Date(iso).toLocaleDateString(t('app.locale'), { day: 'numeric', month: 'short', year: 'numeric' });
 
 /**
  * Super-administrateur : extensions du réseau souverain (DNS-02, DNS-17, D1). Le contrôle de collision avec la
@@ -84,10 +84,7 @@ export function Extensions(props: {
           }}
         >
           <h2>{t('extensions.nouvelle_extension')}</h2>
-          <p className="discret">
-            {t('extensions.chaque_extension_est_verifiee_contre_la_')} {VERSION_RACINE}
-            {t('extensions.une_collision_est_interdite')}
-          </p>
+          <p className="discret">{t('extensions.verification_racine', { version: VERSION_RACINE })}</p>
           <div className="champs">
             <label htmlFor="extension-nom">
               {t('extensions.extension')}
@@ -120,8 +117,10 @@ export function Extensions(props: {
             {verdict === undefined
               ? t('extensions.saisir_pour_verifier')
               : verdict.refus !== null
-                ? `.${nom} : ${verdict.refus}.`
-                : `.${nom} est libre${verdict.voisines.length > 0 ? ` — proche de .${verdict.voisines.join(', .')} (à examiner pour la charte, DNS-18)` : ''}.`}
+                ? t('extensions.verdict_refus', { nom, refus: verdict.refus })
+                : verdict.voisines.length > 0
+                  ? t('extensions.verdict_proche', { nom, voisines: `.${verdict.voisines.join(', .')}` })
+                  : t('extensions.verdict_libre', { nom })}
           </p>
           {erreur !== undefined ? (
             <p className="erreur" role="alert">

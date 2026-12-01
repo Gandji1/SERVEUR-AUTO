@@ -1,4 +1,5 @@
 import type { ReactElement } from 'react';
+import { tSi } from '../messages.js';
 
 const TON: Readonly<Record<string, 'ok' | 'alerte' | 'danger' | 'neutre'>> = {
   EN_SERVICE: 'ok',
@@ -25,5 +26,5 @@ const TON: Readonly<Record<string, 'ok' | 'alerte' | 'danger' | 'neutre'>> = {
 /** Pastille d'état : le texte porte le sens, la couleur ne fait que le souligner (accessibilité). */
 export function Etat(props: { readonly valeur: string }): ReactElement {
   const ton = TON[props.valeur] ?? 'neutre';
-  return <span className={`etat etat-${ton}`}>{props.valeur.replaceAll('_', ' ').toLowerCase()}</span>;
+  return <span className={`etat etat-${ton}`}>{tSi(`etat.${props.valeur}`) ?? props.valeur}</span>;
 }

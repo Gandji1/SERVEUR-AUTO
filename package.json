@@ -23,6 +23,7 @@
   },
   "overrides": {
     "qs": "6.17.1",
+    "cross-spawn": "7.1.2",
     "@stryker-mutator/core": {
       "minimatch": "11.0.9"
     }

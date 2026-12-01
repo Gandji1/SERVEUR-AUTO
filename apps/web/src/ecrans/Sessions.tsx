@@ -4,7 +4,7 @@ import { Confirmation } from '../composants/Confirmation.js';
 import type { SessionOuverte, Source } from '../donnees/source.js';
 
 const quand = (iso: string): string =>
-  new Date(iso).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  new Date(iso).toLocaleString(t('app.locale'), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 /** ADM-05 : sessions ouvertes du compte — la courante est signalée ; toute autre peut être révoquée. */
 export function Sessions(props: { readonly source: Source; readonly surJournal: (m: string) => void }): ReactElement {

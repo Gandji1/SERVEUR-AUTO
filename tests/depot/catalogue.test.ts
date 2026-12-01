@@ -55,23 +55,28 @@ export function textesEnDur(source: string): string[] {
   return trouves;
 }
 
-/** Phrases en dur hors JSX (messages d'erreur, journal) : chaîne commençant par une majuscule et comportant un
- *  espace ou un point final. Les données d'exemple (propriétés nom, client) ne sont pas de l'interface. */
+/** Phrases en dur hors JSX (messages d'erreur, journal, gabarits) : tout fragment de chaîne ou de gabarit qui
+ *  contient deux mots consécutifs ou une lettre accentuée, quel que soit son premier caractère. Exceptions : données
+ *  d'exemple (propriétés nom, client), classes CSS et attributs techniques. */
 export function phrasesEnDur(source: string): string[] {
   const f = ts.createSourceFile('x.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const trouves: string[] = [];
-  const phrase = (x: string): boolean => /^[A-ZÀ-Ý][a-zà-ÿ]/.test(x) && /\s|\.$/.test(x.trim());
+  const phrase = (x: string): boolean => /[A-Za-zÀ-ÿ]{2,}[\s’',:;]+[A-Za-zÀ-ÿ]{2,}/.test(x) || /[À-ÿ]/.test(x);
+  const exclu = (n: ts.Node): boolean => {
+    for (let p = n.parent as ts.Node | undefined; p !== undefined; p = p.parent as ts.Node | undefined) {
+      if (ts.isImportDeclaration(p) || ts.isExportDeclaration(p)) return true;
+      if (ts.isPropertyAssignment(p) && ['nom', 'client'].includes(p.name.getText(f))) return true;
+      if (ts.isJsxAttribute(p) && TECHNIQUES.has(p.name.getText(f))) return true;
+      if (ts.isCallExpression(p) && /^(t|tSi)$/.test(p.expression.getText(f))) return true;
+    }
+    return false;
+  };
   const visiter = (n: ts.Node): void => {
-    const parent = n.parent as ts.Node | undefined;
-    const donnee =
-      parent !== undefined && ts.isPropertyAssignment(parent) && ['nom', 'client'].includes(parent.name.getText(f));
-    if (
-      (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) &&
-      !donnee &&
-      !ts.isImportDeclaration(n.parent)
-    ) {
-      if (phrase(n.text)) trouves.push(n.text);
-    } else if (ts.isTemplateExpression(n) && phrase(n.head.text)) trouves.push(n.head.text);
+    if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) {
+      if (phrase(n.text) && !exclu(n)) trouves.push(n.text);
+    } else if (ts.isTemplateHead(n) || ts.isTemplateMiddle(n) || ts.isTemplateTail(n)) {
+      if (phrase(n.text) && !exclu(n)) trouves.push(n.text);
+    }
     ts.forEachChild(n, visiter);
   };
   visiter(f);
@@ -99,6 +104,8 @@ describe('ADM-07 — phrases hors JSX', () => {
     expect(phrasesEnDur("throw new Error('Lecture impossible.');")).toEqual(['Lecture impossible.']);
     expect(phrasesEnDur('const m = `Client créé : ${n}`;')).toEqual(['Client créé : ']);
     expect(phrasesEnDur("const d = { nom: 'Boutique Karim', etat: 'ACTIVE' };")).toEqual([]);
+    expect(phrasesEnDur('const v = `.${n} est libre${x}.`;')).toEqual([' est libre']);
+    expect(phrasesEnDur('const c = <p className="etat ok">{t(\'cle\')}</p>;')).toEqual([]);
   });
 
   it('ADM-07 : aucun module du panneau ne compose de phrase hors du catalogue', () => {
@@ -118,6 +125,16 @@ describe('ADM-07/ADM-10 — libellés construits présents au catalogue', () => 
       const m = JSON.parse(readFileSync(join(dir, f), 'utf8')) as { transitions: { evenement: string }[] };
       return m.transitions.map((x) => x.evenement).filter((e) => tSi(`machine.${e}`) === undefined);
     });
+    expect(manquants).toEqual([]);
+  });
+
+  it('ADM-07 : chaque état des machines à états et des clients a un libellé', async () => {
+    const { tSi } = await import('../../apps/web/src/messages.js');
+    const dir = new URL('../../contracts/machines', import.meta.url).pathname;
+    const etats = readdirSync(dir).flatMap((f) =>
+      Object.keys((JSON.parse(readFileSync(join(dir, f), 'utf8')) as { etats: Record<string, unknown> }).etats),
+    );
+    const manquants = [...etats, 'ACTIVE', 'SUSPENDUE', 'SUPPRIMEE'].filter((e) => tSi(`etat.${e}`) === undefined);
     expect(manquants).toEqual([]);
   });
 
