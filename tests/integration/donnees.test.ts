@@ -4,6 +4,7 @@ import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type pg from 'pg';
+import { parse } from 'yaml';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Consommateur } from '../../contracts/src/evenements.js';
 import { auditer, sceller, verifierChaine } from '../../apps/api/src/donnees/audit.js';
@@ -421,6 +422,52 @@ describe('INV-06 — une technologie par fonction', () => {
     expect(fonctions.length).toBeGreaterThan(30);
     expect(new Set(fonctions).size).toBe(fonctions.length);
     expect(lignes.some((l) => /web push/i.test(l[2] ?? ''))).toBe(false);
+  });
+
+  it('INV-06 : une seule couche de réplication par donnée (§6.4) — aucune donnée déjà répliquée ne repose sur une couche qui réplique', () => {
+    const tdr = readFileSync(new URL('../../docs/tdr/SouverainNet_TDR_v2.1.md', import.meta.url), 'utf8');
+    const section = tdr.slice(tdr.indexOf('### 6.4 '), tdr.indexOf('### 6.5 '));
+    const lignes = section
+      .split('\n')
+      .filter((l) => l.startsWith('|') && !/^\|\s*(Donnée|-)/.test(l))
+      .map((l) => l.split('|').map((x) => x.trim()));
+    expect(lignes.length, 'tableau §6.4 illisible').toBeGreaterThanOrEqual(6);
+    const donnees = lignes.map((l) => l[1] ?? '');
+    // Une donnée, une seule ligne : deux lignes vaudraient deux couches pour la même donnée.
+    expect(new Set(donnees).size).toBe(donnees.length);
+    /** Technologies qui répliquent par elles-mêmes : les empiler viole INV-06. */
+    const replique = /postgresql|galera|garage|longhorn|etcd|mariadb/i;
+    for (const [, donnee, couche, support] of lignes) {
+      const seRéplique =
+        replique.test(couche ?? '') || /\b\d+\s*(instances|membres|copies|répliques)/i.test(couche ?? '');
+      if (!seRéplique) {
+        // Seule exception admise : une donnée sans durabilité exigée (cache).
+        expect(`${couche ?? ''} ${support ?? ''}`.toLowerCase(), donnee ?? '').toMatch(/aucune durabilité|mémoire/);
+        continue;
+      }
+      const nom = donnee ?? '';
+      expect(support ?? '', `${nom} : le support doit être local`).toMatch(/local|locaux/i);
+      expect(replique.test(support ?? ''), `${nom} : support lui-même répliqué`).toBe(false);
+    }
+  });
+
+  it('INV-06 : aucun manifeste de base ne demande un volume d’une couche qui réplique', () => {
+    const racine = new URL('../../', import.meta.url).pathname;
+    const manifestes = ['infra/platform/cnpg/grappe-mutualisee.yaml', 'infra/grappe/plan-de-controle.yaml'];
+    for (const m of manifestes) {
+      const texte = readFileSync(join(racine, m), 'utf8');
+      const grappes = texte
+        .split(/^---$/m)
+        .filter((d) => /^kind: Cluster$/m.test(d))
+        .map((d) => parse(d) as { metadata: { name: string }; spec?: { storage?: { storageClass?: string } } });
+      expect(grappes.length, `${m} : aucune grappe PostgreSQL`).toBeGreaterThan(0);
+      for (const g of grappes) {
+        // PostgreSQL réplique lui-même (3 instances) : son volume doit rester local. Une classe de stockage
+        // qui réplique (Longhorn) y ajouterait une seconde couche — neuf copies pour trois instances (§6.4).
+        const classe = g.spec?.storage?.storageClass ?? '';
+        expect(classe, `${g.metadata.name} : classe de stockage répliquée`).not.toMatch(/longhorn|replic/i);
+      }
+    }
   });
 });
 

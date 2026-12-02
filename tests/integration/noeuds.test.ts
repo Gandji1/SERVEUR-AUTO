@@ -338,6 +338,33 @@ describe('CLU-07 et CLU-08 — signal de vie, injoignable, quarantaine', () => {
     const [avantDernier, dernierCycle] = g.ecrituresRevocation.slice(-2);
     expect(dernierCycle).toEqual(avantDernier);
   });
+
+  it('INV-05 : l’état désiré vit dans la base ; une dérive de la grappe est corrigée au cycle suivant, et la base n’est jamais alignée sur la grappe', async () => {
+    await b.viderDebit();
+    const n = await actif('poly-22');
+    await requete(b.serveur, 'POST', '/api/v1/agent/signal', { jeton: n.agent, corps: {} });
+    expect(await agir(n.id, 'mettre_en_quarantaine', { motif: 'machine volée' })).toBe('REUSSIE');
+    await reconcilierNoeuds(b.pool, g.porte);
+    expect(g.revoquees.get('poly-22')).toBe('quarantaine');
+
+    // Dérive : quelqu'un vide la liste dans la grappe et y pose une identité que la base ne connaît pas.
+    g.revoquees.clear();
+    g.revoquees.set('pose-a-la-main', 'hors base');
+    const avant = await b.pool.query<{ id: string; etat: string; nom_hote: string | null }>(
+      'SELECT id, etat, nom_hote FROM noeuds ORDER BY id',
+    );
+
+    await reconcilierNoeuds(b.pool, g.porte);
+
+    // L'état réel est ramené à l'état désiré : la grappe est dérivée, elle ne décide pas.
+    expect(g.revoquees.get('poly-22'), 'la dérive n’a pas été corrigée').toBe('quarantaine');
+    expect(g.revoquees.has('pose-a-la-main'), 'la grappe a imposé une identité absente de la base').toBe(false);
+    // Et la réconciliation ne remonte jamais dans l'autre sens : la base n'a pas bougé d'une ligne.
+    const apres = await b.pool.query<{ id: string; etat: string; nom_hote: string | null }>(
+      'SELECT id, etat, nom_hote FROM noeuds ORDER BY id',
+    );
+    expect(apres.rows).toEqual(avant.rows);
+  });
 });
 
 describe('T1-06 — corrections de la vérification indépendante', () => {
