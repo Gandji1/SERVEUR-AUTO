@@ -413,6 +413,110 @@ spec:
     }
   }, 400_000);
 
+  it('CLU-18 : PostgreSQL dédié du plan de contrôle par CloudNativePG — 3 instances prêtes sur 3 nœuds distincts, écriture confirmée relue après perte du primaire', async () => {
+    const ns = 'souverain-controle';
+    const nom = 'souverain-controle-pg';
+    // Opérateur RÉEL (ADR-04) : manifeste amont figé par empreinte, images de versions.lock importées dans
+    // les nœuds (aucun registre joignable depuis un nœud).
+    execFileSync(join(R, 'infra/platform/cnpg/simulation.sh'), ['installer'], { stdio: 'ignore', timeout: 900_000 });
+    const cluster = readFileSync(join(R, 'infra/grappe/plan-de-controle.yaml'), 'utf8')
+      .split(/^---$/m)
+      .filter((t) => /^kind: Cluster$/m.test(t))
+      .join('---\n');
+    expect(cluster).toContain(nom);
+
+    interface Pod {
+      metadata: { name: string; labels: Record<string, string> };
+      spec: { nodeName: string };
+      status: { phase: string };
+    }
+    const instances = (): Pod[] =>
+      (JSON.parse(kubectl('-n', ns, 'get', 'pods', '-l', `cnpg.io/cluster=${nom}`, '-o', 'json')) as { items: Pod[] })
+        .items;
+    const prets = (): number =>
+      (
+        JSON.parse(kubectl('-n', ns, 'get', 'cluster', nom, '-o', 'json')) as {
+          status?: { readyInstances?: number };
+        }
+      ).status?.readyInstances ?? 0;
+    const primaire = (): string | undefined =>
+      instances().find((p) => p.metadata.labels['cnpg.io/instanceRole'] === 'primary')?.metadata.name;
+    const psql = (pod: string, sql: string): string =>
+      docker(
+        'exec',
+        `k3d-${NOM}-server-1`,
+        'kubectl',
+        '-n',
+        ns,
+        'exec',
+        pod,
+        '--',
+        'psql',
+        '-U',
+        'postgres',
+        '-d',
+        'app',
+        '-t',
+        '-A',
+        '-c',
+        sql,
+      );
+    const attendre = async (quoi: string, essais: number, cond: () => boolean): Promise<void> => {
+      for (let i = 0; i < essais; i++) {
+        if (cond()) return;
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+      throw new Error(`délai dépassé : ${quoi}`);
+    };
+
+    try {
+      kubectl('delete', 'namespace', ns, '--ignore-not-found', '--wait=true', '--timeout=300s');
+      kubectl('create', 'namespace', ns);
+      execFileSync('docker', ['exec', '-i', `k3d-${NOM}-server-1`, 'kubectl', 'apply', '-f', '-'], { input: cluster });
+
+      // Trois instances prêtes, une par nœud (anti-affinité stricte par kubernetes.io/hostname).
+      await attendre('3 instances prêtes', 450, () => prets() === 3);
+      const trois = instances().filter((p) => p.status.phase === 'Running');
+      expect(trois).toHaveLength(3);
+      expect(new Set(trois.map((p) => p.spec.nodeName)).size).toBe(3);
+
+      // Écriture CONFIRMÉE : la grappe exige une réplique synchrone (INV-04), la confirmation vaut donc
+      // présence sur au moins deux instances.
+      const avant = primaire();
+      expect(avant).toBeTruthy();
+      const jeton = randomBytes(12).toString('hex');
+      psql(avant ?? '', 'CREATE TABLE preuve_clu18 (id int primary key, valeur text not null)');
+      psql(avant ?? '', `INSERT INTO preuve_clu18 VALUES (1, '${jeton}')`);
+      expect(psql(avant ?? '', 'SELECT valeur FROM preuve_clu18 WHERE id = 1')).toBe(jeton);
+
+      // Perte brutale du primaire (pas un arrêt ordonné) : l'opérateur promeut une réplique.
+      kubectl('-n', ns, 'delete', 'pod', avant ?? '', '--grace-period=0', '--force', '--wait=false');
+      await attendre('nouveau primaire', 300, () => {
+        const p = primaire();
+        return p !== undefined && p !== avant;
+      });
+      const apres = primaire() ?? '';
+      expect(apres).not.toBe(avant);
+
+      // L'écriture confirmée avant la panne est relue sur le nouveau primaire.
+      await attendre('nouveau primaire accessible', 150, () => {
+        try {
+          psql(apres, 'SELECT 1');
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      expect(psql(apres, 'SELECT valeur FROM preuve_clu18 WHERE id = 1')).toBe(jeton);
+
+      // La grappe se reconstitue : les trois instances redeviennent prêtes.
+      await attendre('3 instances prêtes après bascule', 450, () => prets() === 3);
+      expect(new Set(instances().map((p) => p.spec.nodeName)).size).toBe(3);
+    } finally {
+      kubectl('delete', 'namespace', ns, '--wait=false');
+    }
+  }, 2_700_000);
+
   it('CLU-18 et SEC-11 : les images tierces du plan de contrôle sont figées par l’empreinte de versions.lock', () => {
     const lock = readFileSync(join(R, 'versions.lock'), 'utf8');
     const empreintes = new Map(

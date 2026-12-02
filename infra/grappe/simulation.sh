@@ -20,6 +20,10 @@ SYSTEME=(
   "mirror.gcr.io/rancher/mirrored-coredns-coredns:1.14.7@sha256:7efd3c635b03efd68c4e8398fc45f0d993d0e9ab016f72c1cefb0fd6d01aa286=docker.io/rancher/mirrored-coredns-coredns:1.14.7"
   "mirror.gcr.io/rancher/local-path-provisioner:v0.0.37@sha256:e757967a5ec338f6a9b371c5a9688bedaa8c3578ea3dd4db329ea0084be0a86f=docker.io/rancher/local-path-provisioner:v0.0.37"
   "mirror.gcr.io/rancher/mirrored-metrics-server:v0.9.0@sha256:d9862115e7c7881280d3d75ca26bda8ffc0fc213315979575bf23ce9826205c0=docker.io/rancher/mirrored-metrics-server:v0.9.0"
+  # Pod auxiliaire du fournisseur de volumes local-path (kube-system/local-path-config) : sans cette image
+  # sur le nœud, aucun volume n'est créé (« create process timeout ») et toute demande de volume reste en
+  # attente — ce qui bloque la grappe PostgreSQL dédiée du plan de contrôle (CLU-18).
+  "mirror.gcr.io/rancher/mirrored-library-busybox:1.37.0@sha256:101b4afd76732482eff9b95cae5f94bcf295e521fbec4e01b69c5421f3f3f3e5=docker.io/rancher/mirrored-library-busybox:1.37.0"
 )
 # Les nœuds n'atteignent pas Docker Hub : les images (bac à sable, essai), figées par empreinte, sont importées
 # depuis le miroir (idempotent). « k3d image import » se dit réussi sans rien importer ici : import par ctr, vérifié.

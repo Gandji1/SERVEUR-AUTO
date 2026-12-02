@@ -47,5 +47,10 @@ spec:
   instances: 3
   imageName: ghcr.io/cloudnative-pg/postgresql:18.6@sha256:899d3ed526b659d77935dde0e6bf2d69dbbf17d3d8c6486ca8cfd04bd3c18533
   primaryUpdateStrategy: unsupervised
+  # INV-04 : une réplique confirmée parmi deux avant de confirmer l'écriture ; sans elle, les écritures
+  # s'interrompent au lieu d'être perdues à la bascule (même règle que la grappe mutualisée, DAT-03).
+  postgresql:
+    synchronous: { method: any, number: 1, dataDurability: required }
+    parameters: { password_encryption: scram-sha-256, timezone: UTC }
   storage: { size: 20Gi }
   affinity: { enablePodAntiAffinity: true, topologyKey: kubernetes.io/hostname, podAntiAffinityType: required }
