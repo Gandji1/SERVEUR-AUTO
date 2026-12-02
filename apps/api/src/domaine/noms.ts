@@ -207,3 +207,228 @@ export async function avancerEcheances(c: Client, x: Contexte, limite = 500): Pr
   }
   return faits;
 }
+
+/* ------------------------------------------------------------------------------------------------------
+ * Sous-domaines et enregistrements (DNS-08, DNS-09, DNS-10), transferts (DNS-07), extensions (DNS-01).
+ * ---------------------------------------------------------------------------------------------------- */
+
+export type TypeEnregistrement = 'A' | 'AAAA' | 'CNAME' | 'MX' | 'TXT';
+
+export interface Enregistrement {
+  readonly id: string;
+  readonly nom_id: string;
+  readonly sous_domaine: string;
+  readonly type: TypeEnregistrement;
+  readonly valeur: string;
+  readonly priorite: number | null;
+  readonly ttl: number;
+}
+
+/** Types que la plateforme gère elle-même : un locataire ne les écrit jamais (DNS-08). */
+export const TYPES_PLATEFORME = ['SOA', 'NS'] as const;
+
+/**
+ * DNS-09 : un locataire n'écrit que sous SES noms. Le titulaire attendu est comparé à celui du nom, sous
+ * verrou : un transfert concurrent ne peut pas glisser entre le contrôle et l'écriture.
+ */
+async function nomDuTitulaire(c: Client, nomId: string, titulaireId: string): Promise<Nom> {
+  const n = (await c.query<Nom>('SELECT * FROM noms WHERE id = $1 FOR SHARE', [nomId])).rows[0];
+  if (n === undefined) throw new ErreurMetier('NAME_NOT_FOUND', 404, 'nom introuvable');
+  if (n.titulaire_id !== titulaireId)
+    throw new ErreurMetier('NAME_NOT_OWNED', 403, 'ce nom n’appartient pas à ce locataire');
+  return n;
+}
+
+/**
+ * Écrit un enregistrement. Les contrôles qui portent sur plusieurs lignes (exclusivité du CNAME, boucles,
+ * quota) sont faits par la base dans un déclencheur ; ils ne sont sûrs que si la transaction est
+ * SÉRIALISABLE (E-21 §4), ce que l'appelant doit garantir — `ajouterEnregistrementSerialisable` le fait.
+ */
+export async function ajouterEnregistrement(
+  c: Client,
+  x: Contexte,
+  titulaireId: string,
+  e: {
+    readonly nomId: string;
+    readonly sousDomaine?: string;
+    readonly type: TypeEnregistrement;
+    readonly valeur: string;
+    readonly priorite?: number;
+    readonly ttl?: number;
+  },
+): Promise<Enregistrement> {
+  if ((TYPES_PLATEFORME as readonly string[]).includes(e.type))
+    throw new ErreurMetier('RECORD_TYPE_RESERVED', 422, `${e.type} est géré par la plateforme (DNS-08)`);
+  const n = await nomDuTitulaire(c, e.nomId, titulaireId);
+  const r = await c
+    .query<Enregistrement>(
+      `INSERT INTO enregistrements_dns (nom_id, sous_domaine, type, valeur, priorite, ttl)
+         VALUES ($1, $2, $3, $4, $5, coalesce($6, 300)) RETURNING *`,
+      [e.nomId, e.sousDomaine ?? '', e.type, e.valeur, e.priorite ?? null, e.ttl ?? null],
+    )
+    .catch((err: unknown) => {
+      const { code, constraint, message } = err as { code?: string; constraint?: string; message?: string };
+      // Les refus de DNS-09 sont des erreurs métier, pas des pannes : l'appelant doit pouvoir les montrer.
+      if (code === '23514' || code === '23505' || code === '23000')
+        throw new ErreurMetier('RECORD_INVALID', 422, `enregistrement refusé : ${constraint ?? message ?? code}`);
+      throw err;
+    });
+  const l = r.rows[0];
+  if (l === undefined) throw new Error('enregistrement non écrit');
+  await enregistrerEvenement(c, {
+    agregatType: 'nom',
+    agregatId: n.id,
+    version: Number(n.version) + 1,
+    type: 'nom.enregistrement_ajoute',
+    donnees: { type: e.type, sousDomaine: e.sousDomaine ?? '' },
+    correlation: x.correlation,
+  });
+  await c.query('UPDATE noms SET version = version + 1 WHERE id = $1', [n.id]);
+  await auditer(c, { auteur: x.auteur, action: 'nom.enregistrement_ajoute', ressource: `nom/${n.id}` });
+  return l;
+}
+
+/**
+ * DNS-07 : demande de transfert. L'accord des deux parties est exigé — la demande ne transfère rien, elle
+ * met le nom en attente ; seule l'acceptation par la partie receveuse attribue le nom et change sa
+ * génération, ce qui renouvelle certificats et accès (E-15).
+ */
+export async function demanderTransfert(
+  c: Client,
+  x: Contexte,
+  nomId: string,
+  deTitulaireId: string,
+  versTitulaireId: string,
+): Promise<string> {
+  const n = await nomDuTitulaire(c, nomId, deTitulaireId);
+  if (deTitulaireId === versTitulaireId)
+    throw new ErreurMetier('TRANSFER_SAME_PARTY', 422, 'les deux parties sont identiques');
+  await changerNom(c, x, n.id, 'demander_transfert');
+  const r = await c
+    .query<{ id: string }>(
+      'INSERT INTO transferts_noms (nom_id, de_titulaire_id, vers_titulaire_id) VALUES ($1, $2, $3) RETURNING id',
+      [nomId, deTitulaireId, versTitulaireId],
+    )
+    .catch((e: unknown) => {
+      if ((e as { constraint?: string }).constraint === 'transfert_un_seul_en_cours')
+        throw new ErreurMetier('TRANSFER_PENDING', 409, 'un transfert est déjà en cours pour ce nom');
+      throw e;
+    });
+  return r.rows[0]?.id ?? '';
+}
+
+/** DNS-07 : acceptation par la partie RECEVEUSE, et par elle seule. */
+export async function accepterTransfert(
+  c: Client,
+  x: Contexte,
+  transfertId: string,
+  parTitulaireId: string,
+): Promise<Nom> {
+  const t = (
+    await c.query<{ nom_id: string; vers_titulaire_id: string; etat: string }>(
+      'SELECT nom_id, vers_titulaire_id, etat FROM transferts_noms WHERE id = $1 FOR UPDATE',
+      [transfertId],
+    )
+  ).rows[0];
+  if (t === undefined) throw new ErreurMetier('TRANSFER_NOT_FOUND', 404, 'transfert introuvable');
+  if (t.etat !== 'DEMANDE') throw new ErreurMetier('TRANSFER_CLOSED', 409, 'transfert déjà tranché');
+  if (t.vers_titulaire_id !== parTitulaireId)
+    throw new ErreurMetier('TRANSFER_OTHER_PARTY', 403, 'seule la partie receveuse accepte un transfert');
+  await c.query("UPDATE transferts_noms SET etat = 'ACCEPTE', tranche_le = now() WHERE id = $1", [transfertId]);
+  return changerNom(c, x, t.nom_id, 'accepter_transfert', { titulaireId: t.vers_titulaire_id });
+}
+
+/** DNS-07 : refus par la partie receveuse — le nom revient à son titulaire, sans changer de génération. */
+export async function refuserTransfert(
+  c: Client,
+  x: Contexte,
+  transfertId: string,
+  parTitulaireId: string,
+): Promise<Nom> {
+  const t = (
+    await c.query<{ nom_id: string; vers_titulaire_id: string; etat: string }>(
+      'SELECT nom_id, vers_titulaire_id, etat FROM transferts_noms WHERE id = $1 FOR UPDATE',
+      [transfertId],
+    )
+  ).rows[0];
+  if (t === undefined) throw new ErreurMetier('TRANSFER_NOT_FOUND', 404, 'transfert introuvable');
+  if (t.vers_titulaire_id !== parTitulaireId)
+    throw new ErreurMetier('TRANSFER_OTHER_PARTY', 403, 'seule la partie receveuse refuse un transfert');
+  await c.query("UPDATE transferts_noms SET etat = 'REFUSE', tranche_le = now() WHERE id = $1", [transfertId]);
+  return changerNom(c, x, t.nom_id, 'refuser_transfert');
+}
+
+/**
+ * DNS-07 : acte d'office du super-administrateur. Sans motif écrit, la base refuse l'acte — ce n'est pas une
+ * consigne mais une contrainte. La génération change, donc certificats et accès sont renouvelés.
+ */
+export async function transfererDOffice(
+  c: Client,
+  x: Contexte,
+  nomId: string,
+  versTitulaireId: string,
+  motif: string,
+  role: string,
+): Promise<Nom> {
+  if (motif.trim().length < 10)
+    throw new ErreurMetier('TRANSFER_REASON_REQUIRED', 422, 'un acte d’office exige un motif écrit');
+  const n = (await c.query<Nom>('SELECT * FROM noms WHERE id = $1 FOR UPDATE', [nomId])).rows[0];
+  if (n === undefined) throw new ErreurMetier('NAME_NOT_FOUND', 404, 'nom introuvable');
+  if (n.titulaire_id === null) throw new ErreurMetier('NAME_NOT_ASSIGNED', 409, 'nom sans titulaire');
+  await c
+    .query(
+      `INSERT INTO transferts_noms (nom_id, de_titulaire_id, vers_titulaire_id, etat, motif, tranche_le)
+         VALUES ($1, $2, $3, 'OFFICE', $4, now())`,
+      [nomId, n.titulaire_id, versTitulaireId, motif],
+    )
+    .catch((e: unknown) => {
+      if ((e as { constraint?: string }).constraint === 'transfert_office_motive')
+        throw new ErreurMetier('TRANSFER_REASON_REQUIRED', 422, 'un acte d’office exige un motif écrit');
+      throw e;
+    });
+  return changerNom(c, x, nomId, 'transferer_d_office', { titulaireId: versTitulaireId, motif, role });
+}
+
+/**
+ * DNS-01 : la liste des extensions est une donnée de configuration, chargée depuis un fichier dont
+ * l'empreinte est contrôlée ; aucune extension n'est codée en dur. Le fichier altéré sans son empreinte est
+ * refusé. La SIGNATURE du fichier (par opposition à son empreinte) relève de la chaîne de configuration
+ * signée du client (CLI-12, lot L4) et de la cérémonie des clés : non vérifié ici.
+ */
+export async function chargerExtensions(
+  c: Client,
+  x: Contexte,
+  configuration: {
+    readonly extensions: readonly string[];
+    readonly empreinte: string;
+    readonly empreinteAttendue: string;
+  },
+  creePar: string,
+): Promise<number> {
+  if (configuration.empreinte !== configuration.empreinteAttendue)
+    throw new ErreurMetier('CONFIG_FINGERPRINT_MISMATCH', 422, 'configuration des extensions altérée');
+  let ecrites = 0;
+  for (const nom of configuration.extensions) {
+    const r = await c.query<{ id: string }>(
+      'INSERT INTO extensions (nom, cree_par) VALUES ($1, $2) ON CONFLICT (nom) DO NOTHING RETURNING id',
+      [nom, creePar],
+    );
+    const id = r.rows[0]?.id;
+    if (id === undefined) continue;
+    await enregistrerEvenement(c, {
+      agregatType: 'extension',
+      agregatId: id,
+      version: 1,
+      type: 'extension.creee',
+      donnees: { nom, origine: 'configuration' },
+      correlation: x.correlation,
+    });
+    ecrites += 1;
+  }
+  await c.query(
+    `INSERT INTO configuration_extensions (empreinte, charge_par) VALUES ($1, $2)
+       ON CONFLICT (unique_ligne) DO UPDATE SET empreinte = $1, charge_par = $2, charge_le = now()`,
+    [configuration.empreinte, x.auteur],
+  );
+  return ecrites;
+}

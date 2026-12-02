@@ -3,14 +3,22 @@
  * sous concurrence réelle (DNS-06), fonctions du cycle de vie (DNS-04), durées paramétrables et transitions
  * journalisées (DNS-05), et instance unique en écriture dans la région mère (CLU-02).
  */
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MACHINES } from '../../contracts/src/index.js';
 import { transaction } from '../../apps/api/src/donnees/base.js';
 import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
 import {
+  accepterTransfert,
+  ajouterEnregistrement,
   attribuer,
+  chargerExtensions,
+  demanderTransfert,
+  transfererDOffice,
+  TYPES_PLATEFORME,
   avancerEcheances,
   changerNom,
   disponible,
@@ -198,5 +206,272 @@ describe('T2-01 — registre des noms', () => {
     // Et dans la région mère, la même écriture passe.
     const n: Nom = await transaction(pool, (x) => reserver(x, ctx(), e, extensionId));
     expect(n.etat).toBe('RESERVE');
+  });
+});
+
+describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
+  const actifPourTitulaire = async (titulaire = titulaireId): Promise<Nom> =>
+    transaction(pool, async (c) => {
+      const n = await reserver(c, ctx(), etiquette(), extensionId);
+      return attribuer(c, ctx(), n.id, titulaire);
+    });
+
+  it('DNS-08 : types A, AAAA, CNAME, MX, TXT acceptés ; SOA et NS sont refusés, la plateforme les gère', async () => {
+    const n = await actifPourTitulaire();
+    const ajouts: [string, Record<string, unknown>][] = [
+      ['A', { sousDomaine: 'a', type: 'A', valeur: '10.70.1.11' }],
+      ['AAAA', { sousDomaine: 'b', type: 'AAAA', valeur: 'fd70:5a1b:c3d4:70::1' }],
+      ['CNAME', { sousDomaine: 'c', type: 'CNAME', valeur: 'cible.exemple.bni' }],
+      ['MX', { sousDomaine: '', type: 'MX', valeur: 'courriel.exemple.bni', priorite: 10 }],
+      ['TXT', { sousDomaine: '', type: 'TXT', valeur: 'v=spf1 -all' }],
+    ];
+    for (const [nomType, e] of ajouts) {
+      const r = await transaction(pool, (c) =>
+        ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, ...e } as never),
+      );
+      expect(r.type, nomType).toBe(nomType);
+    }
+    for (const type of TYPES_PLATEFORME) {
+      await expect(
+        transaction(pool, (c) =>
+          ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, sousDomaine: 'z', type, valeur: 'x' } as never),
+        ),
+      ).rejects.toMatchObject({ code: 'RECORD_TYPE_RESERVED' });
+    }
+  });
+
+  it('DNS-09 : adresse invalide, CNAME à l’apex, MX vers une adresse, durée de vie hors bornes — tous refusés', async () => {
+    const n = await actifPourTitulaire();
+    const refus: [string, Record<string, unknown>][] = [
+      ['adresse A invalide', { sousDomaine: 'x1', type: 'A', valeur: '999.1.1.1' }],
+      ['adresse AAAA invalide', { sousDomaine: 'x2', type: 'AAAA', valeur: 'pas-une-adresse' }],
+      ['CNAME à l’apex', { sousDomaine: '', type: 'CNAME', valeur: 'ailleurs.exemple.bni' }],
+      ['MX vers une adresse', { sousDomaine: 'x3', type: 'MX', valeur: '10.70.1.11', priorite: 10 }],
+      ['MX sans priorité', { sousDomaine: 'x4', type: 'MX', valeur: 'courriel.exemple.bni' }],
+      ['durée de vie trop courte', { sousDomaine: 'x5', type: 'A', valeur: '10.70.1.11', ttl: 10 }],
+      ['durée de vie trop longue', { sousDomaine: 'x6', type: 'A', valeur: '10.70.1.11', ttl: 90_000 }],
+    ];
+    for (const [quoi, e] of refus) {
+      await expect(
+        transaction(pool, (c) => ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, ...e } as never)),
+        quoi,
+      ).rejects.toMatchObject({ code: 'RECORD_INVALID', statut: 422 });
+    }
+  });
+
+  it('DNS-09 : le CNAME est exclusif sur son sous-domaine, dans les deux sens', async () => {
+    const n = await actifPourTitulaire();
+    await transaction(pool, (c) =>
+      ajouterEnregistrement(c, ctx(), titulaireId, {
+        nomId: n.id,
+        sousDomaine: 'w',
+        type: 'CNAME',
+        valeur: 'ailleurs.exemple.bni',
+      }),
+    );
+    await expect(
+      transaction(pool, (c) =>
+        ajouterEnregistrement(c, ctx(), titulaireId, {
+          nomId: n.id,
+          sousDomaine: 'w',
+          type: 'A',
+          valeur: '10.70.1.11',
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'RECORD_INVALID' });
+    const m = await actifPourTitulaire();
+    await transaction(pool, (c) =>
+      ajouterEnregistrement(c, ctx(), titulaireId, { nomId: m.id, sousDomaine: 'w', type: 'A', valeur: '10.70.1.11' }),
+    );
+    await expect(
+      transaction(pool, (c) =>
+        ajouterEnregistrement(c, ctx(), titulaireId, {
+          nomId: m.id,
+          sousDomaine: 'w',
+          type: 'CNAME',
+          valeur: 'ailleurs.exemple.bni',
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'RECORD_INVALID' });
+  });
+
+  it('DNS-09 : aucune boucle — un CNAME qui se désigne lui-même est refusé', async () => {
+    const n = await actifPourTitulaire();
+    const x = await pool.query<{ nom: string }>(
+      'SELECT n.etiquette || $2 || x.nom AS nom FROM noms n JOIN extensions x ON x.id = n.extension_id WHERE n.id = $1',
+      [n.id, '.'],
+    );
+    const fqdn = `boucle.${x.rows[0]?.nom ?? ''}`;
+    await expect(
+      transaction(pool, (c) =>
+        ajouterEnregistrement(c, ctx(), titulaireId, {
+          nomId: n.id,
+          sousDomaine: 'boucle',
+          type: 'CNAME',
+          valeur: fqdn,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'RECORD_INVALID' });
+  });
+
+  it('DNS-09 : un locataire n’écrit que sous SES noms', async () => {
+    const autre = await transaction(pool, (c) =>
+      creerOrganisation(c, ctx(), `o${randomBytes(5).toString('hex')}`, 'Autre'),
+    );
+    const n = await actifPourTitulaire();
+    await expect(
+      transaction(pool, (c) =>
+        ajouterEnregistrement(c, ctx(), autre, { nomId: n.id, sousDomaine: 'vol', type: 'A', valeur: '10.70.1.11' }),
+      ),
+    ).rejects.toMatchObject({ code: 'NAME_NOT_OWNED', statut: 403 });
+  });
+
+  it('DNS-08 : le quota de sous-domaines est appliqué, et il est paramétrable', async () => {
+    const n = await actifPourTitulaire();
+    await b.proprietaire.query("UPDATE quotas_registre SET valeur = 2 WHERE cle = 'sous_domaines'");
+    try {
+      for (const s of ['q1', 'q2']) {
+        await transaction(pool, (c) =>
+          ajouterEnregistrement(c, ctx(), titulaireId, {
+            nomId: n.id,
+            sousDomaine: s,
+            type: 'A',
+            valeur: '10.70.1.11',
+          }),
+        );
+      }
+      await expect(
+        transaction(pool, (c) =>
+          ajouterEnregistrement(c, ctx(), titulaireId, {
+            nomId: n.id,
+            sousDomaine: 'q3',
+            type: 'A',
+            valeur: '10.70.1.11',
+          }),
+        ),
+      ).rejects.toMatchObject({ code: 'RECORD_INVALID' });
+    } finally {
+      await b.proprietaire.query("UPDATE quotas_registre SET valeur = 500 WHERE cle = 'sous_domaines'");
+    }
+  });
+
+  it('DNS-10 : un MX est un enregistrement, pas une boîte — aucune messagerie n’est créée', async () => {
+    const n = await actifPourTitulaire();
+    await transaction(pool, (c) =>
+      ajouterEnregistrement(c, ctx(), titulaireId, {
+        nomId: n.id,
+        sousDomaine: '',
+        type: 'MX',
+        valeur: 'relais.exemple.bni',
+        priorite: 10,
+      }),
+    );
+    // Le registre ne porte aucune table de boîtes : l'hébergement de courriel est hors périmètre (§2.3).
+    const tables = await pool.query<{ t: string }>(
+      `SELECT table_name AS t FROM information_schema.tables WHERE table_schema = 'public'
+         AND (table_name LIKE '%boite%' OR table_name LIKE '%mailbox%' OR table_name LIKE '%courriel%')`,
+    );
+    expect(tables.rows.map((r) => r.t)).toEqual([]);
+  });
+
+  it('DNS-07 : un transfert exige l’accord des deux parties ; la partie cédante ne décide pas seule', async () => {
+    const receveur = await transaction(pool, (c) =>
+      creerOrganisation(c, ctx(), `o${randomBytes(5).toString('hex')}`, 'Receveur'),
+    );
+    const n = await actifPourTitulaire();
+    const t = await transaction(pool, (c) => demanderTransfert(c, ctx(), n.id, titulaireId, receveur));
+    const enAttente = await pool.query<{ etat: string; titulaire_id: string }>(
+      'SELECT etat, titulaire_id FROM noms WHERE id = $1',
+      [n.id],
+    );
+    // La demande ne transfère rien : le nom reste au cédant tant que l'autre partie n'a pas accepté.
+    expect(enAttente.rows[0]?.etat).toBe('TRANSFERT_EN_ATTENTE');
+    expect(enAttente.rows[0]?.titulaire_id).toBe(titulaireId);
+    // Le cédant ne peut pas accepter à la place du receveur.
+    await expect(transaction(pool, (c) => accepterTransfert(c, ctx(), t, titulaireId))).rejects.toMatchObject({
+      code: 'TRANSFER_OTHER_PARTY',
+      statut: 403,
+    });
+    const apres = await transaction(pool, (c) => accepterTransfert(c, ctx(), t, receveur));
+    expect(apres.titulaire_id).toBe(receveur);
+    expect(apres.etat).toBe('ACTIF');
+    // E-15 : la génération change, donc certificats et accès émis avant ne valent plus rien.
+    expect(apres.generation).toBe(2);
+  });
+
+  it('DNS-07 : l’acte d’office du super-administrateur exige un rôle ET un motif écrit', async () => {
+    const receveur = await transaction(pool, (c) =>
+      creerOrganisation(c, ctx(), `o${randomBytes(5).toString('hex')}`, 'Office'),
+    );
+    const n = await actifPourTitulaire();
+    await expect(
+      transaction(pool, (c) =>
+        transfererDOffice(c, ctx(), n.id, receveur, 'décision de justice du 2026-12-02', 'administrateur'),
+      ),
+    ).rejects.toMatchObject({ code: 'ROLE_REQUIRED', statut: 403 });
+    await expect(
+      transaction(pool, (c) => transfererDOffice(c, ctx(), n.id, receveur, 'court', 'super_administrateur')),
+    ).rejects.toMatchObject({ code: 'TRANSFER_REASON_REQUIRED' });
+    const apres = await transaction(pool, (c) =>
+      transfererDOffice(c, ctx(), n.id, receveur, 'décision de justice du 2026-12-02', 'super_administrateur'),
+    );
+    expect(apres.titulaire_id).toBe(receveur);
+    expect(apres.generation).toBe(2);
+    const t = await pool.query<{ etat: string; motif: string }>(
+      'SELECT etat, motif FROM transferts_noms WHERE nom_id = $1',
+      [n.id],
+    );
+    expect(t.rows[0]).toEqual({ etat: 'OFFICE', motif: 'décision de justice du 2026-12-02' });
+  });
+
+  it('DNS-01 : la liste des extensions est chargée depuis une configuration, et une configuration altérée est refusée', async () => {
+    const creePar =
+      (await pool.query<{ id: string }>('SELECT cree_par AS id FROM extensions LIMIT 1')).rows[0]?.id ?? '';
+    const extensions = [`y${randomBytes(4).toString('hex')}`, `y${randomBytes(4).toString('hex')}`];
+    await expect(
+      transaction(pool, (c) =>
+        chargerExtensions(
+          c,
+          ctx(),
+          { extensions, empreinte: 'a'.repeat(64), empreinteAttendue: 'b'.repeat(64) },
+          creePar,
+        ),
+      ),
+    ).rejects.toMatchObject({ code: 'CONFIG_FINGERPRINT_MISMATCH' });
+    const empreinte = createHash('sha256').update(extensions.join('\n')).digest('hex');
+    const n = await transaction(pool, (c) =>
+      chargerExtensions(c, ctx(), { extensions, empreinte, empreinteAttendue: empreinte }, creePar),
+    );
+    expect(n).toBe(2);
+    const trace = await pool.query<{ empreinte: string }>('SELECT empreinte FROM configuration_extensions');
+    expect(trace.rows[0]?.empreinte).toBe(empreinte);
+  });
+
+  it('DNS-01 : aucune extension n’est codée en dur dans le produit', () => {
+    // Le périmètre est le code qui DÉCIDE : l'API et les contrats. Les jeux de démonstration de l'interface
+    // montrent des noms d'exemple, ils ne servent jamais de liste d'extensions.
+    const source = execFileSync('git', ['ls-files', 'apps/api/src', 'contracts/src'], {
+      cwd: new URL('../../', import.meta.url).pathname,
+      encoding: 'utf8',
+    })
+      .split('\n')
+      .filter((f) => f.endsWith('.ts') || f.endsWith('.tsx'));
+    const fautifs: string[] = [];
+    for (const f of source) {
+      const lignes = readFileSync(new URL(`../../${f}`, import.meta.url).pathname, 'utf8').split('\n');
+      for (const [i, brute] of lignes.entries()) {
+        // Hors commentaires : citer « .bni » dans une explication n'est pas coder une extension en dur.
+        const ligne = brute.replace(/\/\/.*$/, '').trim();
+        if (ligne.startsWith('*') || ligne.startsWith('/*')) continue;
+        // Les chaînes sont extraites d'abord : « req.souverain » n'est pas une chaîne, et la fin d'une
+        // chaîne ne doit pas être prise pour son début.
+        const chaines = ligne.match(/'[^']*'|"[^"]*"|`[^`]*`/g) ?? [];
+        for (const ext of ['bni', 'afriq', 'zeta', 'souverain']) {
+          const motif = new RegExp(`\\.${ext}\\b`);
+          if (chaines.some((ch) => motif.test(ch))) fautifs.push(`${f}:${String(i + 1)} (.${ext})`);
+        }
+      }
+    }
+    expect(fautifs).toEqual([]);
   });
 });
