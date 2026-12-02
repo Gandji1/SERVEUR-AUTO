@@ -11,7 +11,22 @@ fi
 for f in /var/run/docker.pid /var/run/containerd/containerd.pid; do
   if [ -f "$f" ] && ! kill -0 "$(cat "$f")" 2>/dev/null; then rm -f "$f"; fi
 done
-nohup dockerd >/tmp/dockerd.log 2>&1 &
+# Socket de containerd laissée par un processus disparu (redémarrage du conteneur de développement) : dockerd
+# la trouve, s'y connecte et échoue (« connection refused », ou « timeout waiting for containerd to start »).
+# Elle est retirée, puis containerd est relancé détaché — sans setsid il meurt avec la commande appelante.
+if [ -S /run/containerd/containerd.sock ] && ! pgrep -x containerd >/dev/null 2>&1; then
+  rm -f /run/containerd/containerd.sock
+fi
+if ! pgrep -x containerd >/dev/null 2>&1; then
+  setsid containerd >/tmp/containerd.log 2>&1 </dev/null &
+  for _ in $(seq 1 30); do
+    [ -S /run/containerd/containerd.sock ] && pgrep -x containerd >/dev/null 2>&1 && break
+    sleep 1
+  done
+fi
+# Un dockerd qui a perdu sa socket reste en vie sans répondre : il est arrêté avant d'en relancer un.
+if pgrep -x dockerd >/dev/null 2>&1; then pkill -x dockerd; sleep 2; fi
+setsid dockerd >/tmp/dockerd.log 2>&1 </dev/null &
 for _ in $(seq 1 30); do
   docker info >/dev/null 2>&1 && { echo "docker : démarré"; exit 0; }
   sleep 1
