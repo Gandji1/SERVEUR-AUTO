@@ -956,6 +956,99 @@ describe('T1-06 — adhésion réelle d’un nœud par jeton d’amorçage propr
     }
   }, 300_000);
 
+  it('CLU-08 : identité révoquée — le kubelet du nœud n’écrit plus rien dans la grappe et ne peut plus s’enregistrer', async () => {
+    const empreinteAc =
+      docker('exec', `k3d-${NOM}-server-0`, 'sha256sum', '/var/lib/rancher/k3s/server/tls/server-ca.crt').split(
+        ' ',
+      )[0] ?? '';
+    const g = grappeKubernetes({ ...acces, empreinteAc });
+    const noeudId = randomBytes(8).toString('hex');
+    const jeton = await g.creerJetonAmorcage(noeudId, 3600);
+    const n = `revoque-${randomBytes(2).toString('hex')}`;
+    const hote = nomNoeud(n);
+    /** Requête faite par le kubelet LUI-MÊME, avec son propre certificat (identité system:node:<hôte>). */
+    const parLeKubelet = (...a: string[]): { statut: number | null; sortie: string } => {
+      const r = spawnSync(
+        'docker',
+        ['exec', hote, 'kubectl', '--kubeconfig', '/var/lib/rancher/k3s/agent/kubelet.kubeconfig', ...a],
+        { encoding: 'utf8' },
+      );
+      return { statut: r.status, sortie: `${r.stdout}${r.stderr}` };
+    };
+    try {
+      rejoindre(n, jeton, noeudId);
+      expect(await attendre(() => present(hote), 180_000)).toBe(true);
+      await expect.poll(async () => (await g.etatNoeud(hote)).pret, { timeout: 180_000, interval: 3000 }).toBe(true);
+
+      // Avant révocation : le kubelet écrit bien sur son propre objet Node (droit normal d'un nœud).
+      const avant = parLeKubelet('annotate', 'node', hote, 'souverain.internal/essai-revocation=1', '--overwrite');
+      expect(avant.statut, `écriture du kubelet avant révocation : ${avant.sortie}`).toBe(0);
+
+      // Révocation imposée par le plan de contrôle, comme le fait le réconciliateur.
+      await g.revoquerIdentites([{ nom: hote, motif: 'quarantaine' }]);
+      expect(kubectl('-n', 'kube-system', 'get', 'configmap', 'souverain-identites-revoquees', '-o', 'json')).toContain(
+        hote,
+      );
+      // Idempotence (INV-07) : réécrire la même liste ne change pas la version de l'objet.
+      const version = (): string =>
+        kubectl(
+          '-n',
+          'kube-system',
+          'get',
+          'configmap',
+          'souverain-identites-revoquees',
+          '-o',
+          'jsonpath={.metadata.resourceVersion}',
+        );
+      const v1 = version();
+      await g.revoquerIdentites([{ nom: hote, motif: 'quarantaine' }]);
+      expect(version(), 'la liste a été réécrite alors qu’elle était déjà bonne').toBe(v1);
+
+      // Après révocation : la MÊME écriture est refusée par le plan de contrôle, certificat valide ou non.
+      // Si elle reste admise, la cause est d'abord à chercher dans l'environnement : le serveur d'API lit la
+      // liste par un informateur, qui se périme sur cet hôte (limite inotify, cgroup v1) ; redémarrer les
+      // trois serveurs un par un, en attendant chaque fois qu'ils soient Ready, le rétablit (constat du
+      // 2026-12-02). Une politique sans paramètre continue, elle, de refuser : c'est le signe du défaut.
+      await expect
+        .poll(
+          () => parLeKubelet('annotate', 'node', hote, 'souverain.internal/essai-revocation=2', '--overwrite').statut,
+          {
+            timeout: 60_000,
+            interval: 2000,
+          },
+        )
+        .not.toBe(0);
+      const refus = parLeKubelet('annotate', 'node', hote, 'souverain.internal/essai-revocation=3', '--overwrite');
+      expect(refus.sortie).toContain('identité révoquée');
+
+      // Et il ne peut plus se réenregistrer : son objet Node retiré, il ne revient pas.
+      await g.retirerNoeud(hote);
+      expect(await attendre(() => !present(hote), 60_000)).toBe(true);
+      // Secret exposé renouvelé : le mot de passe de nœud k3s, qui permet de reprendre ce nom d'hôte, a
+      // disparu avec le nœud (le jeton d'amorçage l'est déjà, usage unique).
+      expect(
+        kubectl('-n', 'kube-system', 'get', 'secrets', '-o', 'name').includes(`${hote}.node-password.k3s`),
+        'le mot de passe de nœud survit au retrait',
+      ).toBe(false);
+      const revenu = await attendre(() => present(hote), 60_000);
+      expect(revenu, 'un nœud révoqué s’est réenregistré').toBe(false);
+    } finally {
+      // La grappe est partagée : la liste est rendue vide, le conteneur et l'objet Node sont retirés.
+      await g.revoquerIdentites([]).catch(() => undefined);
+      try {
+        k3d('node', 'delete', hote);
+      } catch {
+        /* absent */
+      }
+      try {
+        kubectl('delete', 'node', hote, '--ignore-not-found');
+      } catch {
+        /* API indisponible */
+      }
+      await g.supprimerJetonAmorcage(noeudId).catch(() => undefined);
+    }
+  }, 600_000);
+
   it('E-20 : aucun DaemonSet ne tolère la teinte de non-admission (aucun secret sur un nœud non admis)', () => {
     const ds = JSON.parse(kubectl('get', 'daemonsets', '-A', '-o', 'json')) as {
       items: {

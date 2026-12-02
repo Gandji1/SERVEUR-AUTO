@@ -46,6 +46,14 @@ admission() {
   exemptes=$(noeuds | sed 's/^/"system:node:/; s/$/"/' | paste -sd, -)
   sed "s|@EXEMPTES@|[$exemptes]|" infra/grappe/admission-noeuds.yaml |
     docker exec -i "k3d-$NOM-server-0" kubectl apply -f - >/dev/null
+  # CLU-08 : la politique de révocation est toujours appliquée ; la liste elle-même n'est CRÉÉE que si elle
+  # manque. L'appliquer la viderait, et une réinstallation effacerait silencieusement les révocations en
+  # cours — le plan de contrôle est le seul à écrire son contenu, à chaque cycle de réconciliation.
+  awk '/^---$/ { d = 1 } d' infra/grappe/identites-revoquees.yaml |
+    docker exec -i "k3d-$NOM-server-0" kubectl apply -f - >/dev/null
+  docker exec "k3d-$NOM-server-0" kubectl -n kube-system get configmap souverain-identites-revoquees >/dev/null 2>&1 ||
+    awk '/^---$/ { exit } { print }' infra/grappe/identites-revoquees.yaml |
+    docker exec -i "k3d-$NOM-server-0" kubectl create -f - >/dev/null
 }
 # CLU-13 : adresse virtuelle de l'API portée par keepalived, un par serveur (même espace réseau que le serveur).
 SOUS_RESEAU=172.28.0.0/16

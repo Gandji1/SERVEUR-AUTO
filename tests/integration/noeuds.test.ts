@@ -25,6 +25,9 @@ function grappeMemoire() {
   const noeuds = new Map<string, { pret: boolean; noeudId?: string; teinte: boolean }>();
   const retires: string[] = [];
   const panne = { active: false };
+  /** CLU-08 : liste de révocation telle que la grappe la porte, et l'historique des écritures. */
+  const revoquees = new Map<string, string>();
+  const ecrituresRevocation: string[][] = [];
   const porte: PorteGrappe = {
     creerJetonAmorcage(noeudId) {
       const j = `K10${'a'.repeat(64)}::${randomBytes(3).toString('hex')}.${randomBytes(8).toString('hex')}`;
@@ -63,8 +66,15 @@ function grappeMemoire() {
       noeuds.delete(nom);
       return Promise.resolve();
     },
+    revoquerIdentites(liste) {
+      // La grappe reçoit la liste ENTIÈRE : elle la remplace, elle ne la complète pas.
+      revoquees.clear();
+      for (const r of liste) revoquees.set(r.nom, r.motif);
+      ecrituresRevocation.push([...revoquees.keys()].sort());
+      return Promise.resolve();
+    },
   };
-  return { porte, jetons, noeuds, retires, panne };
+  return { porte, jetons, noeuds, retires, panne, revoquees, ecrituresRevocation };
 }
 
 let b: Banc;
@@ -299,6 +309,34 @@ describe('CLU-07 et CLU-08 — signal de vie, injoignable, quarantaine', () => {
       [n.id],
     );
     expect((ancien.rows[0] as { consomme_le: Date | null }).consomme_le).not.toBeNull();
+  });
+
+  it('CLU-08 : l’identité d’un nœud en quarantaine est imposée à la grappe, retirée à la réhabilitation, et la liste n’est réécrite qu’au changement', async () => {
+    await b.viderDebit();
+    const n = await actif('poly-21');
+    // Sans signal de vie, le cycle suivant le déclarerait injoignable puis en quarantaine : l'essai porte sur
+    // la révocation, pas sur la perte de signal.
+    await requete(b.serveur, 'POST', '/api/v1/agent/signal', { jeton: n.agent, corps: {} });
+    await reconcilierNoeuds(b.pool, g.porte);
+    expect(g.revoquees.has('poly-21'), 'un nœud actif n’est pas révoqué').toBe(false);
+
+    expect(await agir(n.id, 'mettre_en_quarantaine', { motif: 'machine volée' })).toBe('REUSSIE');
+    await reconcilierNoeuds(b.pool, g.porte);
+    expect(g.revoquees.get('poly-21')).toBe('quarantaine');
+
+    // La liste est REMPLACÉE, jamais complétée : chaque écriture porte toute la liste, donc une
+    // réhabilitation suffit à rendre l’identité de nouveau admissible.
+    const derniere = g.ecrituresRevocation.at(-1) ?? [];
+    expect(derniere).toContain('poly-21');
+    expect(await agir(n.id, 'reinstaller')).toBe('REUSSIE');
+    await reconcilierNoeuds(b.pool, g.porte);
+    expect(g.revoquees.has('poly-21'), 'réhabilité, le nœud reste révoqué').toBe(false);
+
+    // Idempotence (INV-07) : deux cycles sans changement imposent exactement la même liste. Que la grappe
+    // n’écrive pas quand la liste est déjà bonne est contrôlé sur la grappe réelle (tests/grappe).
+    await reconcilierNoeuds(b.pool, g.porte);
+    const [avantDernier, dernierCycle] = g.ecrituresRevocation.slice(-2);
+    expect(dernierCycle).toEqual(avantDernier);
   });
 });
 

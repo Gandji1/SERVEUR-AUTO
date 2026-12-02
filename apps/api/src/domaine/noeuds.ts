@@ -47,6 +47,14 @@ export interface PorteGrappe {
   retirerNoeud(nomHote: string): Promise<void>;
   /** Tous les nœuds de la grappe : nom, étiquette d'identité (si présente), serveur de contrôle ou non. */
   listerNoeudsGrappe(): Promise<{ nom: string; noeudId?: string; serveur: boolean }[]>;
+  /**
+   * CLU-08 : impose à la grappe la liste ENTIÈRE des identités de nœuds révoquées (nom d'hôte et motif).
+   * Kubernetes n'a pas de liste de révocation de certificats : la politique d'admission refuse toute écriture
+   * faite par ces identités, et le retrait de l'objet Node leur ôte toute lecture (autorisateur de nœuds).
+   * La base du plan de contrôle est la source de vérité (INV-05) : la liste est réécrite, jamais complétée,
+   * donc une réhabilitation la retire.
+   */
+  revoquerIdentites(revoquees: readonly { nom: string; motif: string }[]): Promise<void>;
 }
 
 type EtatNoeud = keyof typeof MACHINES.noeud.etats;
@@ -449,6 +457,16 @@ async function reconcilier(pool: pg.Pool, grappe: PorteGrappe): Promise<{ invent
     "SELECT id FROM noeuds WHERE etat IN ('QUARANTAINE', 'RETIRE') AND adhesion_remise_le IS NOT NULL",
   );
   for (const { id } of fermes.rows) await grappe.supprimerJetonAmorcage(id);
+  // CLU-08 : identités révoquées, imposées à la grappe. La liste entière est réécrite à chaque cycle depuis
+  // la base, qui est la source de vérité (INV-05) : une réhabilitation retire l'identité de la liste. Sans
+  // elle, un kubelet qui garde son certificat se réenregistre aussitôt après chaque retrait (constat T1-06).
+  const revoques = await pool.query<{ nom_hote: string; etat: string }>(
+    `SELECT nom_hote, etat FROM noeuds
+      WHERE etat IN ('QUARANTAINE', 'RETIRE') AND nom_hote IS NOT NULL ORDER BY nom_hote`,
+  );
+  await grappe.revoquerIdentites(
+    revoques.rows.map((r) => ({ nom: r.nom_hote, motif: r.etat === 'QUARANTAINE' ? 'quarantaine' : 'retire' })),
+  );
   const perimes = await pool.query<{ id: string }>(
     `SELECT n.id FROM noeuds n LEFT JOIN signaux_noeuds s ON s.noeud_id = n.id
       WHERE n.etat IN ('ACTIF', 'CORDONNE', 'VIDANGE')

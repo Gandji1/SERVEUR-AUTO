@@ -21,6 +21,8 @@ export interface AccesKubernetes {
 
 const NS = 'kube-system';
 const nomSecret = (id: string): string => `bootstrap-token-${id}`;
+/** CLU-08 : liste de révocation lue par la politique d'admission (infra/grappe/identites-revoquees.yaml). */
+const LISTE_REVOCATION = 'souverain-identites-revoquees';
 
 export function grappeKubernetes(a: AccesKubernetes): PorteGrappe {
   const appel = (
@@ -165,6 +167,42 @@ export function grappeKubernetes(a: AccesKubernetes): PorteGrappe {
         await appel('DELETE', `/api/v1/namespaces/${NS}/secrets/${encodeURIComponent(`${nomHote}.node-password.k3s`)}`),
         [200, 404],
         'mot de passe du nœud',
+      );
+    },
+    async revoquerIdentites(revoquees) {
+      // La liste entière est réécrite : la base du plan de contrôle est la source de vérité (INV-05), donc
+      // une réhabilitation retire aussi l'identité. Remplacement (PUT) et non fusion : un PATCH de fusion
+      // n'enlèverait jamais une clé.
+      const chemin = `/api/v1/namespaces/${NS}/configmaps/${LISTE_REVOCATION}`;
+      const data = Object.fromEntries(
+        [...revoquees].sort((x, y) => x.nom.localeCompare(y.nom)).map((r) => [r.nom, r.motif]),
+      );
+      const r = await appel('GET', chemin);
+      if (r.statut === 404) {
+        exiger(
+          await appel('POST', `/api/v1/namespaces/${NS}/configmaps`, {
+            apiVersion: 'v1',
+            kind: 'ConfigMap',
+            metadata: {
+              name: LISTE_REVOCATION,
+              namespace: NS,
+              labels: { 'souverain.internal/role': 'identites-revoquees' },
+            },
+            data,
+          }),
+          [201],
+          'création de la liste de révocation',
+        );
+        return;
+      }
+      exiger(r, [200], 'lecture de la liste de révocation');
+      const actuel = JSON.parse(r.corps) as { metadata: Record<string, unknown>; data?: Record<string, string> };
+      // Rien à écrire si la liste est déjà celle attendue : la réconciliation passe à chaque cycle.
+      if (JSON.stringify(actuel.data ?? {}) === JSON.stringify(data)) return;
+      exiger(
+        await appel('PUT', chemin, { apiVersion: 'v1', kind: 'ConfigMap', metadata: actuel.metadata, data }),
+        [200],
+        'écriture de la liste de révocation',
       );
     },
   };

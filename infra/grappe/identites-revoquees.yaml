@@ -1,0 +1,59 @@
+# CLU-08 : un nœud perdu ou volé a ses identités RÉVOQUÉES. Kubernetes n'a pas de liste de révocation de
+# certificats : un kubelet qui garde le sien s'authentifie encore. La révocation est donc imposée par le plan
+# de contrôle, à deux niveaux :
+#
+#  1. ÉCRITURES — la politique ci-dessous refuse toute écriture faite par l'identité d'un nœud révoqué
+#     (`system:node:<nom d'hôte>`), quelle que soit la ressource. Le nœud ne peut donc plus se réenregistrer,
+#     ni modifier son objet Node, ni écrire quoi que ce soit : sans elle, le réconciliateur retire le nœud et
+#     le nœud revient, à chaque cycle (constat T1-06).
+#  2. LECTURES — elles ne passent pas par l'admission. Elles sont refusées par l'autorisateur de nœuds de
+#     Kubernetes dès que l'objet Node a disparu : sans objet Node, le graphe d'autorisation n'accorde plus
+#     aucun secret ni aucune configuration à cette identité. C'est le retrait du nœud (`retirerNoeud`) qui
+#     produit cet effet, et le réconciliateur le répète.
+#
+# La liste est la configuration vivante de la grappe, écrite par le plan de contrôle depuis sa base, qui
+# reste la source de vérité (INV-05) : chaque cycle de réconciliation la réécrit entièrement, donc une
+# réhabilitation la vide aussi. Une clé est un nom d'hôte (les deux-points de `system:node:` sont interdits
+# dans une clé de ConfigMap) ; sa valeur est le motif, pour l'exploitant.
+#
+# `parameterNotFoundAction: Allow` est délibéré : si la liste disparaissait, tout kubelet resterait admis.
+# L'inverse (Deny) arrêterait la grappe entière à la première erreur de déploiement.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: souverain-identites-revoquees
+  namespace: kube-system
+  labels: { 'souverain.internal/role': identites-revoquees }
+data: {}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: souverain-identites-revoquees }
+spec:
+  failurePolicy: Fail
+  paramKind: { apiVersion: v1, kind: ConfigMap }
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ['*']
+        apiVersions: ['*']
+        operations: ['*']
+        resources: ['*']
+  matchConditions:
+    # Seules les identités de kubelet sont concernées : un compte de service du plan de contrôle, lui, agit.
+    - name: kubelet
+      expression: "request.userInfo.groups.exists(g, g == 'system:nodes')"
+  validations:
+    - expression: "!params.?data.orValue({}).exists(k, request.userInfo.username == 'system:node:' + k)"
+      message: 'identité révoquée : ce nœud est en quarantaine ou retiré (CLU-08)'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: souverain-identites-revoquees }
+spec:
+  policyName: souverain-identites-revoquees
+  validationActions: [Deny]
+  paramRef:
+    name: souverain-identites-revoquees
+    namespace: kube-system
+    parameterNotFoundAction: Allow
