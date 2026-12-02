@@ -1,0 +1,61 @@
+# T1-01 — flux entrants publics admis en bordure (§5.4 du TDR). Refus par défaut : tout flux absent de
+# cette liste est refusé, en bordure comme sur chaque nœud (INF-05, SEC-01).
+#
+# Cette liste est la SOURCE unique des règles de bordure et du pare-feu de chaque nœud ; un essai vérifie
+# qu'elle correspond exactement au tableau du §5.4 et qu'aucun service interne n'y figure
+# (tests/infra/reseau.test.ts). Le balayage externe qui prouve qu'aucun autre port ne répond se fait sur le
+# banc : NON VÉRIFIÉ à ce stade.
+version: 1
+politique: refus-par-defaut
+admis:
+  - { nom: HTTPS des sites, protocoles: [tcp, udp], ports: [443], destination: passerelles }
+  - { nom: Redirection HTTP, protocoles: [tcp], ports: [80], destination: passerelles }
+  - {
+      nom: DNS chiffré du client,
+      protocoles: [tcp],
+      ports: [443, 853],
+      destination: service de résolution,
+      remarque: adresse dédiée ou relais selon le nom (DNS-18,
+      E-03),
+    }
+  - {
+      nom: DNS de la zone publique d'amorçage,
+      protocoles: [udp, tcp],
+      ports: [53],
+      destination: serveurs faisant autorité,
+      remarque: sans récursion ; limitation du débit des réponses obligatoire (E-35),
+    }
+  - {
+      nom: Appels STUN et TURN,
+      protocoles: [udp, tcp],
+      ports: [3478, 5349],
+      destination: passerelles,
+      remarque: plage UDP de relais déclarée par SVC-08 ; 5349 en TCP seulement,
+    }
+  - {
+      nom: Liaisons entre régions et sauvegarde,
+      protocoles: [udp],
+      ports: [51820],
+      destination: points de terminaison désignés,
+      remarque: WireGuard (ADR-46) ; pairs listés,
+      aucune ouverture générale,
+    }
+  - {
+      nom: Administration distante,
+      protocoles: [udp],
+      ports: [51821],
+      destination: bastion du MOA,
+      remarque: WireGuard puis SSH avec clé matérielle (INF-06) ; jamais de SSH public,
+    }
+
+# Jamais exposés au public (INF-05, SEC-01) : la liste sert d'assertion d'essai, pas de documentation.
+jamais_publics:
+  - { service: SSH, ports: [22] }
+  - { service: API Kubernetes, ports: [6443] }
+  - { service: PostgreSQL, ports: [5432] }
+  - { service: MariaDB, ports: [3306] }
+  - { service: Valkey, ports: [6379] }
+  - { service: stockage d'objets, ports: [3900, 3901, 3902, 3903] }
+  - { service: panneau de la plateforme, ports: [8443], remarque: réseau de gestion ou VPN seulement }
+  - { service: supervision, ports: [9090, 3000, 9093] }
+  - { service: miroirs internes, ports: [5000, 8080] }

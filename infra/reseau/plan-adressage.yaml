@@ -1,0 +1,92 @@
+# T1-01 — plan d'adressage documenté (INF-17), DNS et DHCP internes (INF-12, ADR-43).
+#
+# Portée : machines du MOA uniquement (INV-01). Les adresses publiques ne figurent pas ici : elles sont
+# attribuées par les deux opérateurs (D25) et notées site par site au moment du raccordement (T1-02).
+#
+# Aucune plage ne doit recouvrir les plages INTERNES de la grappe k3s (lab/banc/k3s-config.yaml) :
+#   pods 10.42.0.0/16 et fd42::/56 ; services 10.43.0.0/16 et fd43::/112.
+# Un essai le vérifie (tests/infra/reseau.test.ts). La preuve de bout en bout — attribution réelle,
+# balayage externe, bascule — se fait sur le banc : NON VÉRIFIÉ à ce stade.
+version: 1
+ula: fd70:5a1b:c3d4::/48 # préfixe local unique du MOA, un /64 par réseau logique et par site
+reserve:
+  # Plages que le plan d'adressage ne doit jamais employer.
+  - { plage: 10.42.0.0/16, motif: pods de la grappe k3s }
+  - { plage: 10.43.0.0/16, motif: services de la grappe k3s }
+  - { plage: fd42::/56, motif: pods de la grappe k3s (IPv6) }
+  - { plage: fd43::/112, motif: services de la grappe k3s (IPv6) }
+  - { plage: 172.28.0.0/16, motif: simulation k3d (infra/grappe/simulation.sh) }
+
+# Un /16 par site ; le troisième octet désigne le réseau logique du §5.4.
+sites:
+  - nom: mere-a # région mère, site principal (D5)
+    region: mere
+    prefixe4: 10.70.0.0/16
+    prefixe6: fd70:5a1b:c3d4:70::/60
+  - nom: sauvegarde-1 # site de sauvegarde, même pays (D5, E-25)
+    region: mere
+    prefixe4: 10.71.0.0/16
+    prefixe6: fd70:5a1b:c3d4:71::/60
+
+# Quatre réseaux logiques (§5.4). « statique » : adresses fixes, aucune attribution dynamique (INF-17).
+reseaux:
+  - nom: gestion
+    role: administration, interfaces matérielles, socles de site
+    plage4: 10.X.0.0/24
+    plage6: fd70:5a1b:c3d4:X0::/64
+    attribution: statique
+    vlan: 10
+  - nom: grappe
+    role: nœuds de la grappe
+    plage4: 10.X.1.0/24
+    plage6: fd70:5a1b:c3d4:X1::/64
+    attribution: statique
+    vlan: 11
+  - nom: stockage
+    role: réplication des données
+    plage4: 10.X.2.0/24
+    plage6: fd70:5a1b:c3d4:X2::/64
+    attribution: statique
+    vlan: 12
+  - nom: public
+    role: passerelles, résolveur dédié, relais TURN
+    plage4: adresses de l'opérateur # deux passerelles, un résolveur, un TURN par région (E-35)
+    plage6: adresses de l'opérateur
+    attribution: statique
+    vlan: 13
+  - nom: usagers
+    role: réseau local des usagers du site
+    plage4: 10.X.8.0/22
+    plage6: fd70:5a1b:c3d4:X8::/64
+    attribution: dynamique # seul cas admis avec les postes d'administration (INF-12, INF-17)
+    vlan: 20
+  - nom: administration-postes
+    role: postes d'administration
+    plage4: 10.X.4.0/24
+    plage6: fd70:5a1b:c3d4:X4::/64
+    attribution: dynamique
+    vlan: 14
+
+# Adresses fixes du réseau de gestion, telles que les emploient déjà le socle simulé
+# (infra/socle/socle/site.zone, kea-dhcp4.conf) et la configuration des nœuds.
+fixes:
+  gestion:
+    - { nom: routeur-1, hote: 10.X.0.1, role: bordure active (INF-11) }
+    - { nom: routeur-2, hote: 10.X.0.2, role: bordure passive (INF-11) }
+    - { nom: passerelle-virtuelle, hote: 10.X.0.3, role: adresse virtuelle VRRP des routeurs }
+    - { nom: commutateur-1, hote: 10.X.0.5, role: gestion du commutateur (D20) }
+    - { nom: commutateur-2, hote: 10.X.0.6, role: gestion du commutateur (D20) }
+    - { nom: socle-a, hote: 10.X.0.11, role: temps, DNS, DHCP, Tang, miroirs, bastion (AUT-01) }
+    - { nom: socle-b, hote: 10.X.0.12, role: second socle, alimentation distincte (AUT-01) }
+    - { nom: miroir-a, hote: 10.X.0.20, role: miroir d'images et de paquets (OBS-07) }
+    - { nom: miroir-b, hote: 10.X.0.21, role: miroir d'images et de paquets (OBS-07) }
+  grappe:
+    - { nom: poly-1, hote: 10.X.1.11, role: serveur de contrôle (CLU-01) }
+    - { nom: poly-2, hote: 10.X.1.12, role: serveur de contrôle }
+    - { nom: poly-3, hote: 10.X.1.13, role: serveur de contrôle }
+    - { nom: api-virtuelle, hote: 10.X.1.10, role: adresse virtuelle de l'API (CLU-13, keepalived) }
+
+# Attribution dynamique : une seule plage par réseau, hors adresses fixes (INF-12).
+dynamique:
+  - { reseau: usagers, plage: 10.X.8.100 - 10.X.11.254 }
+  - { reseau: administration-postes, plage: 10.X.4.100 - 10.X.4.199 }

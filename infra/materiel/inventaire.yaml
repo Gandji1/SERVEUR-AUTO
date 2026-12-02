@@ -1,0 +1,40 @@
+# T1-02 — inventaire des machines et des supports (INF-03), preuve de propriété (INV-01, JUR-09).
+#
+# Ce fichier est le GABARIT : il ne contient aucune machine réelle, le matériel n'étant pas encore acquis.
+# Chaque entrée réelle est ajoutée par le MOA, puis rapprochée physiquement (procédure du README) ; tant que
+# le rapprochement n'a pas eu lieu, INF-01 à INF-04, INV-01 et JUR-09 restent « non vérifié ».
+#
+# Un essai (tests/infra/materiel-locaux.test.ts) vérifie la forme : champs obligatoires d'INF-03, propriétaire
+# admis, emplacement connu du plan d'adressage, pièces de rechange présentes par site (INF-04), mémoire ECC et
+# interface de gestion isolée déclarées (INF-02), et profil de déploiement au moins P1 (INF-01).
+version: 1
+proprietaires_admis: [MOA] # INV-01 : aucune machine louée, aucun matériel de tiers
+profil: P1 # INF-01 : la mise en production exige P1 au minimum ; « laboratoire » admis hors production
+champs_obligatoires: [nom, serie, proprietaire, site, emplacement, disques, garantie, mise_en_service, role]
+
+machines: []
+# Exemple de forme attendue, volontairement hors de la liste ci-dessus (aucune machine réelle) :
+# machines:
+#   - nom: poly-1
+#     serie: À RELEVER SUR L'ÉTIQUETTE
+#     proprietaire: MOA
+#     site: mere-a
+#     emplacement: baie 1, U12
+#     role: serveur de contrôle
+#     reseau: grappe
+#     adresse: 10.70.1.11
+#     ecc: true                      # INF-02
+#     gestion_isolee: true           # INF-02 : interface de gestion sur le réseau « gestion » seulement
+#     disques:
+#       - { serie: À RELEVER, capacite: 1.92 To, type: NVMe, protection_alimentation: true }
+#     garantie: { fournisseur: À COMPLÉTER, fin: AAAA-MM-JJ }
+#     mise_en_service: AAAA-MM-JJ
+
+supports: [] # sauvegardes hors ligne, clés de coffre, supports de transport chiffrés (BAK-05, D23)
+
+# INF-04 : une pièce de rechange critique par site, au minimum.
+rechanges:
+  - site: mere-a
+    pieces: [] # disque, alimentation, interface réseau, mémoire, optique (nomenclature : docs/achats)
+  - site: sauvegarde-1
+    pieces: []
