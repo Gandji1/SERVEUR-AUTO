@@ -1021,6 +1021,25 @@ describe('T1-06 — adhésion réelle d’un nœud par jeton d’amorçage propr
       const refus = parLeKubelet('annotate', 'node', hote, 'souverain.internal/essai-revocation=3', '--overwrite');
       expect(refus.sortie).toContain('identité révoquée');
 
+      // La liste est REMPLACÉE, jamais complétée : une liste vide retire la clé. Sans cette assertion, une
+      // porte qui fusionnerait au lieu de remplacer passerait inaperçue — une réhabilitation ne lèverait
+      // alors jamais la révocation (constat de la vérification du 2026-12-02).
+      await g.revoquerIdentites([]);
+      expect(
+        kubectl('-n', 'kube-system', 'get', 'configmap', 'souverain-identites-revoquees', '-o', 'json'),
+        'la liste n’a pas été remplacée : la clé survit à une liste vide',
+      ).not.toContain(hote);
+      await expect
+        .poll(
+          () => parLeKubelet('annotate', 'node', hote, 'souverain.internal/essai-revocation=4', '--overwrite').statut,
+          {
+            timeout: 60_000,
+            interval: 2000,
+          },
+        )
+        .toBe(0);
+      await g.revoquerIdentites([{ nom: hote, motif: 'quarantaine' }]);
+
       // Et il ne peut plus se réenregistrer : son objet Node retiré, il ne revient pas.
       await g.retirerNoeud(hote);
       expect(await attendre(() => !present(hote), 60_000)).toBe(true);

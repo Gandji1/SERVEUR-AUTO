@@ -1,4 +1,5 @@
 /** T1-07 — modèle de données, événements, idempotence, audit, sur PostgreSQL 18.6 réel et sous le rôle applicatif. */
+import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUIDv7 } from 'node:crypto';
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -451,23 +452,36 @@ describe('INV-06 — une technologie par fonction', () => {
     }
   });
 
-  it('INV-06 : aucun manifeste de base ne demande un volume d’une couche qui réplique', () => {
+  it('INV-06 : TOUTE grappe de base du dépôt exige une classe de stockage locale, déclarée et non répliquée', () => {
     const racine = new URL('../../', import.meta.url).pathname;
-    const manifestes = ['infra/platform/cnpg/grappe-mutualisee.yaml', 'infra/grappe/plan-de-controle.yaml'];
-    for (const m of manifestes) {
-      const texte = readFileSync(join(racine, m), 'utf8');
-      const grappes = texte
-        .split(/^---$/m)
-        .filter((d) => /^kind: Cluster$/m.test(d))
-        .map((d) => parse(d) as { metadata: { name: string }; spec?: { storage?: { storageClass?: string } } });
-      expect(grappes.length, `${m} : aucune grappe PostgreSQL`).toBeGreaterThan(0);
-      for (const g of grappes) {
-        // PostgreSQL réplique lui-même (3 instances) : son volume doit rester local. Une classe de stockage
-        // qui réplique (Longhorn) y ajouterait une seconde couche — neuf copies pour trois instances (§6.4).
+    // Parcours du dépôt, et non une liste écrite en dur : une grappe ajoutée ailleurs doit être contrôlée
+    // elle aussi (angle mort relevé par la vérification du 2026-12-02).
+    const fichiers = execFileSync('git', ['ls-files', '*.yaml', '*.yml'], { cwd: racine, encoding: 'utf8' })
+      .split('\n')
+      .filter((f) => f && !f.startsWith('docs/') && !f.includes('cnpg-1.30.2.yaml'));
+    /** Classes de stockage admises : locales, sans réplication propre (§6.4). */
+    const localeAdmise = /^local-path$|^local(-|$)/;
+    let grappes = 0;
+    for (const f of fichiers) {
+      const texte = readFileSync(join(racine, f), 'utf8');
+      if (!/^kind: Cluster$/m.test(texte)) continue;
+      for (const doc of texte.split(/^---$/m)) {
+        if (!/^kind: Cluster$/m.test(doc)) continue;
+        const g = parse(doc) as {
+          metadata: { name: string };
+          spec?: { instances?: number; storage?: { storageClass?: string } };
+        };
+        grappes += 1;
         const classe = g.spec?.storage?.storageClass ?? '';
-        expect(classe, `${g.metadata.name} : classe de stockage répliquée`).not.toMatch(/longhorn|replic/i);
+        // Assertion POSITIVE : le champ absent vaut « classe par défaut de la grappe », que rien n'épingle
+        // dans le dépôt — Longhorn s'installe habituellement comme classe par défaut, et PostgreSQL à trois
+        // instances sur trois répliques fait neuf copies, ce que le §6.4 interdit en toutes lettres.
+        expect(classe, `${f} : ${g.metadata.name} ne déclare pas de classe de stockage`).not.toBe('');
+        expect(classe, `${f} : ${g.metadata.name} : classe non locale`).toMatch(localeAdmise);
+        expect(g.spec?.instances ?? 0, `${f} : ${g.metadata.name}`).toBeGreaterThanOrEqual(1);
       }
     }
+    expect(grappes, 'aucune grappe de base trouvée dans le dépôt').toBeGreaterThanOrEqual(2);
   });
 });
 

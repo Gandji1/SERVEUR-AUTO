@@ -56,5 +56,7 @@ spec:
   postgresql:
     synchronous: { method: any, number: 1, dataDurability: required }
     parameters: { password_encryption: scram-sha-256, timezone: UTC }
-  storage: { size: 20Gi }
+  # INV-06 et TDR annexe B.2 (l. 1777) : classe LOCALE explicite ; une classe qui réplique
+  # ajouterait une seconde couche de réplication (neuf copies pour trois instances, §6.4).
+  storage: { size: 20Gi, storageClass: local-path }
   affinity: { enablePodAntiAffinity: true, topologyKey: kubernetes.io/hostname, podAntiAffinityType: required }

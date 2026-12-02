@@ -31,8 +31,11 @@ spec:
     enablePodAntiAffinity: true
     podAntiAffinityType: required
     topologyKey: kubernetes.io/hostname
+  # INV-06 et TDR annexe B.2 (l. 1777) : classe LOCALE explicite. PostgreSQL réplique lui-même
+  # (3 instances) ; une classe qui réplique ajouterait une seconde couche — neuf copies pour trois instances.
   storage:
     size: 2Gi
+    storageClass: local-path
   resources:
     requests: { cpu: 250m, memory: 512Mi }
     limits: { cpu: '1', memory: 512Mi }

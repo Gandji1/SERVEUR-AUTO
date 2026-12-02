@@ -350,9 +350,13 @@ describe('CLU-07 et CLU-08 — signal de vie, injoignable, quarantaine', () => {
     // Dérive : quelqu'un vide la liste dans la grappe et y pose une identité que la base ne connaît pas.
     g.revoquees.clear();
     g.revoquees.set('pose-a-la-main', 'hors base');
-    const avant = await b.pool.query<{ id: string; etat: string; nom_hote: string | null }>(
-      'SELECT id, etat, nom_hote FROM noeuds ORDER BY id',
-    );
+    // Dérive d'une cible que le réconciliateur LIT, et non seulement écrit : un nœud inconnu de la base
+    // apparaît dans la grappe. Attendu : la grappe est corrigée (nœud retiré), la base ne bouge pas.
+    g.noeuds.set('intrus-inv05', { pret: true, teinte: false });
+    // Toutes les colonnes sont comparées : un réconciliateur qui recopierait un champ observé dans la
+    // grappe vers la base ferait de la grappe la source de vérité sur ce champ (constat de la vérification
+    // du 2026-12-02 : trois colonnes sur quatorze étaient comparées).
+    const avant = await b.pool.query<Record<string, unknown>>('SELECT * FROM noeuds ORDER BY id');
 
     await reconcilierNoeuds(b.pool, g.porte);
 
@@ -360,9 +364,8 @@ describe('CLU-07 et CLU-08 — signal de vie, injoignable, quarantaine', () => {
     expect(g.revoquees.get('poly-22'), 'la dérive n’a pas été corrigée').toBe('quarantaine');
     expect(g.revoquees.has('pose-a-la-main'), 'la grappe a imposé une identité absente de la base').toBe(false);
     // Et la réconciliation ne remonte jamais dans l'autre sens : la base n'a pas bougé d'une ligne.
-    const apres = await b.pool.query<{ id: string; etat: string; nom_hote: string | null }>(
-      'SELECT id, etat, nom_hote FROM noeuds ORDER BY id',
-    );
+    expect(g.retires, 'le nœud inconnu de la base n’a pas été retiré').toContain('intrus-inv05');
+    const apres = await b.pool.query<Record<string, unknown>>('SELECT * FROM noeuds ORDER BY id');
     expect(apres.rows).toEqual(avant.rows);
   });
 });
