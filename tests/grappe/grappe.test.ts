@@ -368,6 +368,14 @@ spec:
     expect(tsc).toContain('"whenUnsatisfiable":"DoNotSchedule"');
     expect(tsc).toContain('"maxSkew":1');
     expect(JSON.stringify(pg)).toContain('"podAntiAffinityType":"required"');
+    // INV-04 : une réplique confirmée avant de confirmer l'écriture. Sans cette strophe, la bascule du
+    // primaire peut perdre une écriture déjà confirmée, et l'essai d'exécution ci-dessous ne s'en apercevrait
+    // que par chance (le délai de réplication étant plus court que la suite de l'essai).
+    const sync = (pg?.spec?.['postgresql'] as { synchronous?: Record<string, unknown> } | undefined)?.synchronous;
+    expect(sync, 'postgresql.synchronous absent du Cluster du plan de contrôle').toBeTruthy();
+    expect(sync?.['method']).toBe('any');
+    expect(Number(sync?.['number'])).toBeGreaterThanOrEqual(1);
+    expect(sync?.['dataDurability'], 'une écriture ne doit jamais être confirmée seule').toBe('required');
     // Déploiement RÉEL du Deployment et du PDB, image de l'API remplacée par l'image de bac à sable figée (l'API
     // n'est publiée qu'en T2-06) : deux instances prêtes sur deux nœuds distincts. Le PostgreSQL dédié exige
     // l'opérateur CloudNativePG (T2-06) : non vérifié ici.
@@ -413,12 +421,24 @@ spec:
     }
   }, 400_000);
 
-  it('CLU-18 : PostgreSQL dédié du plan de contrôle par CloudNativePG — 3 instances prêtes sur 3 nœuds distincts, écriture confirmée relue après perte du primaire', async () => {
+  it('CLU-18 : PostgreSQL dédié du plan de contrôle par CloudNativePG — 3 instances prêtes sur 3 nœuds distincts, écriture confirmée relue après perte du primaire, réplication synchrone effective', async () => {
     const ns = 'souverain-controle';
     const nom = 'souverain-controle-pg';
     // Opérateur RÉEL (ADR-04) : manifeste amont figé par empreinte, images de versions.lock importées dans
-    // les nœuds (aucun registre joignable depuis un nœud).
-    execFileSync(join(R, 'infra/platform/cnpg/simulation.sh'), ['installer'], { stdio: 'ignore', timeout: 900_000 });
+    // les nœuds (aucun registre joignable depuis un nœud). Les images sont d'abord RETIRÉES des nœuds : sans
+    // cela l'essai réussit sur l'état résiduel d'une exécution précédente et ne détecte plus qu'un import est
+    // cassé. La sortie du script est conservée : « Command failed » seul n'apprend rien.
+    const simulation = join(R, 'infra/platform/cnpg/simulation.sh');
+    execFileSync(simulation, ['purger'], { encoding: 'utf8', timeout: 300_000 });
+    try {
+      execFileSync(simulation, ['installer'], { encoding: 'utf8', timeout: 900_000, stdio: 'pipe' });
+    } catch (e) {
+      const r = e as { stdout?: string; stderr?: string; message?: string };
+      throw new Error(
+        `installation de l’opérateur CloudNativePG : ${r.stderr ?? ''}${r.stdout ?? ''}${r.message ?? ''}`,
+        { cause: e },
+      );
+    }
     const cluster = readFileSync(join(R, 'infra/grappe/plan-de-controle.yaml'), 'utf8')
       .split(/^---$/m)
       .filter((t) => /^kind: Cluster$/m.test(t))
@@ -489,6 +509,14 @@ spec:
       psql(avant ?? '', `INSERT INTO preuve_clu18 VALUES (1, '${jeton}')`);
       expect(psql(avant ?? '', 'SELECT valeur FROM preuve_clu18 WHERE id = 1')).toBe(jeton);
 
+      // La réplication synchrone est EFFECTIVE au moment de l'écriture : sans ce contrôle, l'essai ne
+      // distinguerait pas une grappe asynchrone, où la même écriture n'est confirmée par aucune réplique.
+      expect(psql(avant ?? '', 'SHOW synchronous_standby_names').trim(), 'aucune réplique synchrone').not.toBe('');
+      expect(
+        Number(psql(avant ?? '', "SELECT count(*) FROM pg_stat_replication WHERE sync_state IN ('sync','quorum')")),
+        'aucune réplique en état synchrone',
+      ).toBeGreaterThanOrEqual(1);
+
       // Perte brutale du primaire (pas un arrêt ordonné) : l'opérateur promeut une réplique.
       kubectl('-n', ns, 'delete', 'pod', avant ?? '', '--grace-period=0', '--force', '--wait=false');
       await attendre('nouveau primaire', 300, () => {
@@ -512,6 +540,20 @@ spec:
       // La grappe se reconstitue : les trois instances redeviennent prêtes.
       await attendre('3 instances prêtes après bascule', 450, () => prets() === 3);
       expect(new Set(instances().map((p) => p.spec.nodeName)).size).toBe(3);
+
+      // INV-04, ce qui est contrôlé ici : l'opérateur a bien APPLIQUÉ la politique de durabilité, et pas
+      // seulement accepté le manifeste. La seconde moitié — privée de ses répliques, la grappe refuse de
+      // confirmer au lieu de perdre — demande de tenir les deux répliques à l'écart plus longtemps que le
+      // délai de l'essai : un pod supprimé revient en moins de vingt secondes et la confirmation finit par
+      // arriver. Essayée ici, cette preuve était instable ; elle est donc NON VÉRIFIÉE et revient au ticket
+      // T2-06, qui dispose du banc et peut arrêter des instances durablement (docs/suivi/verification-2026-12-02.md).
+      const vivant = JSON.parse(kubectl('-n', ns, 'get', 'cluster', nom, '-o', 'json')) as {
+        spec?: { postgresql?: { synchronous?: Record<string, unknown> } };
+      };
+      const syncVivant = vivant.spec?.postgresql?.synchronous;
+      expect(syncVivant?.['dataDurability'], 'politique de durabilité absente de la grappe vivante').toBe('required');
+      expect(syncVivant?.['method']).toBe('any');
+      expect(Number(syncVivant?.['number'])).toBeGreaterThanOrEqual(1);
     } finally {
       kubectl('delete', 'namespace', ns, '--wait=false');
     }

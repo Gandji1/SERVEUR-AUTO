@@ -11,7 +11,7 @@
 # `imagePullPolicy: Always` sur l'opérateur ; sans registre joignable, le pod resterait en ErrImagePull.
 # La politique est donc ramenée à IfNotPresent après application, sur la seule ressource de l'opérateur.
 #
-# Usage : simulation.sh installer|desinstaller|etat — idempotent.
+# Usage : simulation.sh installer|desinstaller|purger|etat — idempotent.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 export PATH="$PWD/.outils/bin:$PATH"
@@ -29,34 +29,51 @@ empreinte() {
 }
 
 # Tire l'image par empreinte (versions.lock), l'étiquette comme le manifeste la nomme, l'importe dans chaque
-# nœud et vérifie qu'elle y est résolvable SOUS LA FORME QUE LE MANIFESTE EMPLOIE :
-#  - « empreinte » pour l'image PostgreSQL, que le « Cluster » du plan de contrôle désigne par son empreinte
-#    (SEC-11) : l'archive est donc enregistrée avec « ctr import --digests », sans quoi le nœud, qui n'atteint
-#    aucun registre, resterait en ErrImagePull ;
-#  - « étiquette » pour l'opérateur, que son manifeste amont désigne par l'étiquette 1.30.2 ; son contenu est
-#    tout de même tiré par empreinte sur l'hôte.
+# nœud, et vérifie qu'elle y est résolvable SOUS LES DEUX FORMES que les manifestes emploient : l'étiquette
+# (le manifeste amont de l'opérateur désigne ainsi son image) et l'empreinte (le « Cluster » du plan de
+# contrôle désigne ainsi la sienne, SEC-11).
+#
+# Deux pièges, tous deux constatés sur un nœud vierge par la vérification indépendante du 2026-12-02 :
+#  - « docker save » par la SEULE empreinte produit une archive sans étiquette (RepoTags nul) ; « ctr import »
+#    l'enregistre alors sous un nom inventé (« import-<date>@sha256:… ») et le nœud reste sans image utile.
+#    L'archive porte donc les deux références ;
+#  - sans « --digests », aucun enregistrement ne porte l'empreinte, et le nœud, qui n'atteint aucun registre,
+#    tente un téléchargement et reste en ErrImagePull.
+# Les deux noms ne sont posés qu'à partir de l'enregistrement qui porte EXACTEMENT l'empreinte attendue : si
+# l'import n'a rien produit de tel, le script échoue au lieu de nommer un contenu non contrôlé.
 importer() {
-  for ref in "cloudnative-pg=ghcr.io/cloudnative-pg/cloudnative-pg:1.30.2=etiquette" \
-    "postgresql=ghcr.io/cloudnative-pg/postgresql:18.6=empreinte"; do
-    section=${ref%%=*} reste=${ref#*=} etiquette=${reste%%=*} forme=${reste##*=}
+  for ref in "cloudnative-pg=ghcr.io/cloudnative-pg/cloudnative-pg:1.30.2" \
+    "postgresql=ghcr.io/cloudnative-pg/postgresql:18.6"; do
+    section=${ref%%=*} etiquette=${ref#*=}
     nom=${etiquette%%:*}
     e=$(empreinte "$section")
     [ -n "$e" ] || { echo "empreinte absente de versions.lock : $section" >&2; exit 1; }
-    [ "$forme" = empreinte ] && attendu="$nom@$e" || attendu="$etiquette"
     docker pull -q "$nom@$e" >/dev/null
     docker tag "$nom@$e" "$etiquette"
     for n in $(noeuds); do
-      docker exec "$n" crictl inspecti "$attendu" >/dev/null 2>&1 && continue
-      docker save "$nom@$e" | docker exec -i "$n" ctr -n k8s.io images import --digests - >/dev/null 2>&1
-      if [ "$forme" = empreinte ]; then
-        # L'archive est enregistrée sous son étiquette ; le nom par empreinte n'est créé qu'après avoir
-        # CONSTATÉ que l'enregistrement du nœud porte bien l'empreinte attendue. Sans ce nom, le nœud, qui
-        # n'atteint aucun registre, tente un téléchargement et reste en ErrImagePull.
-        d=$(docker exec "$n" ctr -n k8s.io images ls "name==$etiquette" 2>/dev/null | awk 'NR==2 { print $3 }')
-        [ "$d" = "$e" ] || { echo "$n : empreinte importée $d, attendue $e" >&2; exit 1; }
-        docker exec "$n" ctr -n k8s.io images tag "$etiquette" "$attendu" >/dev/null 2>&1 || true
+      if docker exec "$n" crictl inspecti "$etiquette" >/dev/null 2>&1 &&
+        docker exec "$n" crictl inspecti "$nom@$e" >/dev/null 2>&1; then
+        continue
       fi
-      docker exec "$n" crictl inspecti "$attendu" >/dev/null
+      docker save "$etiquette" "$nom@$e" |
+        docker exec -i "$n" ctr -n k8s.io images import --digests - >/dev/null 2>&1
+      src=$(docker exec "$n" ctr -n k8s.io images ls 2>/dev/null | awk -v e="$e" '$3 == e { print $1; exit }')
+      [ -n "$src" ] || { echo "$n : aucune image importée ne porte l'empreinte $e" >&2; exit 1; }
+      docker exec "$n" ctr -n k8s.io images tag --force "$src" "$etiquette" >/dev/null
+      docker exec "$n" ctr -n k8s.io images tag --force "$src" "$nom@$e" >/dev/null
+      docker exec "$n" crictl inspecti "$etiquette" >/dev/null
+      docker exec "$n" crictl inspecti "$nom@$e" >/dev/null
+    done
+  done
+}
+
+# Retire les images de l'opérateur et de PostgreSQL de chaque nœud, pour qu'un essai reparte d'un nœud
+# vierge : sans cela il réussit sur l'état résiduel d'une exécution précédente et ne détecte plus qu'un
+# import est cassé (constat de la vérification du 2026-12-02).
+purger() {
+  for n in $(noeuds); do
+    for img in $(docker exec "$n" ctr -n k8s.io images ls -q 2>/dev/null | grep '^ghcr.io/cloudnative-pg/' || true); do
+      docker exec "$n" ctr -n k8s.io images remove "$img" >/dev/null 2>&1 || true
     done
   done
 }
@@ -76,6 +93,7 @@ case ${1:-etat} in
     done
     echo "opérateur CloudNativePG installé"
     ;;
+  purger) purger; echo "images de l'opérateur et de PostgreSQL retirées des nœuds" ;;
   desinstaller)
     k delete -f - < "$MANIFESTE" --ignore-not-found --wait=false >/dev/null 2>&1 || true
     echo "opérateur CloudNativePG retiré"
@@ -83,5 +101,5 @@ case ${1:-etat} in
   etat)
     k -n "$NS" get deployment cnpg-controller-manager 2>/dev/null || echo "opérateur absent"
     ;;
-  *) echo "usage : $0 installer|desinstaller|etat" >&2; exit 2 ;;
+  *) echo "usage : $0 installer|desinstaller|purger|etat" >&2; exit 2 ;;
 esac

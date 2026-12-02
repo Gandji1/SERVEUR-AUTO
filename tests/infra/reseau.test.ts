@@ -207,7 +207,7 @@ describe('T1-01 — bordure : refus par défaut (INF-05, SEC-01) : cohérence de
     expect(flux.jamais_publics.find((x) => x.service === 'SSH')?.ports, 'INF-05 : aucun SSH public').toContain(22);
   });
 
-  it('INF-06 : l’administration distante passe par WireGuard, jamais par un SSH exposé', () => {
+  it('INF-06 : le fichier des flux n’ouvre que WireGuard pour l’administration, jamais le port SSH (preuve de banc : capture réseau)', () => {
     const ssh = flux.admis.filter((a) => a.ports.includes(22));
     expect(ssh, 'aucun flux public vers le port 22').toHaveLength(0);
     const admin = flux.admis.find((a) => /administration/i.test(a.nom));
@@ -216,7 +216,7 @@ describe('T1-01 — bordure : refus par défaut (INF-05, SEC-01) : cohérence de
     expect((admin?.remarque ?? '').toLowerCase()).toContain('ssh');
   });
 
-  it('INF-11 : deux équipements de bordure et deux commutateurs par réseau logique sont prévus au plan', () => {
+  it('INF-11 : le plan déclare deux équipements de bordure, deux commutateurs et une adresse virtuelle (la bascule reste à prouver sur banc)', () => {
     const gestion = plan.fixes['gestion'] ?? [];
     expect(gestion.filter((e) => /^routeur-/.test(e.nom)).length).toBeGreaterThanOrEqual(2);
     expect(gestion.filter((e) => /^commutateur-/.test(e.nom)).length).toBeGreaterThanOrEqual(2);
