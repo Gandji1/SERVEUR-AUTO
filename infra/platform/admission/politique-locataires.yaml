@@ -1,0 +1,108 @@
+# T2-10 — admission des charges d'un locataire (APP-11, APP-12, APP-13, SEC-11, corrigé par E-28).
+#
+# E-28 : la politique est STRICTE ET SANS EXCEPTION sur les espaces de locataires. Elle est appliquée par
+# l'admission du plan de contrôle lui-même : aucune charge ne s'exécute dans un espace de locataire si elle
+# ne la respecte pas, quel que soit le manifeste déposé. Les espaces de la plateforme (Longhorn, Falco, CSI,
+# agent réseau) ont les mêmes règles avec une liste d'exceptions versionnée (exceptions.yaml).
+#
+# La politique s'applique aux espaces portant l'étiquette souverain.internal/locataire=true, posée par le
+# modèle espace-locataire.yaml — un nom d'espace ne suffirait pas, un locataire pourrait en choisir un autre.
+#
+# Les registres admis sont une donnée de configuration (ConfigMap), réécrite par le plan de contrôle : la
+# liste n'est pas figée dans la politique, pour qu'un registre retiré le soit sans redéployer l'admission.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: souverain-registres-admis
+  namespace: kube-system
+  labels: { 'souverain.internal/role': registres-admis }
+data:
+  # Un préfixe par clé. Le miroir interne de l'écosystème (Zot, OBS-07) et, en simulation, l'image de bac à
+  # sable figée. Aucun registre public : SEC-11 les refuse (E-28 §3, images d'amont re-signées à l'entrée).
+  miroir.interne: 'miroir.souverain.internal/'
+  bac-a-sable: 'docker.io/rancher/mirrored-pause'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: souverain-charges-locataires }
+spec:
+  failurePolicy: Fail
+  paramKind: { apiVersion: v1, kind: ConfigMap }
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ['']
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  variables:
+    - name: conteneurs
+      expression: >-
+        object.spec.containers + object.spec.?initContainers.orValue([]) + object.spec.?ephemeralContainers.orValue([])
+    - name: prefixes
+      # CEL n'offre pas « .values() » sur une table : les préfixes sont lus clé par clé.
+      expression: 'params.?data.orValue({}).map(k, params.data[k])'
+  validations:
+    # SEC-11 : toute image est déployée PAR EMPREINTE. Une étiquette peut être déplacée, une empreinte non.
+    - expression: "variables.conteneurs.all(c, c.image.contains('@sha256:'))"
+      message: 'SEC-11 : chaque image doit être désignée par son empreinte (@sha256:…)'
+      reason: Forbidden
+    # SEC-11 : seuls les registres de l'écosystème. Un registre hors écosystème est refusé, pas signalé.
+    - expression: 'variables.conteneurs.all(c, variables.prefixes.exists(p, c.image.startsWith(p)))'
+      message: 'SEC-11 : image hors des registres de l’écosystème'
+      reason: Forbidden
+    # APP-13 : utilisateur non privilégié, aucune élévation, capacités retirées.
+    - expression: >-
+        variables.conteneurs.all(c, !c.?securityContext.privileged.orValue(false))
+      message: 'APP-13 : aucun conteneur privilégié'
+      reason: Forbidden
+    - expression: >-
+        variables.conteneurs.all(c, !c.?securityContext.allowPrivilegeEscalation.orValue(true))
+      message: 'APP-13 : allowPrivilegeEscalation doit être faux'
+      reason: Forbidden
+    - expression: >-
+        variables.conteneurs.all(c, c.?securityContext.capabilities.drop.orValue([]).exists(d, d == 'ALL'))
+      message: 'APP-13 : les capacités système doivent être retirées (drop: [ALL])'
+      reason: Forbidden
+    - expression: >-
+        object.spec.?securityContext.runAsNonRoot.orValue(false) ||
+        variables.conteneurs.all(c, c.?securityContext.runAsNonRoot.orValue(false))
+      message: 'APP-13 : l’exécution doit être non privilégiée (runAsNonRoot)'
+      reason: Forbidden
+    # APP-13 : aucun montage de l'hôte, aucun partage de ses espaces de noms.
+    - expression: '!object.spec.?volumes.orValue([]).exists(v, has(v.hostPath))'
+      message: 'APP-13 : aucun montage de l’hôte (hostPath)'
+      reason: Forbidden
+    - expression: >-
+        !object.spec.?hostNetwork.orValue(false) && !object.spec.?hostPID.orValue(false) &&
+        !object.spec.?hostIPC.orValue(false)
+      message: 'APP-13 : aucun partage du réseau, des processus ou de la mémoire de l’hôte'
+      reason: Forbidden
+    # APP-11 : chaque application a SON compte de service ; le compte par défaut n'est pas le sien.
+    - expression: "object.spec.?serviceAccountName.orValue('default') != 'default'"
+      message: 'APP-11 : chaque application s’exécute sous son propre compte de service'
+      reason: Forbidden
+    # APP-15 : des limites de processeur et de mémoire sur chaque conteneur ; une application saturée ne
+    # dégrade pas les autres. Les quotas d'espace (ResourceQuota) les complètent, ils ne les remplacent pas :
+    # sans limite par conteneur, un seul pod consommerait tout le quota.
+    - expression: >-
+        variables.conteneurs.all(c, has(c.resources) && has(c.resources.limits) &&
+          'cpu' in c.resources.limits && 'memory' in c.resources.limits)
+      message: 'APP-15 : chaque conteneur déclare ses limites de processeur et de mémoire'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: souverain-charges-locataires }
+spec:
+  policyName: souverain-charges-locataires
+  validationActions: [Deny]
+  paramRef:
+    name: souverain-registres-admis
+    namespace: kube-system
+    # Sans la liste, aucune image ne serait admise : la politique échouerait FERMÉ, ce qui arrêterait les
+    # locataires. Le choix est délibéré et l'inverse de celui de la liste de révocation (CLU-08), où
+    # l'absence de liste ne doit rien refuser.
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels: { 'souverain.internal/locataire': 'true' }

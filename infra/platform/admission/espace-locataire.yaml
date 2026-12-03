@@ -1,0 +1,84 @@
+# T2-10 — modèle d'espace d'une application (APP-11, APP-12, APP-15). Le moteur de déploiement (T2-11) le
+# remplit : `@APP@` est l'identifiant de l'application. Un espace par application, avec son compte de
+# service, ses secrets, ses volumes et ses journaux — rien de partagé avec un autre locataire.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: t-@APP@
+  labels:
+    # L'étiquette qui soumet l'espace à la politique d'admission des locataires (politique-locataires.yaml).
+    souverain.internal/locataire: 'true'
+    souverain.internal/application: '@APP@'
+    # Profil restreint imposé aussi par les standards de sécurité des pods, en second rideau.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: app-@APP@, namespace: t-@APP@ }
+# APP-11 : le jeton n'est pas monté d'office ; une charge qui a besoin de l'API le demande explicitement.
+automountServiceAccountToken: false
+---
+# APP-12 : réseau FERMÉ par défaut, dans les deux sens. Tout ce qui n'est pas déclaré est refusé : aucun
+# accès aux réseaux de gestion, de grappe ou d'un autre locataire, aucune sortie vers Internet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: refus-par-defaut, namespace: t-@APP@ }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# Seules connexions ouvertes d'office : la résolution de noms interne (sans elle, rien ne fonctionne) et les
+# échanges entre les pods de la MÊME application. Les autres sorties sont déclarées par l'application, et
+# passent par le proxy de sortie (SVC-11, lot L5).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: connexions-declarees, namespace: t-@APP@ }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {}
+  egress:
+    - to:
+        - podSelector: {}
+    - to:
+        - namespaceSelector:
+            matchLabels: { 'kubernetes.io/metadata.name': kube-system }
+          podSelector:
+            matchLabels: { 'k8s-app': kube-dns }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+---
+# APP-15 : limites par application. Le quota borne l'espace entier ; les limites par conteneur sont imposées
+# par la politique d'admission, pour qu'un seul pod ne consomme pas tout le quota.
+apiVersion: v1
+kind: ResourceQuota
+metadata: { name: quota, namespace: t-@APP@ }
+spec:
+  hard:
+    requests.cpu: '2'
+    requests.memory: 4Gi
+    limits.cpu: '4'
+    limits.memory: 8Gi
+    requests.storage: 20Gi
+    persistentvolumeclaims: '8'
+    pods: '20'
+    services: '5'
+    secrets: '20'
+    configmaps: '20'
+    count/jobs.batch: '10'
+---
+apiVersion: v1
+kind: LimitRange
+metadata: { name: limites, namespace: t-@APP@ }
+spec:
+  limits:
+    - type: Container
+      default: { cpu: 500m, memory: 512Mi }
+      defaultRequest: { cpu: 100m, memory: 128Mi }
+      max: { cpu: '2', memory: 2Gi }
+    - type: PersistentVolumeClaim
+      max: { storage: 10Gi }

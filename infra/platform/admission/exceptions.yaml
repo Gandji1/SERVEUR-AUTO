@@ -1,0 +1,20 @@
+# T2-10, E-28 §2 — liste d'exceptions VERSIONNÉE pour les espaces de la PLATEFORME. Les espaces de
+# locataires n'ont aucune exception : la politique y est stricte et sans exception (E-28 §1).
+#
+# Chaque exception nomme l'espace, le compte de service, l'image PAR EMPREINTE et le privilège exact. Une
+# exception sans l'un de ces quatre éléments est refusée par l'essai qui lit ce fichier. Un ajout passe par
+# une demande de fusion relue par un humain (CODEOWNERS) : c'est la seule porte.
+#
+# Vide à ce stade : les composants qui en auront besoin (Longhorn, Falco, Alloy, le CSI, l'agent réseau) ne
+# sont pas déployés. Les ajouter sans leur exception les empêcherait de démarrer, ce qui est le comportement
+# voulu — un privilège se demande, il ne se prend pas.
+version: 1
+exceptions: []
+# Forme attendue :
+# exceptions:
+#   - espace: longhorn-system
+#     compte_de_service: longhorn-manager
+#     image: miroir.souverain.internal/longhorn/longhorn-manager@sha256:…
+#     privilege: hostPath:/var/lib/longhorn
+#     motif: le gestionnaire de volumes doit voir les disques de l'hôte
+#     demande_de_fusion: https://…
