@@ -15,6 +15,7 @@ import { ErreurIdempotence, executerUneFois, type Portee } from '../../apps/api/
 import { controlerCompatibilite, migrer } from '../../apps/api/src/donnees/migrations.js';
 import { reconcilier, type Cible } from '../../apps/api/src/donnees/reconciliateur.js';
 import { changerEtatOrganisation, creerOrganisation, type Contexte } from '../../apps/api/src/domaine/organisations.js';
+import { choisirGrappe, motifsDeScission, type EtatGrappe } from '../../apps/api/src/domaine/grappes-postgresql.js';
 import { baseDeTest, MIGRATIONS } from './base.js';
 
 let pool: pg.Pool;
@@ -1406,5 +1407,55 @@ describe('ADM-13 — défense en profondeur (neuvième vérification)', () => {
       })
       .map((l) => l.f);
     expect(fautives).toEqual([]);
+  });
+});
+
+describe('T2-06 — attribution des bases et seuils de scission (DAT-02, DAT-05)', () => {
+  const grappe = (n: Partial<EtatGrappe> & { nom: string }): EtatGrappe => ({
+    bases: 0,
+    disqueUtiliseOctets: 0,
+    disqueTotalOctets: 1_000_000,
+    latenceP95Ms: 0,
+    ...n,
+  });
+
+  it('DAT-05 : une grappe est scindée dès qu’elle ATTEINT 100 bases, 70 % de son disque ou sa cible de latence', () => {
+    expect(motifsDeScission(grappe({ nom: 'g', bases: 99 }))).toEqual([]);
+    expect(motifsDeScission(grappe({ nom: 'g', bases: 100 }))).toEqual(['bases']);
+    expect(motifsDeScission(grappe({ nom: 'g', disqueUtiliseOctets: 699_999 }))).toEqual([]);
+    expect(motifsDeScission(grappe({ nom: 'g', disqueUtiliseOctets: 700_000 }))).toEqual(['disque']);
+    expect(motifsDeScission(grappe({ nom: 'g', latenceP95Ms: 399 }))).toEqual([]);
+    expect(motifsDeScission(grappe({ nom: 'g', latenceP95Ms: 400 }))).toEqual(['latence']);
+    // Les seuils sont cumulables : un rapport les donne tous, pas le premier atteint.
+    expect(motifsDeScission(grappe({ nom: 'g', bases: 120, latenceP95Ms: 900 })).sort()).toEqual(['bases', 'latence']);
+  });
+
+  it('DAT-01 et DAT-02 : Or reçoit une grappe dédiée, Bronze et Argent la grappe mutualisée la moins chargée', () => {
+    const mutualisees = [grappe({ nom: 'pg-1', bases: 40 }), grappe({ nom: 'pg-2', bases: 7 })];
+    expect(choisirGrappe('or', mutualisees)).toEqual({ dediee: true });
+    expect(choisirGrappe('argent', mutualisees)).toEqual({ dediee: false, grappe: 'pg-2' });
+    expect(choisirGrappe('bronze', mutualisees)).toEqual({ dediee: false, grappe: 'pg-2' });
+    // Une application statique n'a pas de base : le refus est explicite, jamais une grappe par défaut.
+    expect(choisirGrappe('statique', mutualisees)).toHaveProperty('refus');
+  });
+
+  it('DAT-05 : une grappe qui a atteint un seuil n’accueille plus de base — la scission vient d’abord', () => {
+    const pleines = [grappe({ nom: 'pg-1', bases: 100 }), grappe({ nom: 'pg-2', disqueUtiliseOctets: 800_000 })];
+    expect(choisirGrappe('argent', pleines)).toHaveProperty('refus');
+    // Une seule grappe encore sous les seuils suffit à accueillir.
+    expect(choisirGrappe('argent', [...pleines, grappe({ nom: 'pg-3', bases: 3 })])).toEqual({
+      dediee: false,
+      grappe: 'pg-3',
+    });
+  });
+
+  it('DAT-02 : le modèle de grappe dédiée porte la même garantie de durabilité que la mutualisée', () => {
+    const dediee = readFileSync(new URL('../../infra/platform/cnpg/grappe-dediee.yaml', import.meta.url), 'utf8');
+    const m = parse(dediee) as { spec?: { postgresql?: { synchronous?: Record<string, unknown> } } };
+    expect(m.spec?.postgresql?.synchronous).toEqual({ method: 'any', number: 1, dataDurability: 'required' });
+    // INV-06 : une seule couche de réplication, ici aussi.
+    expect(dediee).toContain('storageClass: local-path');
+    // D8 : les données de santé restent interdites tant que JUR-04 n'est pas attesté ; le modèle le rappelle.
+    expect(dediee).toContain('JUR-04');
   });
 });

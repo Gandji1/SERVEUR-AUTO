@@ -1,0 +1,43 @@
+-- DAT-01 : une base et un rôle DÉDIÉS par application Bronze ou Argent, dans une grappe mutualisée.
+-- Aucun rôle ne peut lire la base d'autrui : la séparation est portée par PostgreSQL, pas par l'application.
+--
+-- Idempotent : rejouer ce script sur une base déjà attribuée ne change rien (INV-07).
+-- Paramètres (psql -v) : app = identifiant de l'application ; mdp = mot de passe du rôle, tiré au hasard par
+-- l'appelant et jamais écrit ici ; limite_connexions, duree_requete_ms, taille_mo (DAT-04).
+--
+-- Exécuté sur la base `postgres` de la grappe, par un rôle d'administration.
+
+\set base :app
+\set role_app :app
+
+-- Le rôle de l'application : aucun privilège hérité, aucune création de base, aucun rôle.
+SELECT format('CREATE ROLE %I LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT '
+              'CONNECTION LIMIT %s', :'role_app', :'mdp', :'limite_connexions')
+  WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'role_app') \gexec
+SELECT format('ALTER ROLE %I CONNECTION LIMIT %s', :'role_app', :'limite_connexions') \gexec
+-- DAT-04 : durée maximale d'une requête, par rôle ; une requête plus longue est interrompue par le serveur.
+SELECT format('ALTER ROLE %I SET statement_timeout = %L', :'role_app', :'duree_requete_ms' || 'ms') \gexec
+SELECT format('ALTER ROLE %I SET idle_in_transaction_session_timeout = %L', :'role_app', '60s') \gexec
+
+-- La base de l'application, dont elle est propriétaire.
+SELECT format('CREATE DATABASE %I OWNER %I', :'base', :'role_app')
+  WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'base') \gexec
+-- DAT-01 : personne d'autre ne s'y connecte. REVOKE sur PUBLIC : sans cela tout rôle de la grappe le peut.
+SELECT format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', :'base') \gexec
+SELECT format('GRANT CONNECT ON DATABASE %I TO %I', :'base', :'role_app') \gexec
+-- DAT-04 : la taille maximale est DÉCLARÉE et mesurable. PostgreSQL n'offre aucune limite dure par base ;
+-- la limite est donc tenue par la supervision, qui compare la taille réelle à la limite déclarée et alerte
+-- avant le seuil de scission (DAT-05). La déclaration vit dans la grappe, à côté des bases qu'elle borne.
+CREATE SCHEMA IF NOT EXISTS plateforme;
+REVOKE ALL ON SCHEMA plateforme FROM PUBLIC;
+CREATE TABLE IF NOT EXISTS plateforme.limites_bases (
+  base text PRIMARY KEY,
+  limite_mo integer NOT NULL CHECK (limite_mo > 0),
+  limite_connexions integer NOT NULL CHECK (limite_connexions > 0),
+  duree_requete_ms integer NOT NULL CHECK (duree_requete_ms > 0),
+  declare_le timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO plateforme.limites_bases (base, limite_mo, limite_connexions, duree_requete_ms)
+  VALUES (:'base', :'taille_mo'::integer, :'limite_connexions'::integer, :'duree_requete_ms'::integer)
+  ON CONFLICT (base) DO UPDATE SET limite_mo = excluded.limite_mo,
+    limite_connexions = excluded.limite_connexions, duree_requete_ms = excluded.duree_requete_ms;
