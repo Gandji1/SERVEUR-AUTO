@@ -1,0 +1,123 @@
+# T2-08 — stockage d'objets et de médias (DAT-09 à DAT-14), Garage (ADR-07).
+#
+# DAT-09 : trois instances, une par ZONE physique (ici un nœud de la simulation par zone), facteur de
+# réplication 3 et mode cohérent — les lectures et les écritures exigent un quorum, donc la perte d'un nœud
+# ne perd aucune donnée confirmée et ne rend aucune lecture incohérente.
+#
+# INV-06 : Garage réplique lui-même (3 copies) ; ses volumes sont donc LOCAUX, jamais une classe qui
+# réplique — neuf copies pour trois instances sinon (§6.4).
+#
+# DAT-13 : Garage n'offre ni versionnage ni verrou d'objet. Ce n'est pas un réglage à activer : la protection
+# contre l'effacement relève exclusivement des sauvegardes (§16). Aucune application ne doit les supposer ;
+# un essai constate que ces interfaces S3 sont bien refusées.
+apiVersion: v1
+kind: Namespace
+metadata: { name: objets }
+---
+apiVersion: v1
+kind: Secret
+metadata: { name: garage-secrets, namespace: objets }
+type: Opaque
+stringData:
+  # Jetons d'administration et de réplication. En production ils viennent du coffre (SOPS + age, ADR-40) et
+  # ne figurent jamais dans un manifeste ; ici ils sont posés par l'essai, qui les tire au hasard.
+  rpc_secret: '@RPC_SECRET@'
+  admin_token: '@ADMIN_TOKEN@'
+  metrics_token: '@METRICS_TOKEN@'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: garage-config, namespace: objets }
+data:
+  garage.toml: |
+    metadata_dir = "/var/lib/garage/meta"
+    data_dir = "/var/lib/garage/data"
+    db_engine = "sqlite"
+
+    # DAT-09 : trois copies, et un mode cohérent — un quorum en lecture comme en écriture.
+    replication_factor = 3
+    consistency_mode = "consistent"
+
+    # La simulation est en IPv4 seule : une écoute sur « [::] » échoue (famille d'adresses non prise en charge).
+    rpc_bind_addr = "0.0.0.0:3901"
+    rpc_public_addr_subnet = "10.42.0.0/16"
+
+    [s3_api]
+    s3_region = "souverain"
+    api_bind_addr = "0.0.0.0:3900"
+    root_domain = ".objets.souverain.internal"
+
+    [admin]
+    api_bind_addr = "0.0.0.0:3903"
+---
+apiVersion: v1
+kind: Service
+metadata: { name: garage, namespace: objets }
+spec:
+  clusterIP: None
+  selector: { app: garage }
+  ports:
+    - { name: s3, port: 3900 }
+    - { name: rpc, port: 3901 }
+    - { name: admin, port: 3903 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: garage, namespace: objets }
+spec:
+  serviceName: garage
+  replicas: 3
+  selector: { matchLabels: { app: garage } }
+  template:
+    metadata: { labels: { app: garage } }
+    spec:
+      # DAT-09 : une instance par zone, donc une par nœud — deux copies sur le même nœud ne protègent rien.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector: { matchLabels: { app: garage } }
+              topologyKey: kubernetes.io/hostname
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532 }
+      containers:
+        - name: garage
+          image: docker.io/dxflrs/garage:v2.6.0@sha256:4b5a318fc9fe2fbec5d3af590eeafe05d83492e6411266fa0b9e215c20264013
+          imagePullPolicy: Never
+          # L'image ne déclare pas de point d'entrée : la commande est donnée en entier.
+          command: ['/garage']
+          args: [server]
+          # Les secrets passent par l'ENVIRONNEMENT, pas par des fichiers : Garage exige un mode 0600 sur un
+          # fichier de secret, que Kubernetes ne peut pas donner à un conteneur non root (il monte ses
+          # secrets au nom de root). Le secret reste celui du coffre, lu par référence.
+          env:
+            - name: GARAGE_RPC_SECRET
+              valueFrom: { secretKeyRef: { name: garage-secrets, key: rpc_secret } }
+            - name: GARAGE_ADMIN_TOKEN
+              valueFrom: { secretKeyRef: { name: garage-secrets, key: admin_token } }
+            - name: GARAGE_METRICS_TOKEN
+              valueFrom: { secretKeyRef: { name: garage-secrets, key: metrics_token } }
+          ports:
+            - { name: s3, containerPort: 3900 }
+            - { name: rpc, containerPort: 3901 }
+            - { name: admin, containerPort: 3903 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: '1', memory: 1Gi }
+          volumeMounts:
+            # Garage lit /etc/garage.toml par défaut.
+            - { name: config, mountPath: /etc/garage.toml, subPath: garage.toml }
+            - { name: donnees, mountPath: /var/lib/garage }
+          readinessProbe:
+            tcpSocket: { port: 3900 }
+            periodSeconds: 5
+      volumes:
+        - { name: config, configMap: { name: garage-config } }
+  volumeClaimTemplates:
+    - metadata: { name: donnees }
+      spec:
+        accessModes: [ReadWriteOnce]
+        # INV-06 : volume LOCAL. Garage est la seule couche qui réplique ces données (§6.4).
+        storageClassName: local-path
+        resources: { requests: { storage: 1Gi } }
