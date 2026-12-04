@@ -85,7 +85,16 @@ case ${1:-etat} in
     node infra/grappe/config-simulation.mjs "$CONFIG.neuf" "$AGENT.neuf"
     if k3d cluster list "$NOM" >/dev/null 2>&1; then
       # Grappe présente : réutilisée si sa configuration est inchangée et ses 3 serveurs prêts ; sinon recréée.
+      # Après un redémarrage de Docker, les conteneurs repartent dans le désordre : l'agent (adresse attribuée
+      # dynamiquement) peut prendre l'adresse fixe d'un serveur, qui ne redémarre plus (« Address already in
+      # use », constat du 2026-12-04). Arrêt puis démarrage ordonné par k3d : serveurs d'abord, agent ensuite.
+      if [ "$(noeuds | wc -l)" != 4 ]; then k3d cluster stop "$NOM" >/dev/null 2>&1 || true; fi
       k3d cluster start "$NOM" >/dev/null 2>&1 || true
+      # L'agent qui a changé d'adresse échoue au premier démarrage (adresse du nœud périmée) puis repart : il
+      # est relancé une fois s'il n'est pas prêt, plutôt que de recréer toute la grappe.
+      pret_agent() { docker exec "k3d-$NOM-server-0" kubectl get node "k3d-$NOM-agent-0" --no-headers 2>/dev/null | grep -q " Ready "; }
+      for _ in $(seq 1 30); do pret_agent && break; sleep 3; done
+      pret_agent || { docker restart "k3d-$NOM-agent-0" >/dev/null; for _ in $(seq 1 40); do pret_agent && break; sleep 3; done; }
       prets=$(docker exec "k3d-$NOM-server-0" kubectl get nodes --no-headers 2>/dev/null | grep -c " Ready " || true)
       if [ "$prets" = 4 ] && cmp -s "$CONFIG" "$CONFIG.neuf" && cmp -s "$AGENT" "$AGENT.neuf"; then
         rm -f "$CONFIG.neuf" "$AGENT.neuf"; importer; admission; vip; echo "grappe $NOM présente"; exit 0
