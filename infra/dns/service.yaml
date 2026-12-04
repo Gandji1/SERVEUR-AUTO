@@ -1,0 +1,27 @@
+# T2-02 — topologie du service de résolution (§9.5, ADR-10, ADR-52).
+#
+# Registre (PostgreSQL) → réconciliateur → primaire MASQUÉ → secondaires (transferts signés TSIG) → frontaux
+# dnsdist (DNS chiffré, limitation du débit). Le primaire n'est cité dans aucun NS et n'est joignable que du
+# réseau d'administration.
+#
+# DNS-12 : au moins deux points de résolution par région, chacun sur une passerelle DISTINCTE. Un essai
+# (tests/integration/dns.test.ts) contrôle ce fichier avec controlerPointsResolution, et le rapproche de
+# l'inventaire (infra/materiel/inventaire.yaml) dès que les passerelles y sont inscrites.
+#
+# Les adresses publiques sont attribuées par l'opérateur (E-35 : deux passerelles, un résolveur dédié et un
+# relais TURN par région) : elles sont reportées ici à la mise en place du matériel.
+version: 1
+zone_amorcage: '@DOMAINE_AMORCAGE@' # D2 : domaine d'amorçage principal, détenu en propre (AUT-16)
+primaire: { site: mere-a, reseau: gestion }
+# E-35 : un secondaire de la zone d'amorçage HORS de la région, pour qu'elle reste servie si la région est
+# isolée. Hébergeur à désigner par le MOA (machine du MOA, INV-01) : non vérifié tant qu'il n'existe pas.
+secondaire_amorcage_hors_region: à désigner
+# E-35 : limitation du débit sur le port 53 public, par adresse source (requêtes par seconde).
+debit_par_source: 50
+regions:
+  - nom: mere
+    # DNS-14 : réseau local des usagers du site (infra/reseau/plan-adressage.yaml, réseau « usagers »).
+    reseaux_locaux: [10.70.8.0/22]
+    points_resolution:
+      - { passerelle: gw-mere-1 }
+      - { passerelle: gw-mere-2 }
