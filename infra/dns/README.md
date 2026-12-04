@@ -34,7 +34,7 @@ détecté).
   motif (bilan `ecartes`), sans bloquer la zone. Les octets hors ASCII sont écrits `\DDD`, forme canonique
   rendue par PowerDNS, pour qu'un second passage n'écrive rien.
 - Un secondaire ne fait jamais expirer une zone : isolé, il sert la dernière version reçue (DNS-15 exige au
-  moins 30 jours ; le SOA annonce 30 jours pour les autres logiciels).
+  moins 60 jours selon E-23 ; le SOA annonce 60 jours pour les autres logiciels).
 
 ## Exploitation
 

@@ -1,0 +1,20 @@
+{
+  "primaire": { "api": "http://10.70.0.21:8081", "adresse": "10.70.2.21" },
+  "secondaires": ["http://10.70.0.22:8081", "http://10.70.0.23:8081"],
+  "cleTsig": "transfert.",
+  "parametres": {
+    "serveursNoms": ["ns1.@DOMAINE_AMORCAGE@", "ns2.@DOMAINE_AMORCAGE@"],
+    "responsable": "hostmaster.@DOMAINE_AMORCAGE@",
+    "regions": [
+      {
+        "nom": "mere",
+        "reseauxLocaux": ["10.70.8.0/22"],
+        "reseauxProches": [],
+        "adressesLocales": ["10.70.0.31", "10.70.0.32"],
+        "adressesPubliques": ["@ADRESSE_PUBLIQUE_GW_1@", "@ADRESSE_PUBLIQUE_GW_2@"]
+      }
+    ]
+  },
+  "zoneAmorcage": "@DOMAINE_AMORCAGE@",
+  "amorcage": []
+}

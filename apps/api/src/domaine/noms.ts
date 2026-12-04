@@ -229,10 +229,12 @@ export const TYPES_PLATEFORME = ['SOA', 'NS'] as const;
 
 /**
  * DNS-09 : un locataire n'écrit que sous SES noms. Le titulaire attendu est comparé à celui du nom, sous
- * verrou : un transfert concurrent ne peut pas glisser entre le contrôle et l'écriture.
+ * verrou EXCLUSIF : un transfert concurrent ne peut pas glisser entre le contrôle et l'écriture, et deux
+ * écritures sur un même nom se suivent (E-21 §4) — un verrou partagé les laissait s'interbloquer à la mise à
+ * jour de la version, et produire deux événements de même version.
  */
 async function nomDuTitulaire(c: Client, nomId: string, titulaireId: string): Promise<Nom> {
-  const n = (await c.query<Nom>('SELECT * FROM noms WHERE id = $1 FOR SHARE', [nomId])).rows[0];
+  const n = (await c.query<Nom>('SELECT * FROM noms WHERE id = $1 FOR UPDATE', [nomId])).rows[0];
   if (n === undefined) throw new ErreurMetier('NAME_NOT_FOUND', 404, 'nom introuvable');
   if (n.titulaire_id !== titulaireId)
     throw new ErreurMetier('NAME_NOT_OWNED', 403, 'ce nom n’appartient pas à ce locataire');
@@ -241,8 +243,8 @@ async function nomDuTitulaire(c: Client, nomId: string, titulaireId: string): Pr
 
 /**
  * Écrit un enregistrement. Les contrôles qui portent sur plusieurs lignes (exclusivité du CNAME, boucles,
- * quota) sont faits par la base dans un déclencheur ; ils ne sont sûrs que si la transaction est
- * SÉRIALISABLE (E-21 §4), ce que l'appelant doit garantir — `ajouterEnregistrementSerialisable` le fait.
+ * quota, plages d'adresses — E-14, E-21) sont faits par la base dans un déclencheur, sous verrou (migration
+ * 0014) : ils tiennent aussi contre une écriture qui contournerait ce code.
  */
 export async function ajouterEnregistrement(
   c: Client,

@@ -19,6 +19,7 @@ export interface AccesPowerDns {
 
 interface ZoneApi {
   readonly name: string;
+  readonly serial?: number;
   readonly rrsets?: readonly {
     readonly name: string;
     readonly type: string;
@@ -95,6 +96,19 @@ export function powerDns(a: AccesPowerDns): PorteDns {
       const t = secondaire(s);
       const z = (await appel(t.api, t.cle, 'GET', '/zones')) as ZoneApi[];
       return z.map((x) => x.name);
+    },
+    async series(zone) {
+      const lire = async (api: string, cle: string): Promise<number | null> => {
+        try {
+          const z = (await appel(api, cle, 'GET', `/zones/${encodeURIComponent(zone)}?rrsets=false`)) as ZoneApi | null;
+          return z?.serial ?? null;
+        } catch {
+          return null;
+        }
+      };
+      const r = new Map<string, number | null>([['primaire', await lire(p.api, p.cle)]]);
+      for (const t of a.secondaires) r.set(t.api, await lire(t.api, t.cle));
+      return r;
     },
     async creerZoneSecondaire(s, zone) {
       const t = secondaire(s);

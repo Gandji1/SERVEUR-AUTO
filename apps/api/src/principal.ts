@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 /**
  * Point d'entrée du plan de contrôle. Configuration par variables d'environnement uniquement (aucun secret dans
  * le dépôt) :
@@ -22,6 +23,9 @@ import { readFileSync } from 'node:fs';
  *   SOUVERAIN_ANCRE_AUDIT      dossier du site de sauvegarde (ajout seul) : ancre du journal d'audit (ADM-06 ;
  *                              obligatoire en prod)
  *   SOUVERAIN_ALERTES_URL      adresse des astreintes : toute alerte y est POSTée (SEC-07 ; obligatoire en prod)
+ *   SOUVERAIN_DNS_CONFIG       fichier JSON du service de résolution (T2-02, infra/dns/README.md) : active la
+ *                              réconciliation registre → PowerDNS et la surveillance des séries (DNS-15) ;
+ *                              SOUVERAIN_DNS_CLE_FICHIER : fichier de la clé d'API PowerDNS (coffre, ADR-40)
  */
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -52,6 +56,9 @@ import {
 } from './http/serveur.js';
 import { politiqueSortie } from './http/sortie.js';
 import { executantsNoeuds, reconcilierNoeuds, SIGNAL_S, type PorteGrappe } from './domaine/noeuds.js';
+import { demarrerServiceDns, type ConfigurationDns, type PorteDns } from './domaine/reconciliation-dns.js';
+import { powerDns } from './infra/powerdns.js';
+import { absolu, enregistrementPasserelle, soa, zoneSante } from './domaine/zones-dns.js';
 import { grappeKubernetes } from './infra/grappe-k8s.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -74,6 +81,50 @@ export function grappeDeLEnvironnement(
     jeton: () => readFileSync(`${dossier}/token`, 'utf8').trim(),
     empreinteAc,
   });
+}
+
+/**
+ * T2-02 : service de résolution, si configuré. La configuration est un fichier (topologie, paramètres de
+ * zone) ; la clé d'API, un fichier distinct monté depuis le coffre — jamais une variable en clair.
+ */
+export function serviceDnsDeLEnvironnement(env: Env): { porte: PorteDns; cfg: ConfigurationDns } | undefined {
+  const fichier = env['SOUVERAIN_DNS_CONFIG'];
+  if (fichier === undefined) return undefined;
+  const cle = readFileSync(exiger(env, 'SOUVERAIN_DNS_CLE_FICHIER'), 'utf8').trim();
+  const c = JSON.parse(readFileSync(fichier, 'utf8')) as {
+    primaire: { api: string; adresse: string };
+    secondaires: string[];
+    cleTsig: string;
+    parametres: ConfigurationDns['parametres'];
+    zoneAmorcage: string;
+    amorcage: ConfigurationDns['amorcage'];
+  };
+  if (!Array.isArray(c.secondaires) || c.secondaires.length < 2)
+    throw new Error('SOUVERAIN_DNS_CONFIG : au moins deux secondaires (DNS-12)');
+  // Refus au démarrage de toute valeur invalide (modèle non rempli, adresse ou nom faux) : sinon chaque tour
+  // du service échouerait en silence derrière une alerte répétée.
+  try {
+    for (const u of [c.primaire.api, ...c.secondaires]) new URL(u);
+    if (isIP(c.primaire.adresse) === 0) throw new Error(`adresse du primaire invalide : ${c.primaire.adresse}`);
+    absolu(c.zoneAmorcage);
+    absolu(c.cleTsig);
+    soa(c.parametres);
+    zoneSante(c.parametres);
+    for (const f of [4, 6] as const)
+      if (c.parametres.regions.some((r) => r.adressesPubliques.some((a) => isIP(a) === f)))
+        enregistrementPasserelle(c.parametres.regions, f);
+  } catch (e) {
+    throw new Error(`SOUVERAIN_DNS_CONFIG invalide : ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+  }
+  return {
+    porte: powerDns({
+      primaire: { ...c.primaire, cle },
+      secondaires: c.secondaires.map((api) => ({ api, cle })),
+      cleTsig: c.cleTsig,
+    }),
+    // Noms liés à une application : fournis par le moteur de déploiement (T2-11) ; aucun pour l'instant.
+    cfg: { parametres: c.parametres, zoneAmorcage: c.zoneAmorcage, amorcage: c.amorcage, heberges: new Set() },
+  };
 }
 
 const exiger = (env: Env, nom: string): string => {
@@ -407,6 +458,14 @@ export async function demarrer(
     );
   }, SIGNAL_S * 1000);
   nodes.unref();
+  // T2-02 : réconciliation du DNS et surveillance des séries toutes les 30 s ; toute anomalie part en alerte.
+  const dns = serviceDnsDeLEnvironnement(env);
+  const arreterDns =
+    dns === undefined
+      ? (): Promise<void> => Promise.resolve()
+      : demarrerServiceDns(pool, dns.porte, dns.cfg, (message, champs) => {
+          config.journal?.('alerte', message, champs);
+        });
   const executants = grappe === undefined ? EXECUTANTS : { ...EXECUTANTS, ...executantsNoeuds() };
   const arreterExecutant = demarrerExecutant(pool, executants, (e: unknown) => {
     config.journal?.('alerte', 'exécutant des tâches en échec', { nom: e instanceof Error ? e.name : '' });
@@ -451,6 +510,7 @@ export async function demarrer(
       clearInterval(collecteConnexions);
       await arreterExecutant();
       await arreterPublieur();
+      await arreterDns();
       await serveur.fermer();
       valkey?.disconnect();
       abonne?.disconnect();

@@ -7,10 +7,15 @@
 import type pg from 'pg';
 import {
   absolu,
+  ETATS_RESOLUS,
+  suivreSeries,
+  type SuiviSeries,
   avecSerieServie,
   ecartZone,
   soa,
   zoneExtension,
+  zoneSante,
+  ZONE_SANTE,
   type Enregistrement,
   type NomRegistre,
   type ParametresZone,
@@ -32,6 +37,8 @@ export interface PorteDns {
   zonesSecondaire(secondaire: string): Promise<string[]>;
   /** Déclare la zone sur le secondaire (transfert signé depuis le primaire) et demande le premier transfert. */
   creerZoneSecondaire(secondaire: string, zone: string): Promise<void>;
+  /** Numéro de série de la zone sur le primaire et chaque secondaire ; `null` si le serveur ne répond pas. */
+  series(zone: string): Promise<Map<string, number | null>>;
 }
 
 export interface ConfigurationDns {
@@ -75,9 +82,10 @@ export async function lireRegistre(c: Client): Promise<Map<string, NomRegistre[]
     extension: string;
     etiquette: string;
     etat: string;
+    titulaire: string | null;
     enregistrements: NomRegistre['enregistrements'];
   }>(
-    `SELECT x.nom AS extension, n.etiquette, n.etat,
+    `SELECT x.nom AS extension, n.etiquette, n.etat, n.titulaire_id::text AS titulaire,
             coalesce(jsonb_agg(jsonb_build_object('sousDomaine', e.sous_domaine, 'type', e.type, 'valeur', e.valeur,
                                                   'priorite', e.priorite, 'ttl', e.ttl)
                                ORDER BY e.sous_domaine, e.type, e.valeur) FILTER (WHERE e.id IS NOT NULL),
@@ -86,7 +94,7 @@ export async function lireRegistre(c: Client): Promise<Map<string, NomRegistre[]
        JOIN extensions x ON x.id = n.extension_id AND x.etat = 'ACTIVE'
        LEFT JOIN enregistrements_dns e ON e.nom_id = n.id
       WHERE n.etat = ANY($1::text[])
-      GROUP BY x.nom, n.etiquette, n.etat
+      GROUP BY x.nom, n.etiquette, n.etat, n.titulaire_id
       ORDER BY x.nom, n.etiquette`,
     [ETATS_PUBLIES],
   );
@@ -96,10 +104,16 @@ export async function lireRegistre(c: Client): Promise<Map<string, NomRegistre[]
 
 export async function reconcilierDns(c: Client, porte: PorteDns, cfg: ConfigurationDns): Promise<Bilan> {
   const registre = await lireRegistre(c);
+  // E-15 : titulaire de chaque nom RÉSOLU (§9.3), toutes extensions — seule cible admise d'un CNAME.
+  const titulaires = new Map<string, string>();
+  for (const [extension, noms] of registre)
+    for (const n of noms)
+      if (n.titulaire !== null && ETATS_RESOLUS.has(n.etat))
+        titulaires.set(absolu(`${n.etiquette}.${extension}`), n.titulaire);
   const voulues = new Map<string, Enregistrement[]>();
   const ecartes: string[] = [];
   for (const [extension, noms] of registre) {
-    const z = zoneExtension(extension, noms, cfg.heberges, cfg.parametres);
+    const z = zoneExtension(extension, noms, cfg.heberges, cfg.parametres, titulaires);
     voulues.set(z.zone, z.rrsets);
     ecartes.push(...z.ecartes);
   }
@@ -114,6 +128,8 @@ export async function reconcilierDns(c: Client, porte: PorteDns, cfg: Configurat
     },
     ...cfg.amorcage.filter((r) => r.type !== 'SOA' && r.type !== 'NS'),
   ]);
+
+  voulues.set(ZONE_SANTE, zoneSante(cfg.parametres));
 
   const creees: string[] = [];
   const modifiees: { zone: string; remplaces: number; supprimes: number }[] = [];
@@ -153,4 +169,76 @@ export async function reconcilierDns(c: Client, porte: PorteDns, cfg: Configurat
   }
   const orphelines = (await porte.zonesPrimaire()).filter((z) => !voulues.has(z.toLowerCase())).sort();
   return { creees, modifiees, declareesSurSecondaires, ecartes, orphelines, secondairesInjoignables };
+}
+
+/** État du service entre deux tours : suivi des séries par zone (DNS-15). */
+export type EtatServiceDns = ReadonlyMap<string, SuiviSeries>;
+
+/**
+ * Un tour du service de résolution : réconciliation, puis surveillance des numéros de série de chaque zone.
+ * Toute anomalie part en alerte : divergence de plus de 5 min (DNS-15), secondaire injoignable, valeur
+ * écartée, zone orpheline. Une panne de la réconciliation n'empêche pas la surveillance (l'inverse non plus).
+ */
+export async function tourServiceDns(
+  c: Client,
+  porte: PorteDns,
+  cfg: ConfigurationDns,
+  etat: EtatServiceDns,
+  maintenant: Date,
+  alerter: (message: string, champs: Record<string, unknown>) => void,
+): Promise<{ readonly etat: EtatServiceDns; readonly bilan: Bilan | null }> {
+  let bilan: Bilan | null = null;
+  try {
+    bilan = await reconcilierDns(c, porte, cfg);
+    for (const s of bilan.secondairesInjoignables) alerter('DNS : secondaire injoignable', { ...s });
+    if (bilan.ecartes.length > 0) alerter('DNS : enregistrements écartés', { ecartes: bilan.ecartes });
+    if (bilan.orphelines.length > 0) alerter('DNS : zones orphelines sur le primaire', { zones: bilan.orphelines });
+  } catch (e) {
+    alerter('DNS : réconciliation en échec', { erreur: e instanceof Error ? e.message : String(e) });
+  }
+  const suivant = new Map<string, SuiviSeries>();
+  let zones: string[];
+  try {
+    zones = await porte.zonesPrimaire();
+  } catch (e) {
+    alerter('DNS : primaire injoignable', { erreur: e instanceof Error ? e.message : String(e) });
+    return { etat, bilan };
+  }
+  for (const zone of zones) {
+    const r = suivreSeries(etat.get(zone) ?? { divergeDepuis: null }, await porte.series(zone), maintenant);
+    suivant.set(zone, r.suivi);
+    if (r.alerte)
+      alerter('DNS : numéros de série divergents depuis plus de 5 min (DNS-15)', {
+        zone,
+        enRetard: r.enRetard,
+        depuis: r.suivi.divergeDepuis?.toISOString(),
+      });
+  }
+  return { etat: suivant, bilan };
+}
+
+/** Service de fond : un tour toutes les `intervalleMs` (30 s par défaut), jamais deux à la fois. */
+export function demarrerServiceDns(
+  c: Client,
+  porte: PorteDns,
+  cfg: ConfigurationDns,
+  alerter: (message: string, champs: Record<string, unknown>) => void,
+  intervalleMs = 30_000,
+): () => Promise<void> {
+  let etat: EtatServiceDns = new Map();
+  let enCours: Promise<void> = Promise.resolve();
+  const minuterie = setInterval(() => {
+    enCours = enCours
+      .then(async () => {
+        etat = (await tourServiceDns(c, porte, cfg, etat, new Date(), alerter)).etat;
+      })
+      .catch((e: unknown) => {
+        alerter('DNS : tour du service en échec', { erreur: e instanceof Error ? e.message : String(e) });
+      });
+  }, intervalleMs);
+  minuterie.unref();
+  return async () => {
+    clearInterval(minuterie);
+    await enCours;
+  };
 }

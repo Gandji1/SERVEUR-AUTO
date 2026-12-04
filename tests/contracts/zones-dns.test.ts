@@ -17,6 +17,8 @@ import {
   suivreSeries,
   TTL_PASSERELLE_S,
   zoneExtension,
+  zoneSante,
+  ZONE_SANTE,
   type NomRegistre,
   type RegionPasserelles,
 } from '../../apps/api/src/domaine/zones-dns.js';
@@ -43,13 +45,19 @@ const P = {
   responsable: 'hostmaster.souverain.invalid',
   regions: REGIONS,
 };
-const nom = (etat: string, enregistrements: NomRegistre['enregistrements'] = []): NomRegistre => ({
-  etiquette: 'site',
-  etat,
-  enregistrements,
-});
+const nom = (
+  etat: string,
+  enregistrements: NomRegistre['enregistrements'] = [],
+  titulaire: string | null = 'org1',
+): NomRegistre => ({ etiquette: 'site', etat, titulaire, enregistrements });
+/** Noms résolus de chaque organisation (toutes extensions), tels que les calcule le réconciliateur. */
+const TITULAIRES = new Map([
+  ['site.bni.', 'org1'],
+  ['vitrine.afriq.', 'org1'],
+  ['autre.bni.', 'org2'],
+]);
 const enr = (e: Partial<NomRegistre['enregistrements'][number]>): NomRegistre['enregistrements'][number] => ({
-  sousDomaine: '',
+  sousDomaine: 'h',
   type: 'A',
   valeur: '198.51.100.1',
   priorite: null,
@@ -67,8 +75,8 @@ const FRONTAL: Frontal = {
 };
 
 describe('T2-02 — zones calculées depuis le registre', () => {
-  it('DNS-15 : SOA — expiration d’au moins 30 jours sur les secondaires', () => {
-    expect(EXPIRATION_SECONDAIRE_S).toBeGreaterThanOrEqual(30 * 86_400);
+  it('DNS-15 (E-23) : SOA — expiration d’au moins 60 jours sur les secondaires', () => {
+    expect(EXPIRATION_SECONDAIRE_S).toBeGreaterThanOrEqual(60 * 86_400);
     expect(soa(P).split(' ')[5]).toBe(String(EXPIRATION_SECONDAIRE_S));
     expect(soaSansSerie('a. b. 7 1 2 3 4')).toBe(soaSansSerie('a. b. 2026120412 1 2 3 4'));
   });
@@ -105,16 +113,17 @@ describe('T2-02 — zones calculées depuis le registre', () => {
   });
 
   it('INV-05 : états du nom — résolus, page d’information, ou rien (§9.3)', () => {
-    const avec = [enr({}), enr({ sousDomaine: 'www', type: 'CNAME', valeur: 'site.bni' })];
+    const avec = [enr({}), enr({ sousDomaine: 'www', type: 'CNAME', valeur: 'h.site.bni' })];
     for (const etat of ['ACTIF', 'EXPIRATION_PROCHE', 'GRACE', 'TRANSFERT_EN_ATTENTE']) {
-      const z = zoneExtension('bni', [nom(etat, avec)], new Set(), P);
+      const z = zoneExtension('bni', [nom(etat, avec)], new Set(), P, TITULAIRES);
       expect(
         z.rrsets.map((r) => `${r.name} ${r.type}`),
         etat,
-      ).toEqual(['bni. NS', 'bni. SOA', 'site.bni. A', 'www.site.bni. CNAME']);
+      ).toEqual(['bni. NS', 'bni. SOA', 'h.site.bni. A', 'site.bni. LUA', 'www.site.bni. CNAME']);
+      expect(z.ecartes, etat).toEqual([]);
     }
     for (const etat of ['SUSPENDU', 'GRACE_SUSPENDUE']) {
-      const z = zoneExtension('bni', [nom(etat, avec)], new Set(), P);
+      const z = zoneExtension('bni', [nom(etat, avec)], new Set(), P, TITULAIRES);
       // Un seul ensemble LUA porte les deux familles (A et AAAA), comme PowerDNS les range.
       const lua = z.rrsets.filter((r) => r.name === 'site.bni.');
       expect(
@@ -126,13 +135,13 @@ describe('T2-02 — zones calculées depuis le registre', () => {
         etat,
       ).toEqual(['A', 'AAAA']);
       expect(
-        z.rrsets.some((r) => r.name === 'www.site.bni.'),
+        z.rrsets.filter((r) => r.name !== 'bni.').map((r) => r.name),
         etat,
-      ).toBe(false);
+      ).toEqual(['site.bni.']);
     }
     for (const etat of ['RESERVE', 'RETENTION', 'QUARANTAINE', 'BLOQUE', 'DISPONIBLE'])
       expect(
-        zoneExtension('bni', [nom(etat, avec)], new Set(), P).rrsets.map((r) => r.type),
+        zoneExtension('bni', [nom(etat, avec)], new Set(), P, TITULAIRES).rrsets.map((r) => r.type),
         etat,
       ).toEqual(['NS', 'SOA']);
   });
@@ -145,8 +154,8 @@ describe('T2-02 — zones calculées depuis le registre', () => {
           enr({ ttl: 600 }),
           enr({ valeur: '198.51.100.2', ttl: 120 }),
           enr({ type: 'AAAA', valeur: '2001:0DB8:0000:0000::0001'.toLowerCase() }),
-          enr({ type: 'MX', valeur: 'mx.site.bni', priorite: 10 }),
-          enr({ type: 'TXT', valeur: 'été\t;' }),
+          enr({ sousDomaine: '', type: 'MX', valeur: 'mx.site.bni', priorite: 10 }),
+          enr({ sousDomaine: '', type: 'TXT', valeur: 'été\t;' }),
           enr({ sousDomaine: 'long', type: 'TXT', valeur: 'x'.repeat(300) }),
           enr({ sousDomaine: 'q', type: 'TXT', valeur: 'a"b' }),
           enr({ sousDomaine: 'r', type: 'TXT', valeur: 'a\\b' }),
@@ -158,10 +167,10 @@ describe('T2-02 — zones calculées depuis le registre', () => {
     );
     const de = (n: string, t: string): string[] =>
       z.rrsets.find((r) => r.name === n && r.type === t)?.records.map((r) => r.content) ?? [];
-    expect(de('site.bni.', 'A')).toEqual(['198.51.100.1', '198.51.100.2']);
+    expect(de('h.site.bni.', 'A')).toEqual(['198.51.100.1', '198.51.100.2']);
     // Un ensemble porte la durée de vie la plus courte de ses membres.
-    expect(z.rrsets.find((r) => r.name === 'site.bni.' && r.type === 'A')?.ttl).toBe(120);
-    expect(de('site.bni.', 'AAAA')).toEqual(['2001:db8::1']);
+    expect(z.rrsets.find((r) => r.name === 'h.site.bni.' && r.type === 'A')?.ttl).toBe(120);
+    expect(de('h.site.bni.', 'AAAA')).toEqual(['2001:db8::1']);
     expect(de('site.bni.', 'MX')).toEqual(['10 mx.site.bni.']);
     expect(de('site.bni.', 'TXT')).toEqual(['"\\195\\169t\\195\\169\\009;"']);
     expect(de('long.site.bni.', 'TXT')).toEqual([`"${'x'.repeat(255)}" "${'x'.repeat(45)}"`]);
@@ -172,19 +181,88 @@ describe('T2-02 — zones calculées depuis le registre', () => {
     ]);
   });
 
-  it('INV-05 : nom hébergé — l’apex est aux passerelles ; ses A/AAAA de titulaire sont écartés', () => {
+  it('INV-05 (E-14) : apex et noms hébergés aux passerelles ; les A/AAAA de titulaire y sont écartés', () => {
     const z = zoneExtension(
       'bni',
-      [nom('ACTIF', [enr({}), enr({ type: 'TXT', valeur: 'v' }), enr({ sousDomaine: 'api' })])],
-      new Set(['site.bni.']),
+      [
+        nom('ACTIF', [
+          enr({ sousDomaine: '' }),
+          enr({ sousDomaine: '', type: 'AAAA', valeur: '2001:db8::5' }),
+          enr({ sousDomaine: '', type: 'TXT', valeur: 'v' }),
+          enr({ sousDomaine: 'app' }),
+          enr({ sousDomaine: 'api' }),
+        ]),
+      ],
+      new Set(['app.site.bni.']),
       P,
+      TITULAIRES,
     );
+    // Apex non hébergé : géré par la plateforme lui aussi (E-14), TXT du titulaire conservé.
     expect(z.rrsets.filter((r) => r.name === 'site.bni.').map((r) => `${r.type} ${String(r.ttl)}`)).toEqual([
       'LUA 60',
       'TXT 300',
     ]);
+    expect(z.rrsets.filter((r) => r.name === 'app.site.bni.').map((r) => r.type)).toEqual(['LUA']);
     expect(z.rrsets.find((r) => r.name === 'api.site.bni.')?.records).toEqual([{ content: '198.51.100.1' }]);
-    expect(z.ecartes).toEqual(['site.bni. A 198.51.100.1 : apex servi par les passerelles']);
+    expect(z.ecartes).toEqual([
+      'site.bni. A 198.51.100.1 : adresse gérée par la plateforme (E-14)',
+      'site.bni. AAAA 2001:db8::5 : adresse gérée par la plateforme (E-14)',
+      'app.site.bni. A 198.51.100.1 : adresse gérée par la plateforme (E-14)',
+    ]);
+  });
+
+  it('E-15 : un CNAME ne vise qu’un nom résolu de la même organisation, sinon il est désactivé', () => {
+    const cname = (sousDomaine: string, valeur: string): NomRegistre['enregistrements'][number] =>
+      enr({ sousDomaine, type: 'CNAME', valeur });
+    const cibles = [
+      cname('a', 'vitrine.afriq'), // même organisation, autre extension : admis
+      cname('b', 'www.vitrine.afriq.'), // sous-domaine d'un nom de l'organisation : admis
+      cname('c', 'autre.bni'), // autre organisation
+      cname('d', 'inconnu.bni'), // nom non résolu (suspendu, expiré, absent)
+      cname('e', 'exemple.com'), // hors écosystème
+      cname('f', 'afriq'), // extension elle-même
+    ];
+    const z = zoneExtension('bni', [nom('ACTIF', cibles)], new Set(), P, TITULAIRES);
+    expect(z.rrsets.filter((r) => r.type === 'CNAME').map((r) => `${r.name} ${r.records[0]?.content ?? ''}`)).toEqual([
+      'a.site.bni. vitrine.afriq.',
+      'b.site.bni. www.vitrine.afriq.',
+    ]);
+    const motif = 'CNAME désactivé : cible hors des noms publiés de l’organisation (E-15)';
+    expect(z.ecartes).toEqual([
+      `c.site.bni. CNAME autre.bni : ${motif}`,
+      `d.site.bni. CNAME inconnu.bni : ${motif}`,
+      `e.site.bni. CNAME exemple.com : ${motif}`,
+      `f.site.bni. CNAME afriq : ${motif}`,
+    ]);
+    // Sans titulaire connu, aucun CNAME n'est publié ; sans carte des titulaires non plus (refus par défaut).
+    expect(
+      zoneExtension('bni', [nom('ACTIF', cibles, null)], new Set(), P, TITULAIRES).rrsets.some(
+        (r) => r.type === 'CNAME',
+      ),
+    ).toBe(false);
+    expect(zoneExtension('bni', [nom('ACTIF', cibles)], new Set(), P).rrsets.some((r) => r.type === 'CNAME')).toBe(
+      false,
+    );
+  });
+
+  it('DNS-13, DNS-14 : zone de santé — mêmes contrôles que les passerelles, pour TOUTES leurs adresses', () => {
+    const z = zoneSante(P);
+    expect(ZONE_SANTE).toBe('sante-passerelles.invalid.');
+    expect(z.map((r) => `${r.name} ${r.type}`).sort()).toEqual([
+      'sante-passerelles.invalid. LUA',
+      'sante-passerelles.invalid. NS',
+      'sante-passerelles.invalid. SOA',
+    ]);
+    const corps = z.find((r) => r.type === 'LUA')?.records[0]?.content ?? '';
+    // Adresses locales et publiques de toutes les régions, par famille ; réponse constante (rien n'est révélé).
+    expect(corps).toBe(
+      `A ";local o={selector='all',backupSelector='all'} ifportup(443,{{'10.70.0.31','192.0.2.1','192.0.2.2','192.0.2.9'}},o) ifportup(443,{{'2001:db8::1'}},o) return '127.0.0.1'"`,
+    );
+    // Les options sont EXACTEMENT celles des enregistrements de passerelle (PowerDNS : un contrôle par
+    // adresse, port et options) — sinon la zone de santé lancerait d'autres contrôles que ceux servis.
+    const options = (t: string): string => /local o=\{[^}]*\}/.exec(t)?.[0] ?? 'absentes';
+    expect(options(corps)).toBe(options(enregistrementPasserelle(REGIONS, 4)));
+    expect(() => zoneSante({ ...P, regions: [{ ...REGION_A, adressesLocales: ["1.2.3.4'"] }] })).toThrow(/adresse/);
   });
 
   it('INV-07 : écart de zone — rien si seul le numéro de série diffère ; remplacements et suppressions sinon', () => {
@@ -279,6 +357,10 @@ describe('T2-02 — frontal dnsdist (DNS-11, DNS-14, E-35)', () => {
     expect(c.match(/useClientSubnet = true/g)).toHaveLength(2);
     expect(c).toContain("addLocal('[::]:53')");
     expect(configurationDnsdist({ ...FRONTAL, ipv6: false })).not.toContain('[::]');
+    // Chaque secondaire est contrôlé sur la zone de santé, qui garde actifs les contrôles des passerelles.
+    expect(c.match(/checkName = 'sante-passerelles\.invalid\.', checkType = 'A', mustResolve = true/g)).toHaveLength(2);
+    // Zone de santé jamais servie aux clients : ni souveraine ni d'amorçage.
+    expect(c).not.toMatch(/:add\('sante\./);
   });
 
   it('DNS-11 : aucune valeur non validée n’entre dans la configuration', () => {

@@ -73,6 +73,10 @@ beforeAll(async () => {
   titulaireId = await transaction(pool, (c) =>
     creerOrganisation(c, ctx(), `o${randomBytes(5).toString('hex')}`, 'Org'),
   );
+  // E-14 : plages publiques déclarées du MOA (table administrée) ; données d'essai.
+  await b.proprietaire.query(
+    "INSERT INTO plages_moa (plage, motif) VALUES ('100.1.2.0/24', 'essai'), ('2a10:1234::/32', 'essai')",
+  );
 }, 180_000);
 afterAll(async () => {
   await b.fermer();
@@ -189,25 +193,70 @@ describe('T2-01 — registre des noms', () => {
 
   it('CLU-02 : hors de la région d’écriture, la BASE refuse toute écriture du registre (copie en lecture)', async () => {
     const e = etiquette();
-    // La région locale est un réglage de session : une copie régionale est exactement cela.
+    const grappe = (await b.proprietaire.query<{ g: string }>("SELECT current_setting('cluster_name') AS g")).rows[0]
+      ?.g;
+    const ecrire = (): Promise<unknown> =>
+      pool.query('INSERT INTO noms (etiquette, extension_id) VALUES ($1, $2)', [etiquette(), extensionId]);
+    // L'application ne peut ni se déclarer dans la région mère, ni changer sa région, ni promouvoir.
     const c = await pool.connect();
     try {
-      await c.query("SET souverain.region = 'fille-1'");
-      await expect(
-        c.query('INSERT INTO noms (etiquette, extension_id) VALUES ($1, $2)', [e, extensionId]),
-      ).rejects.toMatchObject({ code: '25006' });
-      // La lecture, elle, reste possible : c'est une copie.
-      const lu = await c.query('SELECT count(*)::int AS n FROM noms');
-      expect((lu.rows[0] as { n: number }).n).toBeGreaterThan(0);
+      await expect(c.query("UPDATE grappes_region SET region = 'mere'")).rejects.toThrow('permission denied');
+      await expect(c.query("UPDATE registre_region SET region_ecriture = 'x'")).rejects.toThrow('permission denied');
+      await expect(c.query("SELECT promouvoir_region_ecriture('x', 'motif suffisant')")).rejects.toThrow(
+        'permission denied',
+      );
+      await expect(c.query("SET cluster_name = 'autre'")).rejects.toThrow(/cannot be changed|ne peut pas/);
     } finally {
-      await c.query("SET souverain.region = 'mere'").catch(() => undefined);
       c.release();
     }
-    // Et dans la région mère, la même écriture passe.
+    // Instance inscrite dans une région fille (copie régionale) : écriture refusée, lecture possible.
+    await b.proprietaire.query("UPDATE grappes_region SET region = 'fille-1' WHERE grappe = $1", [grappe]);
+    try {
+      await expect(ecrire()).rejects.toMatchObject({ code: '25006' });
+      // Les autres tables du registre sont protégées de même.
+      await expect(
+        pool.query("UPDATE quotas_registre SET valeur = 3 WHERE cle = 'sous_domaines'"),
+      ).rejects.toMatchObject({
+        code: '25006',
+      });
+      const lu = await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM noms');
+      expect(lu.rows[0]?.n).toBeGreaterThan(0);
+      // Échec FERMÉ : une instance non inscrite n'écrit pas.
+      await b.proprietaire.query('DELETE FROM grappes_region WHERE grappe = $1', [grappe]);
+      await expect(ecrire()).rejects.toMatchObject({ code: '25006' });
+    } finally {
+      await b.proprietaire.query(
+        "INSERT INTO grappes_region (grappe, region) VALUES ($1, 'mere') ON CONFLICT (grappe) DO UPDATE SET region = 'mere'",
+        [grappe],
+      );
+    }
+    // Promotion manuelle, motivée et journalisée : la région fille devient la région d'écriture.
+    await b.proprietaire.query("UPDATE grappes_region SET region = 'fille-1' WHERE grappe = $1", [grappe]);
+    try {
+      await expect(b.proprietaire.query("SELECT promouvoir_region_ecriture('fille-1', 'court')")).rejects.toThrow();
+      await b.proprietaire.query("SELECT promouvoir_region_ecriture('fille-1', 'région mère isolée, essai CLU-02')");
+      await expect(ecrire()).resolves.toBeDefined();
+      const j = await pool.query<{ region_avant: string; region_apres: string }>(
+        'SELECT region_avant, region_apres FROM journal_region ORDER BY id DESC LIMIT 1',
+      );
+      expect(j.rows[0]).toEqual({ region_avant: 'mere', region_apres: 'fille-1' });
+    } finally {
+      await b.proprietaire.query("SELECT promouvoir_region_ecriture('mere', 'retour après essai CLU-02')");
+      await b.proprietaire.query("UPDATE grappes_region SET region = 'mere' WHERE grappe = $1", [grappe]);
+    }
+    // Et dans la région mère, l'écriture passe.
     const n: Nom = await transaction(pool, (x) => reserver(x, ctx(), e, extensionId));
     expect(n.etat).toBe('RESERVE');
   });
 });
+
+const fqdnDe = async (nomId: string): Promise<string> =>
+  (
+    await pool.query<{ nom: string }>(
+      "SELECT n.etiquette || '.' || x.nom AS nom FROM noms n JOIN extensions x ON x.id = n.extension_id WHERE n.id = $1",
+      [nomId],
+    )
+  ).rows[0]?.nom ?? '';
 
 describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
   const actifPourTitulaire = async (titulaire = titulaireId): Promise<Nom> =>
@@ -218,10 +267,11 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
 
   it('DNS-08 : types A, AAAA, CNAME, MX, TXT acceptés ; SOA et NS sont refusés, la plateforme les gère', async () => {
     const n = await actifPourTitulaire();
+    const apex = await fqdnDe(n.id);
     const ajouts: [string, Record<string, unknown>][] = [
-      ['A', { sousDomaine: 'a', type: 'A', valeur: '10.70.1.11' }],
-      ['AAAA', { sousDomaine: 'b', type: 'AAAA', valeur: 'fd70:5a1b:c3d4:70::1' }],
-      ['CNAME', { sousDomaine: 'c', type: 'CNAME', valeur: 'cible.exemple.bni' }],
+      ['A', { sousDomaine: 'a', type: 'A', valeur: '100.1.2.11' }],
+      ['AAAA', { sousDomaine: 'b', type: 'AAAA', valeur: '2a10:1234::1' }],
+      ['CNAME', { sousDomaine: 'c', type: 'CNAME', valeur: apex }],
       ['MX', { sousDomaine: '', type: 'MX', valeur: 'courriel.exemple.bni', priorite: 10 }],
       ['TXT', { sousDomaine: '', type: 'TXT', valeur: 'v=spf1 -all' }],
     ];
@@ -245,11 +295,11 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
     const refus: [string, Record<string, unknown>][] = [
       ['adresse A invalide', { sousDomaine: 'x1', type: 'A', valeur: '999.1.1.1' }],
       ['adresse AAAA invalide', { sousDomaine: 'x2', type: 'AAAA', valeur: 'pas-une-adresse' }],
-      ['CNAME à l’apex', { sousDomaine: '', type: 'CNAME', valeur: 'ailleurs.exemple.bni' }],
-      ['MX vers une adresse', { sousDomaine: 'x3', type: 'MX', valeur: '10.70.1.11', priorite: 10 }],
+      ['CNAME à l’apex', { sousDomaine: '', type: 'CNAME', valeur: `a.${await fqdnDe(n.id)}` }],
+      ['MX vers une adresse', { sousDomaine: 'x3', type: 'MX', valeur: '100.1.2.11', priorite: 10 }],
       ['MX sans priorité', { sousDomaine: 'x4', type: 'MX', valeur: 'courriel.exemple.bni' }],
-      ['durée de vie trop courte', { sousDomaine: 'x5', type: 'A', valeur: '10.70.1.11', ttl: 10 }],
-      ['durée de vie trop longue', { sousDomaine: 'x6', type: 'A', valeur: '10.70.1.11', ttl: 90_000 }],
+      ['durée de vie trop courte', { sousDomaine: 'x5', type: 'A', valeur: '100.1.2.11', ttl: 10 }],
+      ['durée de vie trop longue', { sousDomaine: 'x6', type: 'A', valeur: '100.1.2.11', ttl: 90_000 }],
     ];
     for (const [quoi, e] of refus) {
       await expect(
@@ -261,12 +311,13 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
 
   it('DNS-09 : le CNAME est exclusif sur son sous-domaine, dans les deux sens', async () => {
     const n = await actifPourTitulaire();
+    const cible = await fqdnDe(n.id);
     await transaction(pool, (c) =>
       ajouterEnregistrement(c, ctx(), titulaireId, {
         nomId: n.id,
         sousDomaine: 'w',
         type: 'CNAME',
-        valeur: 'ailleurs.exemple.bni',
+        valeur: cible,
       }),
     );
     await expect(
@@ -275,13 +326,13 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
           nomId: n.id,
           sousDomaine: 'w',
           type: 'A',
-          valeur: '10.70.1.11',
+          valeur: '100.1.2.11',
         }),
       ),
     ).rejects.toMatchObject({ code: 'RECORD_INVALID' });
     const m = await actifPourTitulaire();
     await transaction(pool, (c) =>
-      ajouterEnregistrement(c, ctx(), titulaireId, { nomId: m.id, sousDomaine: 'w', type: 'A', valeur: '10.70.1.11' }),
+      ajouterEnregistrement(c, ctx(), titulaireId, { nomId: m.id, sousDomaine: 'w', type: 'A', valeur: '100.1.2.11' }),
     );
     await expect(
       transaction(pool, (c) =>
@@ -289,7 +340,7 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
           nomId: m.id,
           sousDomaine: 'w',
           type: 'CNAME',
-          valeur: 'ailleurs.exemple.bni',
+          valeur: cible,
         }),
       ),
     ).rejects.toMatchObject({ code: 'RECORD_INVALID' });
@@ -321,9 +372,126 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
     const n = await actifPourTitulaire();
     await expect(
       transaction(pool, (c) =>
-        ajouterEnregistrement(c, ctx(), autre, { nomId: n.id, sousDomaine: 'vol', type: 'A', valeur: '10.70.1.11' }),
+        ajouterEnregistrement(c, ctx(), autre, { nomId: n.id, sousDomaine: 'vol', type: 'A', valeur: '100.1.2.11' }),
       ),
     ).rejects.toMatchObject({ code: 'NAME_NOT_OWNED', statut: 403 });
+  });
+
+  it('DNS-09 (E-14) : A/AAAA bornés aux plages du MOA — internes, réservées, métadonnées et apex refusés', async () => {
+    const n = await actifPourTitulaire();
+    const refus: [string, string, string][] = [
+      ['boucle locale', 'A', '127.0.0.1'],
+      ['grappe (10.x)', 'A', '10.70.1.11'],
+      ['métadonnées de nuage', 'A', '169.254.169.254'],
+      ['privée', 'A', '192.168.1.1'],
+      ['partagée opérateur', 'A', '100.64.0.1'],
+      ['documentation', 'A', '198.51.100.7'],
+      ['publique non déclarée', 'A', '100.1.3.1'],
+      ['IPv6 boucle', 'AAAA', '::1'],
+      ['IPv6 locale unique (plateforme)', 'AAAA', 'fd70:5a1b:c3d4:70::1'],
+      ['IPv6 non déclarée', 'AAAA', '2a11::1'],
+      ['IPv6 invalide (base)', 'AAAA', '::::'],
+      ['IPv4 dans un AAAA', 'AAAA', '100.1.2.9'],
+    ];
+    for (const [quoi, type, valeur] of refus)
+      await expect(
+        transaction(pool, (c) =>
+          ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, sousDomaine: 'r', type: type as 'A', valeur }),
+        ),
+        quoi,
+      ).rejects.toMatchObject({ code: 'RECORD_INVALID' });
+    // Insertion directe, sans le domaine : la BASE refuse aussi.
+    await expect(
+      pool.query(
+        "INSERT INTO enregistrements_dns (nom_id, sous_domaine, type, valeur) VALUES ($1, 'd', 'A', '169.254.169.254')",
+        [n.id],
+      ),
+    ).rejects.toMatchObject({ code: '23000' });
+    // L'apex est géré par la plateforme, même vers une plage déclarée.
+    await expect(
+      transaction(pool, (c) =>
+        ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, type: 'A', valeur: '100.1.2.9' }),
+      ),
+    ).rejects.toMatchObject({ code: 'RECORD_INVALID' });
+    // Une plage déclarée du MOA est admise.
+    await transaction(pool, (c) =>
+      ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, sousDomaine: 'ok', type: 'A', valeur: '100.1.2.9' }),
+    );
+  });
+
+  it('DNS-09 (E-21, E-18) : « _ » réservé au TXT ; _acme-challenge réservé à la plateforme', async () => {
+    const n = await actifPourTitulaire();
+    const ajout = (sousDomaine: string, type: 'A' | 'TXT', valeur: string): Promise<unknown> =>
+      transaction(pool, (c) =>
+        ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, sousDomaine, type, valeur }),
+      );
+    await expect(ajout('_acme-challenge', 'TXT', 'jeton')).rejects.toMatchObject({ code: 'RECORD_INVALID' });
+    await expect(ajout('_acme-challenge.www', 'TXT', 'jeton')).rejects.toMatchObject({ code: 'RECORD_INVALID' });
+    await expect(ajout('_service', 'A', '100.1.2.9')).rejects.toMatchObject({ code: 'RECORD_INVALID' });
+    await expect(ajout('_dmarc', 'TXT', 'v=DMARC1; p=reject')).resolves.toBeDefined();
+  });
+
+  it('DNS-09 (E-14) : CNAME dans l’écosystème et dans la même organisation ; boucles de toute longueur', async () => {
+    const n = await actifPourTitulaire();
+    const apex = await fqdnDe(n.id);
+    const autre = await transaction(pool, (c) =>
+      creerOrganisation(c, ctx(), `o${randomBytes(5).toString('hex')}`, 'Autre'),
+    );
+    const etranger = await actifPourTitulaire(autre);
+    const cname = (sousDomaine: string, valeur: string): Promise<unknown> =>
+      transaction(pool, (c) =>
+        ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, sousDomaine, type: 'CNAME', valeur }),
+      );
+    await expect(cname('x', 'exemple.com'), 'hors écosystème').rejects.toMatchObject({ code: 'RECORD_INVALID' });
+    await expect(cname('y', await fqdnDe(etranger.id)), 'autre organisation').rejects.toMatchObject({
+      code: 'RECORD_INVALID',
+    });
+    // Chaîne a → b → c, puis c → a : boucle de trois maillons refusée.
+    await cname('a', `b.${apex}`);
+    await cname('b', `c.${apex}`);
+    await expect(cname('c', `a.${apex}`)).rejects.toMatchObject({ code: 'RECORD_INVALID' });
+    await expect(cname('c', apex)).resolves.toBeDefined();
+  });
+
+  it('DNS-09 (E-21 §4) : 1 000 écritures concurrentes sur un même sous-domaine — jamais CNAME et autre chose', async () => {
+    const n = await actifPourTitulaire();
+    const apex = await fqdnDe(n.id);
+    const r = await Promise.allSettled(
+      Array.from({ length: 1000 }, (_, i) =>
+        transaction(pool, (c) =>
+          ajouterEnregistrement(c, ctx(), titulaireId, {
+            nomId: n.id,
+            sousDomaine: 'course',
+            ...(i % 2 === 0
+              ? { type: 'CNAME' as const, valeur: apex }
+              : { type: 'A' as const, valeur: `100.1.2.${String(1 + (i % 200))}` }),
+          }),
+        ),
+      ),
+    );
+    // Un rejet est soit un refus métier (DNS-09), soit un conflit de sérialisation explicite (40001) rendu
+    // après les reprises : réessayable, jamais une écriture incohérente ni une erreur muette.
+    for (const x of r)
+      if (x.status === 'rejected')
+        expect(['RECORD_INVALID', '40001'], String(x.reason)).toContain((x.reason as { code?: string }).code);
+    expect(r.some((x) => x.status === 'fulfilled')).toBe(true);
+    const types = await pool.query<{ type: string; n: number }>(
+      "SELECT type, count(*)::int AS n FROM enregistrements_dns WHERE nom_id = $1 AND sous_domaine = 'course' GROUP BY type",
+      [n.id],
+    );
+    const vus = types.rows.map((t) => t.type);
+    expect(vus.length, JSON.stringify(types.rows)).toBe(1);
+    if (vus[0] === 'CNAME') expect(types.rows[0]?.n).toBe(1);
+  }, 180_000);
+
+  it('DNS-09 : un enregistrement supprimé disparaît vraiment (aucun déclencheur ne l’annule en silence)', async () => {
+    const n = await actifPourTitulaire();
+    const e = await transaction(pool, (c) =>
+      ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, sousDomaine: 'sup', type: 'TXT', valeur: 'v' }),
+    );
+    const d = await pool.query('DELETE FROM enregistrements_dns WHERE id = $1', [e.id]);
+    expect(d.rowCount).toBe(1);
+    expect((await pool.query('SELECT 1 FROM enregistrements_dns WHERE id = $1', [e.id])).rowCount).toBe(0);
   });
 
   it('DNS-08 : le quota de sous-domaines est appliqué, et il est paramétrable', async () => {
@@ -336,7 +504,7 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
             nomId: n.id,
             sousDomaine: s,
             type: 'A',
-            valeur: '10.70.1.11',
+            valeur: '100.1.2.11',
           }),
         );
       }
@@ -346,7 +514,7 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
             nomId: n.id,
             sousDomaine: 'q3',
             type: 'A',
-            valeur: '10.70.1.11',
+            valeur: '100.1.2.11',
           }),
         ),
       ).rejects.toMatchObject({ code: 'RECORD_INVALID' });

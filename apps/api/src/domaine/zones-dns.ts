@@ -8,15 +8,20 @@ import { isIP } from 'node:net';
 
 /** DNS-13 : durée de vie des enregistrements de passerelle. */
 export const TTL_PASSERELLE_S = 60;
-/** DNS-15 : délai d'expiration des zones sur les secondaires, au moins 30 jours (INV-08). */
-export const EXPIRATION_SECONDAIRE_S = 30 * 86_400;
+/** DNS-15 corrigé par E-23 : expiration des zones secondaires de 60 jours (≥ 2 × l'autonomie visée, INV-08). */
+export const EXPIRATION_SECONDAIRE_S = 60 * 86_400;
 /** DNS-15 : divergence des numéros de série tolérée avant alerte. */
 export const DIVERGENCE_SERIES_MAX_S = 300;
 /** Port vérifié par les contrôles de santé des passerelles (HTTPS, §5.4). */
 export const PORT_SANTE_PASSERELLE = 443;
 
 /** États d'un nom qui résolvent vers les enregistrements du titulaire (§9.3). */
-const ETATS_RESOLUS = new Set(['ACTIF', 'EXPIRATION_PROCHE', 'GRACE', 'TRANSFERT_EN_ATTENTE']);
+export const ETATS_RESOLUS: ReadonlySet<string> = new Set([
+  'ACTIF',
+  'EXPIRATION_PROCHE',
+  'GRACE',
+  'TRANSFERT_EN_ATTENTE',
+]);
 /** États qui résolvent vers la page d'information de la plateforme (§9.3 : « Suspendu : page d'information »). */
 const ETATS_INFORMATION = new Set(['SUSPENDU', 'GRACE_SUSPENDUE']);
 
@@ -61,6 +66,9 @@ function reseau(r: string): string {
   return r;
 }
 
+/** Options des contrôles de santé : identiques partout, car PowerDNS identifie un contrôle par adresse, port et options. */
+const OPTIONS_SANTE = "local o={selector='all',backupSelector='all'}";
+
 const lua = (xs: readonly string[]): string => `{${xs.map((x) => `'${x}'`).join(',')}}`;
 
 /**
@@ -84,7 +92,7 @@ export function enregistrementPasserelle(regions: readonly RegionPasserelles[], 
       .join(',')}}`;
   };
   const p = PORT_SANTE_PASSERELLE;
-  const lignes = [";local o={selector='all',backupSelector='all'}"];
+  const lignes = [`;${OPTIONS_SANTE}`];
   regions.forEach((r, i) => {
     const locales = de(r.adressesLocales);
     if (r.reseauxLocaux.length > 0 && locales.length > 0)
@@ -102,6 +110,37 @@ export function enregistrementPasserelle(regions: readonly RegionPasserelles[], 
   return lignes.join(' ');
 }
 
+/**
+ * Zone interne de santé (DNS-13, DNS-14). PowerDNS n'enregistre le contrôle d'une passerelle qu'à la PREMIÈRE
+ * question qui la cite, sur CHAQUE secondaire, et la tient pour défaillante tant que ce contrôle n'a pas abouti
+ * (constaté sur PowerDNS 5.1.7) : sans amorçage, un client local reçoit les adresses publiques, ou une seule
+ * passerelle, pendant la durée de vie de la réponse (60 s). Les frontaux dnsdist interrogent ce nom chaque
+ * seconde sur chaque secondaire (`checkName`) : tous les contrôles y sont enregistrés dès le démarrage et ne
+ * expirent jamais. Mêmes port et options que les enregistrements de passerelle (même contrôle chez PowerDNS) ;
+ * la réponse est une constante, pour ne rien révéler des adresses. Zone en `.invalid` : jamais servie aux
+ * clients (refusée par les frontaux, hors des zones souveraines et d'amorçage).
+ */
+export const ZONE_SANTE = 'sante-passerelles.invalid.';
+
+export function zoneSante(p: ParametresZone): Enregistrement[] {
+  const toutes = [...new Set(p.regions.flatMap((r) => [...r.adressesLocales, ...r.adressesPubliques]).map(adresse))];
+  if (toutes.length === 0) throw new Error('aucune adresse de passerelle');
+  const controles = [4, 6]
+    .map((f) => toutes.filter((a) => isIP(a) === f))
+    .filter((xs) => xs.length > 0)
+    .map((xs) => `ifportup(${String(PORT_SANTE_PASSERELLE)},{${lua(xs)}},o)`);
+  return [
+    {
+      name: ZONE_SANTE,
+      type: 'LUA',
+      ttl: 1,
+      records: [{ content: `A ";${OPTIONS_SANTE} ${controles.join(' ')} return '127.0.0.1'"` }],
+    },
+    { name: ZONE_SANTE, type: 'NS', ttl: 3600, records: p.serveursNoms.map((n) => ({ content: absolu(n) })) },
+    { name: ZONE_SANTE, type: 'SOA', ttl: 3600, records: [{ content: soa(p) }] },
+  ];
+}
+
 /** Rubriques d'un nom publiées par la plateforme (« SOA et NS sont gérés par la plateforme », DNS-08). */
 export interface ParametresZone {
   readonly serveursNoms: readonly string[];
@@ -111,7 +150,7 @@ export interface ParametresZone {
 
 /**
  * SOA d'une zone. Le numéro de série est tenu par le primaire (incrément à chaque modification) : le contenu
- * voulu le laisse à 0 et la comparaison l'ignore. Expiration ≥ 30 jours (DNS-15) : un secondaire isolé
+ * voulu le laisse à 0 et la comparaison l’ignore. Expiration de 60 jours (DNS-15, E-23) : un secondaire isolé
  * continue de servir.
  */
 export function soa(p: ParametresZone, serie = 0): string {
@@ -128,6 +167,8 @@ export function soaSansSerie(contenu: string): string {
 export interface NomRegistre {
   readonly etiquette: string;
   readonly etat: string;
+  /** Organisation titulaire (E-15 : un CNAME ne vise qu'un nom de la même organisation). */
+  readonly titulaire: string | null;
   readonly enregistrements: readonly {
     readonly sousDomaine: string;
     readonly type: 'A' | 'AAAA' | 'CNAME' | 'MX' | 'TXT';
@@ -179,17 +220,22 @@ function contenu(e: NomRegistre['enregistrements'][number]): string {
 }
 
 /**
- * Zone d'une extension : SOA, NS, puis les noms du registre. Un nom HÉBERGÉ par la plateforme reçoit à son
- * apex l'enregistrement de passerelle ; ses A et AAAA d'apex sont alors écartés (la plateforme en est
- * l'unique source, INV-05) et rendus dans `ecartes`. Un nom suspendu ne résout que vers la page
- * d'information. Les autres états ne résolvent pas (§9.3). Un enregistrement que le serveur de noms ne peut
- * pas représenter est écarté avec son motif : la donnée d'UN titulaire ne bloque jamais toute la zone.
+ * Zone d'une extension : SOA, NS, puis les noms du registre (§9.3, E-14, E-15).
+ *
+ * - L'apex de tout nom publié est géré par la PLATEFORME (E-14) : il reçoit l'enregistrement de passerelle ;
+ *   un A ou AAAA de titulaire à l'apex est écarté. De même pour tout nom lié à une application (`heberges`).
+ * - Un nom suspendu ne résout que vers la page d'information ; les autres états hors §9.3 ne résolvent pas.
+ * - Un CNAME n'est publié que si sa cible est un nom publié de la MÊME organisation (`titulaires` : apex →
+ *   titulaire, toutes extensions) : il est désactivé dès que la cible change d'état ou de détenteur (E-15).
+ * - Un enregistrement que le serveur de noms ne peut pas représenter est écarté avec son motif : la donnée
+ *   d'UN titulaire ne bloque jamais toute la zone.
  */
 export function zoneExtension(
   extension: string,
   noms: readonly NomRegistre[],
   heberges: ReadonlySet<string>,
   p: ParametresZone,
+  titulaires: ReadonlyMap<string, string> = new Map(),
 ): { readonly zone: string; readonly rrsets: Enregistrement[]; readonly ecartes: string[] } {
   const zone = absolu(extension);
   const groupes = new Map<string, { name: string; type: string; ttl: number; records: { content: string }[] }>();
@@ -216,6 +262,15 @@ export function zoneExtension(
         );
     }
   };
+  /** Titulaire du nom publié qui porte `cible` (le nom lui-même ou l'un de ses sous-domaines). */
+  const titulaireDe = (cible: string): string | undefined => {
+    const etiquettes = cible.split('.');
+    for (let i = 0; i < etiquettes.length - 2; i++) {
+      const t = titulaires.get(etiquettes.slice(i).join('.'));
+      if (t !== undefined) return t;
+    }
+    return undefined;
+  };
   for (const n of noms) {
     const apex = absolu(`${n.etiquette}.${extension}`);
     if (ETATS_INFORMATION.has(n.etat)) {
@@ -223,16 +278,19 @@ export function zoneExtension(
       continue;
     }
     if (!ETATS_RESOLUS.has(n.etat)) continue;
-    const heberge = heberges.has(apex);
-    if (heberge) passerelle(apex);
+    passerelle(apex);
+    for (const h of heberges) if (h !== apex && h.endsWith(`.${apex}`)) passerelle(h);
     for (const e of n.enregistrements) {
       const brut = e.sousDomaine === '' ? apex : `${e.sousDomaine}.${apex}`;
-      if (heberge && brut === apex && (e.type === 'A' || e.type === 'AAAA')) {
-        ecartes.push(`${apex} ${e.type} ${e.valeur} : apex servi par les passerelles`);
+      if ((brut === apex || heberges.has(brut)) && (e.type === 'A' || e.type === 'AAAA')) {
+        ecartes.push(`${brut} ${e.type} ${e.valeur} : adresse gérée par la plateforme (E-14)`);
         continue;
       }
       try {
-        ajouter(absolu(brut), e.type, e.ttl, contenu(e));
+        const c = contenu(e);
+        if (e.type === 'CNAME' && (n.titulaire === null || titulaireDe(c) !== n.titulaire))
+          throw new Error('CNAME désactivé : cible hors des noms publiés de l’organisation (E-15)');
+        ajouter(absolu(brut), e.type, e.ttl, c);
       } catch (err) {
         ecartes.push(`${brut} ${e.type} ${e.valeur} : ${(err as Error).message}`);
       }

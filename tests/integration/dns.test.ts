@@ -20,10 +20,15 @@ import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
 import { configurationDnsdist } from '../../apps/api/src/domaine/dns-frontal.js';
 import { ajouterEnregistrement, attribuer, changerNom, reserver } from '../../apps/api/src/domaine/noms.js';
 import { creerOrganisation, type Contexte } from '../../apps/api/src/domaine/organisations.js';
-import { reconcilierDns, type Bilan, type ConfigurationDns } from '../../apps/api/src/domaine/reconciliation-dns.js';
+import {
+  reconcilierDns,
+  tourServiceDns,
+  type Bilan,
+  type ConfigurationDns,
+  type EtatServiceDns,
+} from '../../apps/api/src/domaine/reconciliation-dns.js';
 import {
   controlerPointsResolution,
-  suivreSeries,
   type PointResolution,
   type RegionPasserelles,
 } from '../../apps/api/src/domaine/zones-dns.js';
@@ -94,7 +99,7 @@ const configuration = (): ConfigurationDns => ({
   },
   zoneAmorcage: AMORCAGE,
   amorcage: [{ name: `${AMORCAGE}.`, type: 'A', ttl: 300, records: [{ content: '203.0.113.7' }] }],
-  heberges: new Set([noms.site.fqdn]),
+  heberges: new Set([noms.site.fqdn, `app.${noms.site.fqdn}`]),
 });
 const reconcilier = (): Promise<Bilan> => reconcilierDns(pool, porte(), configuration());
 
@@ -147,6 +152,8 @@ beforeAll(async () => {
   ca = readFileSync(join(SECRETS, 'cert.pem'));
   b = await baseDeTest();
   pool = b.pool;
+  // E-14 : un A/AAAA de titulaire ne vise qu'une plage publique déclarée du MOA (table administrée).
+  await b.proprietaire.query("INSERT INTO plages_moa (plage, motif) VALUES ('100.1.2.0/24', 'essai')");
   extension = `x${randomBytes(4).toString('hex')}`;
   await transaction(pool, async (c) => {
     const ident = `essai-dns-${randomBytes(4).toString('hex')}`;
@@ -189,16 +196,19 @@ beforeAll(async () => {
   }
   const enr = (nomId: string, e: Parameters<typeof ajouterEnregistrement>[3]): Promise<unknown> =>
     transaction(pool, (c) => ajouterEnregistrement(c, ctx(), titulaireId, { ...e, nomId }));
-  await enr(noms.perso.id, { nomId: '', type: 'A', valeur: '198.51.100.10', ttl: 120 });
-  await enr(noms.perso.id, { nomId: '', sousDomaine: 'www', type: 'CNAME', valeur: noms.perso.fqdn });
+  // L'apex est géré par la plateforme (E-14) : les adresses du titulaire vont sur un sous-domaine.
+  await enr(noms.perso.id, { nomId: '', sousDomaine: 'h', type: 'A', valeur: '100.1.2.10', ttl: 120 });
+  await enr(noms.perso.id, { nomId: '', sousDomaine: 'www', type: 'CNAME', valeur: `h.${noms.perso.fqdn}` });
+  // E-15 : CNAME vers un nom de l'organisation qui sera suspendu — désactivé à la projection.
+  await enr(noms.perso.id, { nomId: '', sousDomaine: 'lien', type: 'CNAME', valeur: noms.pause.fqdn });
   await enr(noms.perso.id, { nomId: '', type: 'MX', valeur: `mx.${noms.perso.fqdn}`, priorite: 10 });
   await enr(noms.perso.id, { nomId: '', type: 'TXT', valeur: 'v=essai été\t; fin' });
   // Valeur que PowerDNS ne sait pas restituer : écartée avec son motif, sans bloquer la zone.
   await enr(noms.perso.id, { nomId: '', sousDomaine: 'q', type: 'TXT', valeur: 'avec "guillemets"' });
-  // Le titulaire d'un nom hébergé pose un A d'apex : la plateforme en reste l'unique source (écarté).
-  await enr(noms.site.id, { nomId: '', type: 'A', valeur: '198.51.100.99' });
-  await enr(noms.site.id, { nomId: '', sousDomaine: 'api', type: 'A', valeur: '198.51.100.20' });
-  await enr(noms.pause.id, { nomId: '', type: 'A', valeur: '198.51.100.30' });
+  // Le titulaire pose un A sur un sous-domaine lié à une application : la plateforme en reste l'unique source.
+  await enr(noms.site.id, { nomId: '', sousDomaine: 'app', type: 'A', valeur: '100.1.2.99' });
+  await enr(noms.site.id, { nomId: '', sousDomaine: 'api', type: 'A', valeur: '100.1.2.20' });
+  await enr(noms.pause.id, { nomId: '', sousDomaine: 'x', type: 'A', valeur: '100.1.2.30' });
   await transaction(pool, (c) => changerNom(c, ctx(), noms.pause.id, 'suspendre'));
 
   bilanInitial = await reconcilier();
@@ -227,7 +237,7 @@ beforeAll(async () => {
   // Les deux secondaires ont reçu la zone de l'extension.
   for (const ip of Object.values(SECONDAIRES))
     await attendre(
-      () => udp(ip, { nom: noms.perso.fqdn, type: 'A' }),
+      () => udp(ip, { nom: `h.${noms.perso.fqdn}`, type: 'A' }),
       (r) => r.reponses.length > 0,
       60_000,
     );
@@ -248,10 +258,13 @@ describe('T2-02 — service de résolution', () => {
   it('INV-05, INV-07 : le réconciliateur projette le registre et un second passage n’écrit rien', async () => {
     expect(bilanInitial.creees).toEqual(expect.arrayContaining([`${extension}.`, `${AMORCAGE}.`]));
     expect(bilanInitial.declareesSurSecondaires).toHaveLength(2 * bilanInitial.creees.length);
-    expect(bilanInitial.ecartes).toEqual([
-      `q.${noms.perso.fqdn} TXT avec "guillemets" : guillemet ou barre oblique inverse non représentable dans un TXT`,
-      `${noms.site.fqdn} A 198.51.100.99 : apex servi par les passerelles`,
-    ]);
+    expect([...bilanInitial.ecartes].sort()).toEqual(
+      [
+        `q.${noms.perso.fqdn} TXT avec "guillemets" : guillemet ou barre oblique inverse non représentable dans un TXT`,
+        `lien.${noms.perso.fqdn} CNAME ${noms.pause.fqdn} : CNAME désactivé : cible hors des noms publiés de l’organisation (E-15)`,
+        `app.${noms.site.fqdn} A 100.1.2.99 : adresse gérée par la plateforme (E-14)`,
+      ].sort(),
+    );
     const avant = await serie(PRIMAIRE, `${extension}.`);
     const second = await reconcilier();
     expect(second).toMatchObject({
@@ -265,9 +278,13 @@ describe('T2-02 — service de résolution', () => {
 
     // Contenu servi par un secondaire, depuis le réseau local : les enregistrements du registre, tels quels.
     const q = (nom: string, type: Question['type']): Promise<Reponse> => udp(FRONTAL.a1.local, { nom, type });
-    expect(adresses(await q(noms.perso.fqdn, 'A'))).toEqual(['198.51.100.10']);
-    expect((await q(noms.perso.fqdn, 'A')).reponses[0]?.ttl).toBe(120);
+    expect(adresses(await q(`h.${noms.perso.fqdn}`, 'A'))).toEqual(['100.1.2.10']);
+    expect((await q(`h.${noms.perso.fqdn}`, 'A')).reponses[0]?.ttl).toBe(120);
     expect((await q(`www.${noms.perso.fqdn}`, 'A')).reponses.map((r) => r.type)).toEqual(['CNAME', 'A']);
+    // E-14 : l'apex d'un nom publié, hébergé ou non, mène aux passerelles de la plateforme.
+    expect(adresses(await q(noms.perso.fqdn, 'A'))).toEqual(['172.31.54.31', '172.31.54.32']);
+    // E-15 : le CNAME vers un nom suspendu n'est pas publié.
+    expect((await q(`lien.${noms.perso.fqdn}`, 'A')).rcode).toBe(RCODE.NXDOMAIN);
     expect((await q(noms.perso.fqdn, 'MX')).reponses[0]?.donnee).toBe(`10 mx.${noms.perso.fqdn}`);
     expect((await q(noms.perso.fqdn, 'TXT')).reponses[0]?.donnee).toBe('v=essai été\t; fin');
     // Un nom seulement réservé ne résout pas (§9.3).
@@ -275,6 +292,7 @@ describe('T2-02 — service de résolution', () => {
     // Un nom suspendu ne mène qu'à la page d'information (passerelles), pas à ses enregistrements.
     const pause = await q(noms.pause.fqdn, 'A');
     expect(adresses(pause)).toEqual(['172.31.54.31', '172.31.54.32']);
+    expect((await q(`x.${noms.pause.fqdn}`, 'A')).rcode).toBe(RCODE.NXDOMAIN);
   });
 
   it('DNS-11 : port 53 public — zone d’amorçage seule ; aucune récursion ; toute autre question refusée', async () => {
@@ -296,14 +314,14 @@ describe('T2-02 — service de résolution', () => {
         reponses: [],
       });
     // Réseau local : zones souveraines servies sur 53 ; le reste refusé, là aussi.
-    expect(await udp(FRONTAL.a1.local, { nom: noms.perso.fqdn, type: 'A' })).toMatchObject({
+    expect(await udp(FRONTAL.a1.local, { nom: `h.${noms.perso.fqdn}`, type: 'A' })).toMatchObject({
       rcode: RCODE.NOERROR,
       aa: true,
     });
     expect((await udp(FRONTAL.a1.local, { nom: 'exemple.com', type: 'A', recursion: true })).rcode).toBe(RCODE.REFUSED);
     // DNS chiffré (DoT 853, DoH 443), certificat vérifié : zones souveraines servies, le reste refusé.
-    expect(adresses(await dot(pub, { nom: noms.perso.fqdn, type: 'A' }, ca))).toEqual(['198.51.100.10']);
-    expect(adresses(await doh(pub, { nom: noms.perso.fqdn, type: 'A' }, ca))).toEqual(['198.51.100.10']);
+    expect(adresses(await dot(pub, { nom: `h.${noms.perso.fqdn}`, type: 'A' }, ca))).toEqual(['100.1.2.10']);
+    expect(adresses(await doh(pub, { nom: `h.${noms.perso.fqdn}`, type: 'A' }, ca))).toEqual(['100.1.2.10']);
     expect((await dot(pub, { nom: 'exemple.com', type: 'A', recursion: true }, ca)).rcode).toBe(RCODE.REFUSED);
     expect((await doh(pub, { nom: 'exemple.com', type: 'A', recursion: true }, ca)).rcode).toBe(RCODE.REFUSED);
   });
@@ -321,10 +339,24 @@ describe('T2-02 — service de résolution', () => {
   });
 
   it('DNS-14 : vue différenciée — adresses locales au réseau local, publiques aux autres, sans usurpation', async () => {
-    const local = await udp(FRONTAL.a1.local, { nom: noms.site.fqdn, type: 'A' });
+    // Les contrôles de santé des passerelles (ifportup) s'établissent après le chargement de la zone : on attend
+    // leur premier verdict ; les valeurs exigées ensuite sont exactes, sans tolérance.
+    const local = (
+      await attendre(
+        () => udp(FRONTAL.a1.local, { nom: noms.site.fqdn, type: 'A' }),
+        (r) => adresses(r).join() === '172.31.54.31,172.31.54.32',
+        30_000,
+      )
+    ).r;
     expect(adresses(local)).toEqual(['172.31.54.31', '172.31.54.32']);
     // Le client distant (DNS chiffré, la zone lui est refusée sur 53) est orienté vers sa région (B).
-    const distant = await dot(FRONTAL.a1.public, { nom: noms.site.fqdn, type: 'A' }, ca);
+    const distant = (
+      await attendre(
+        () => dot(FRONTAL.a1.public, { nom: noms.site.fqdn, type: 'A' }, ca),
+        (r) => adresses(r).join() === '172.31.53.41',
+        30_000,
+      )
+    ).r;
     expect(adresses(distant)).toEqual(['172.31.53.41']);
     // Un client distant qui se dit du réseau local (sous-réseau client forgé) n'obtient pas les adresses locales.
     const forge = await dot(FRONTAL.a1.public, { nom: noms.site.fqdn, type: 'A', sousReseau: '172.31.54.9/32' }, ca);
@@ -334,9 +366,15 @@ describe('T2-02 — service de résolution', () => {
     const ailleurs = await udp(SECONDAIRES.a1, { nom: noms.site.fqdn, type: 'A', sousReseau: '198.51.100.7/32' });
     expect(adresses(ailleurs)).toEqual(['172.31.53.31', '172.31.53.32']);
     // Les sous-domaines du titulaire restent les siens, dans les deux vues.
-    expect(adresses(await udp(FRONTAL.a1.local, { nom: `api.${noms.site.fqdn}`, type: 'A' }))).toEqual([
-      '198.51.100.20',
-    ]);
+    expect(adresses(await udp(FRONTAL.a1.local, { nom: `api.${noms.site.fqdn}`, type: 'A' }))).toEqual(['100.1.2.20']);
+    // Un sous-domaine lié à une application mène aux passerelles, pas à l'adresse posée par le titulaire.
+    // Question directe à CHAQUE secondaire, sans attente : nom jamais demandé jusque-là, ses contrôles de
+    // santé sont pourtant déjà établis (zone de santé interrogée par les frontaux).
+    for (const ip of Object.values(SECONDAIRES))
+      expect(
+        adresses(await udp(ip, { nom: `app.${noms.site.fqdn}`, type: 'A', sousReseau: '172.31.54.9/32' })),
+        ip,
+      ).toEqual(['172.31.54.31', '172.31.54.32']);
   });
 
   it('DNS-13 (TST-25) : durée de vie 60 s ; passerelle puis région défaillantes écartées, puis rétablies', async () => {
@@ -360,7 +398,7 @@ describe('T2-02 — service de résolution', () => {
     consigner('DNS-13', mesures);
   }, 300_000);
 
-  it('DNS-15 : propagation vers TOUS les secondaires en moins de 60 s ; expiration ≥ 30 jours', async () => {
+  it('DNS-15 : propagation vers TOUS les secondaires en moins de 60 s ; expiration ≥ 60 jours (E-23)', async () => {
     const valeur = `propagation-${randomBytes(4).toString('hex')}`;
     const debut = Date.now();
     await transaction(pool, (c) =>
@@ -381,8 +419,8 @@ describe('T2-02 — service de résolution', () => {
     consigner('DNS-15', { 'propagation registre → deux secondaires': ms });
     for (const ip of Object.values(SECONDAIRES)) {
       const soa = (await udp(ip, { nom: `${extension}.`, type: 'SOA' })).reponses[0]?.donnee.split(' ') ?? [];
-      // Valeur EXIGÉE (DNS-15 : 30 jours), jamais la constante du code qu'on essaie.
-      expect(Number(soa[5]), `${ip} : expiration du SOA`).toBeGreaterThanOrEqual(30 * 86_400);
+      // Valeur EXIGÉE (DNS-15 modifiée par E-23 : 60 jours), jamais la constante du code qu'on essaie.
+      expect(Number(soa[5]), `${ip} : expiration du SOA`).toBeGreaterThanOrEqual(60 * 86_400);
     }
   }, 120_000);
 
@@ -392,7 +430,10 @@ describe('T2-02 — service de résolution', () => {
     docker('stop', '-t', '0', 'souverain-dns-primaire');
     try {
       for (const ip of Object.values(SECONDAIRES))
-        expect(await udp(ip, { nom: noms.perso.fqdn, type: 'A' })).toMatchObject({ rcode: RCODE.NOERROR, aa: true });
+        expect(await udp(ip, { nom: `h.${noms.perso.fqdn}`, type: 'A' })).toMatchObject({
+          rcode: RCODE.NOERROR,
+          aa: true,
+        });
     } finally {
       docker('start', 'souverain-dns-primaire');
     }
@@ -409,33 +450,43 @@ describe('T2-02 — service de résolution', () => {
           nomId: noms.perso.id,
           sousDomaine: 'isole',
           type: 'A',
-          valeur: '198.51.100.40',
+          valeur: '100.1.2.40',
         }),
       );
-      const bilan = await reconcilier();
+      // Le service de fond tel que lancé par l'API (principal.ts), horloge injectée, alertes recueillies.
+      const alertes: { message: string; champs: Record<string, unknown> }[] = [];
+      const alerter = (message: string, champs: Record<string, unknown>): void => {
+        alertes.push({ message, champs });
+      };
+      const t0 = new Date();
+      const tour = (etat: EtatServiceDns, ms: number): ReturnType<typeof tourServiceDns> =>
+        tourServiceDns(pool, porte(), configuration(), etat, new Date(t0.getTime() + ms), alerter);
+      const a2 = `http://${SECONDAIRES.a2}:8081`;
+      const divergence = (): unknown[] =>
+        alertes
+          .filter((a) => a.message.includes('DNS-15') && a.champs['zone'] === zone)
+          .map((a) => a.champs['enRetard']);
+      const premier = await tour(new Map(), 0);
       // Le secondaire injoignable est signalé ; il ne bloque ni le primaire ni l'autre secondaire.
-      expect(bilan.modifiees).toHaveLength(1);
-      expect(bilan.secondairesInjoignables.map((x) => x.secondaire)).toEqual([`http://${SECONDAIRES.a2}:8081`]);
+      expect(premier.bilan?.modifiees).toHaveLength(1);
+      expect(premier.bilan?.secondairesInjoignables.map((x) => x.secondaire)).toEqual([a2]);
+      expect(alertes.some((a) => a.message === 'DNS : secondaire injoignable' && a.champs['secondaire'] === a2)).toBe(
+        true,
+      );
       await attendre(
         () => udp(SECONDAIRES.a1, { nom: `isole.${noms.perso.fqdn}`, type: 'A' }),
         (r) => r.reponses.length > 0,
         60_000,
       );
-      const isole = await udp(SECONDAIRE_A2_USAGERS, { nom: noms.perso.fqdn, type: 'A' });
+      // Isolé, A2 sert encore la version reçue (ses usagers ne voient pas le nouvel enregistrement).
+      const isole = await udp(SECONDAIRE_A2_USAGERS, { nom: `h.${noms.perso.fqdn}`, type: 'A' });
       expect(isole).toMatchObject({ rcode: RCODE.NOERROR, aa: true });
-      const releve = async (): Promise<Map<string, number | null>> =>
-        new Map([
-          ['primaire', await serie(PRIMAIRE, zone)],
-          ['a1', await serie(SECONDAIRES.a1, zone)],
-          ['a2', await serie(SECONDAIRE_A2_USAGERS, zone)],
-        ]);
-      const t0 = new Date();
-      const s0 = suivreSeries({ divergeDepuis: null }, await releve(), t0);
-      expect(s0).toMatchObject({ alerte: false, enRetard: ['a2'] });
-      const a5 = suivreSeries(s0.suivi, await releve(), new Date(t0.getTime() + 300_000));
-      expect(a5.alerte, 'exactement 5 min : pas encore').toBe(false);
-      const apres = suivreSeries(a5.suivi, await releve(), new Date(t0.getTime() + 301_000));
-      expect(apres).toMatchObject({ alerte: true, enRetard: ['a2'] });
+      expect((await udp(SECONDAIRE_A2_USAGERS, { nom: `isole.${noms.perso.fqdn}`, type: 'A' })).reponses).toEqual([]);
+      expect((await serie(SECONDAIRE_A2_USAGERS, zone)) ?? 0).toBeLessThan((await serie(PRIMAIRE, zone)) ?? 0);
+      const a5 = await tour(premier.etat, 300_000);
+      expect(divergence(), 'exactement 5 min : pas encore d’alerte').toEqual([]);
+      const apres = await tour(a5.etat, 301_000);
+      expect(divergence(), 'divergence de plus de 5 min : alerte').toEqual([[a2]]);
       docker('network', 'connect', '--ip', SECONDAIRES.a2, 'souverain-dns-public', 'souverain-dns-sec-a2');
       // Rattrapage : le primaire renotifie (procédure d'exploitation, infra/dns/README.md).
       docker('exec', 'souverain-dns-primaire', 'pdns_control', 'notify', zone);
@@ -444,8 +495,19 @@ describe('T2-02 — service de résolution', () => {
         (r) => r.reponses.length > 0,
         60_000,
       );
-      const fin = suivreSeries(apres.suivi, await releve(), new Date(t0.getTime() + 302_000));
-      expect(fin).toEqual({ suivi: { divergeDepuis: null }, alerte: false, enRetard: [] });
+      await attendre(
+        () => udp(SECONDAIRE_A2_USAGERS, { nom: `isole.${noms.perso.fqdn}`, type: 'A' }),
+        (r) => r.reponses.length > 0,
+        60_000,
+      );
+      const avant = alertes.length;
+      const fin = await tour(apres.etat, 302_000);
+      expect(fin.etat.get(zone), 'convergence : le suivi repart de zéro').toEqual({ divergeDepuis: null });
+      // Une fois rattrapé : plus de divergence ni de secondaire injoignable ; seules restent les valeurs écartées.
+      expect(
+        alertes.slice(avant).map((a) => a.message),
+        'plus aucune alerte de divergence une fois rattrapé',
+      ).toEqual(['DNS : enregistrements écartés']);
     } finally {
       try {
         docker('network', 'connect', '--ip', SECONDAIRES.a2, 'souverain-dns-public', 'souverain-dns-sec-a2');
@@ -499,11 +561,10 @@ describe('T2-02 — service de résolution', () => {
     // Sur le banc : un point tombe, l'autre répond.
     docker('stop', '-t', '0', 'souverain-dns-frontal-a1');
     try {
-      await expect(dot(FRONTAL.a1.public, { nom: noms.perso.fqdn, type: 'A' }, ca, 1500)).rejects.toThrow();
-      expect(adresses(await dot(FRONTAL.a2.public, { nom: noms.perso.fqdn, type: 'A' }, ca))).toEqual([
-        '198.51.100.10',
-      ]);
-      expect(adresses(await udp(FRONTAL.a2.local, { nom: noms.perso.fqdn, type: 'A' }))).toEqual(['198.51.100.10']);
+      const h = `h.${noms.perso.fqdn}`;
+      await expect(dot(FRONTAL.a1.public, { nom: h, type: 'A' }, ca, 1500)).rejects.toThrow();
+      expect(adresses(await dot(FRONTAL.a2.public, { nom: h, type: 'A' }, ca))).toEqual(['100.1.2.10']);
+      expect(adresses(await udp(FRONTAL.a2.local, { nom: h, type: 'A' }))).toEqual(['100.1.2.10']);
     } finally {
       docker('start', 'souverain-dns-frontal-a1');
     }

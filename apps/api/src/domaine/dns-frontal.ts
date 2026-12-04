@@ -10,7 +10,7 @@
  *   4. tout le reste : REFUSÉ — aucune récursion, aucune autre zone (DNS-11).
  */
 import { isIP } from 'node:net';
-import { absolu } from './zones-dns.js';
+import { absolu, ZONE_SANTE } from './zones-dns.js';
 
 export interface Frontal {
   readonly zonesSouveraines: readonly string[];
@@ -80,9 +80,11 @@ export function configurationDnsdist(f: Frontal): string {
     'setECSSourcePrefixV4(32)',
     'setECSSourcePrefixV6(128)',
   ];
+  // Contrôle de chaque secondaire sur la zone de santé : il prouve que le secondaire sert les zones de la
+  // plateforme ET y garde actifs les contrôles des passerelles (voir ZONE_SANTE).
   for (const s of f.secondaires.map(serveur))
     l.push(
-      `newServer({ address = '${s}', pool = 'autorite', useClientSubnet = true, checkName = '${amorcage}', checkType = 'SOA', mustResolve = true })`,
+      `newServer({ address = '${s}', pool = 'autorite', useClientSubnet = true, checkName = '${ZONE_SANTE}', checkType = 'A', mustResolve = true })`,
     );
   l.push('local locaux = newNMG()');
   for (const r of f.reseauxLocaux.map(reseau)) l.push(`locaux:addMask('${r}')`);

@@ -41,6 +41,11 @@ export async function baseDeTest(): Promise<{
     await migrer(proprietaire, MIGRATIONS);
     // Mot de passe de test seulement ; en production il est posé par le déploiement (secret SOPS).
     await proprietaire.query("ALTER ROLE souverain_app PASSWORD 'essai-app'");
+    // CLU-02 : l'instance d'essai est inscrite dans la région d'écriture (en production : au déploiement,
+    // infra/grappe/registre-region.md). Sans inscription, le registre refuse toute écriture.
+    await proprietaire.query(
+      "INSERT INTO grappes_region (grappe, region) SELECT current_setting('cluster_name'), 'mere' ON CONFLICT DO NOTHING",
+    );
   } finally {
     await admin.query('SELECT pg_advisory_unlock(7260002)');
   }
