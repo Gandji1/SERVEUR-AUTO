@@ -57,11 +57,12 @@ détecté).
 | Domaine d'amorçage réel (`@DOMAINE_AMORCAGE@`) | D2 : domaine à acquérir | Acquisition |
 | DNSSEC (DNS-16) | Analyse : `preuves/DNS-16.md`, à valider par le MOA | Validation MOA |
 
-## DNS-14 : échec intermittent de l'essai, cause établie (2026-12-06)
+## DNS-14 : échec intermittent de l'essai — reste « en cours » (2026-12-06)
 
-Dans la porte complète, puis seul juste après le démarrage du banc, l'essai a reçu une vue incomplète : la
-région B, ou une seule passerelle de A. Cause : chaque secondaire contrôle la santé des passerelles (`ifportup`)
-de façon asynchrone. Tant que ses premiers contrôles ne sont pas revenus, ce qui est plus long sous charge, une
-passerelle est tenue pour absente et la réponse se rabat sur l'ensemble suivant. C'est le comportement voulu
-(DNS-13). L'essai attend désormais, comme précondition, que chaque secondaire voie les deux passerelles de A
-(60 s au plus) ; ses assertions sont inchangées.
+L'essai a reçu plusieurs fois une vue fausse : la région B, ou une seule passerelle de A, au lieu de l'ordre
+déclaré. Une fois aussi, le client local a reçu les adresses publiques au lieu des adresses locales. Piste établie
+pour le premier cas : chaque secondaire contrôle la santé des passerelles (`ifportup`) de façon asynchrone, et une
+passerelle encore non contrôlée est tenue pour absente. Une précondition d'attente a été essayée puis retirée : elle
+reprenait la requête même de l'assertion et pouvait masquer un mauvais ordre passager. Le cas « client local » n'est
+pas expliqué. Plusieurs échecs ont eu lieu pendant qu'une autre exécution utilisait le même banc. À établir sur un
+banc utilisé par un seul processus.

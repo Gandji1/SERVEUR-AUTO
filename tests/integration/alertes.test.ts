@@ -151,7 +151,7 @@ describe('SEC-07 — canal d’alerte vers les astreintes', () => {
     }
   }, 120_000);
 
-  it('SEC-07 et ADM-06 : serveur démarré (demarrer) — activation et ancre amputée alertent les astreintes', async () => {
+  it('SEC-07, ADM-06 et DNS-15 : serveur démarré (demarrer) — activation et ancre amputée alertent les astreintes', async () => {
     recus.length = 0;
     const base = await baseDeTest();
     const dossier = mkdtempSync(join(tmpdir(), 'ancre-demarrer-'));
@@ -163,8 +163,14 @@ describe('SEC-07 — canal d’alerte vers les astreintes', () => {
         SOUVERAIN_ECOUTE: '127.0.0.1:0',
         SOUVERAIN_ALERTES_URL: url,
         SOUVERAIN_ANCRE_AUDIT: dossier,
+        // DNS-15 : accès PowerDNS volontairement injoignable — la surveillance lancée par demarrer doit alerter.
+        SOUVERAIN_DNS_PRIMAIRE_API: 'http://127.0.0.1:9',
+        SOUVERAIN_DNS_PRIMAIRE_ADRESSE: '127.0.0.1',
+        SOUVERAIN_DNS_SECONDAIRES_API: 'http://127.0.0.1:9',
+        SOUVERAIN_DNS_CLE_API: 'essai',
+        SOUVERAIN_DNS_CLE_TSIG: 'transfert.',
       },
-      { surveillanceMs: 100, alertesMs: 100 },
+      { surveillanceMs: 100, alertesMs: 100, seriesMs: 100 },
     );
     try {
       const parts: string[] = [];
@@ -206,6 +212,10 @@ describe('SEC-07 — canal d’alerte vers les astreintes', () => {
       await expect
         .poll(async () => (await base.pool.query('SELECT 1 FROM alertes_remises')).rowCount, { timeout: 15_000 })
         .toBe(1);
+      // DNS-15 : la surveillance des séries tourne dans le serveur démarré ; son relevé en échec est alerté.
+      await expect
+        .poll(() => recus.map((x) => String(x['message'])), { timeout: 15_000 })
+        .toContainEqual('surveillance des numéros de série en échec (DNS-15)');
       // Ancre : attendre un segment, puis l'amputer sur le « site de sauvegarde » → alerte.
       await expect.poll(() => readdirSync(dossier).length, { timeout: 15_000 }).toBeGreaterThan(0);
       for (const f of readdirSync(dossier)) rmSync(join(dossier, f));

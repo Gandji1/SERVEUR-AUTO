@@ -348,6 +348,8 @@ export function demarrerSurveillanceSeries(
 export interface Intervalles {
   readonly surveillanceMs: number;
   readonly alertesMs: number;
+  /** DNS-15 : relevé des numéros de série (30 s par défaut). */
+  readonly seriesMs?: number;
 }
 
 export async function demarrer(
@@ -478,7 +480,11 @@ export async function demarrer(
   const arreterSeries =
     dns === undefined
       ? (): void => undefined
-      : demarrerSurveillanceSeries(dns, (m, champs) => config.journal?.('alerte', m, champs));
+      : demarrerSurveillanceSeries(
+          dns,
+          (m, champs) => config.journal?.('alerte', m, champs),
+          intervalles.seriesMs ?? 30_000,
+        );
   const executants = grappe === undefined ? EXECUTANTS : { ...EXECUTANTS, ...executantsNoeuds() };
   const arreterExecutant = demarrerExecutant(pool, executants, (e: unknown) => {
     config.journal?.('alerte', 'exécutant des tâches en échec', { nom: e instanceof Error ? e.name : '' });
