@@ -104,7 +104,8 @@ frontaux() { # $1 configuration dnsdist calculée par configurationDnsdist
 }
 
 arreter() {
-  docker ps -a --format '{{.Names}}' | grep -E '^souverain-dns-' | xargs -r docker rm -f >/dev/null
+  # Aucun conteneur du banc : grep ne trouve rien et sort en 1 (pipefail) ; ce n'est pas une erreur.
+  { docker ps -a --format '{{.Names}}' | grep -E '^souverain-dns-' || true; } | xargs -r docker rm -f >/dev/null
   for n in "$PUBLIC" "$USAGERS"; do docker network rm "$n" >/dev/null 2>&1 || true; done
 }
 
