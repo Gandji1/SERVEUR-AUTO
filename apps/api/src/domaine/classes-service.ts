@@ -110,5 +110,6 @@ export function regleAccesCache(locataire: string, application: string): readonl
     '-scan',
     '-randomkey',
     '-dbsize',
+    '-info',
   ];
 }

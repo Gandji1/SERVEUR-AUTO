@@ -78,6 +78,7 @@ describe('T2-09 — cache (DAT-17)', () => {
       () => c.scan('0'),
       () => c.randomkey(),
       () => c.dbsize(),
+      () => c.info(),
       () => c.config('GET', 'maxmemory'),
     ]) {
       await expect(commande()).rejects.toThrow(/NOPERM|no permissions|unknown command/i);
