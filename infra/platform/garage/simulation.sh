@@ -50,10 +50,14 @@ case ${1:-etat} in
     for s in rpc_secret admin_token metrics_token; do
       [ -f ".outils/garage/$s" ] || openssl rand -hex 32 > ".outils/garage/$s"
     done
-    sed -e "s|@RPC_SECRET@|$(cat .outils/garage/rpc_secret)|" \
-      -e "s|@ADMIN_TOKEN@|$(cat .outils/garage/admin_token)|" \
-      -e "s|@METRICS_TOKEN@|$(cat .outils/garage/metrics_token)|" \
-      infra/platform/garage/grappe-objets.yaml | k apply -f - >/dev/null
+    k apply -f - < infra/platform/garage/grappe-objets.yaml >/dev/null
+    # SEC-02 : le Secret est créé ici, jamais versionné.
+    { printf 'rpc_secret=%s\n' "$(cat .outils/garage/rpc_secret)"
+      printf 'admin_token=%s\n' "$(cat .outils/garage/admin_token)"
+      printf 'metrics_token=%s\n' "$(cat .outils/garage/metrics_token)"; } > .outils/garage/secrets.env
+    docker cp .outils/garage/secrets.env "k3d-$NOM-server-1:/tmp/garage-secrets.env"
+    docker exec "k3d-$NOM-server-1" sh -c "kubectl -n $NS create secret generic garage-secrets \
+      --from-env-file=/tmp/garage-secrets.env --dry-run=client -o yaml | kubectl apply -f - >/dev/null; rm -f /tmp/garage-secrets.env"
     for _ in $(seq 1 150); do
       prets=$(k -n "$NS" get pods -l app=garage -o jsonpath='{.items[*].status.phase}' 2>/dev/null |
         tr ' ' '\n' | grep -c '^Running$' || true)

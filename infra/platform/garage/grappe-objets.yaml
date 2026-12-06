@@ -13,17 +13,9 @@
 apiVersion: v1
 kind: Namespace
 metadata: { name: objets }
----
-apiVersion: v1
-kind: Secret
-metadata: { name: garage-secrets, namespace: objets }
-type: Opaque
-stringData:
-  # Jetons d'administration et de réplication. En production ils viennent du coffre (SOPS + age, ADR-40) et
-  # ne figurent jamais dans un manifeste ; ici ils sont posés par l'essai, qui les tire au hasard.
-  rpc_secret: '@RPC_SECRET@'
-  admin_token: '@ADMIN_TOKEN@'
-  metrics_token: '@METRICS_TOKEN@'
+# Le Secret garage-secrets (jetons d'administration, de réplication, de métriques) n'est JAMAIS versionné
+# (SEC-02) : en production il vient du coffre (SOPS + age, ADR-40) ; en simulation, l'installateur le crée
+# (infra/platform/garage/simulation.sh), valeurs tirées au hasard.
 ---
 apiVersion: v1
 kind: ConfigMap
