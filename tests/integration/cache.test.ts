@@ -75,10 +75,17 @@ describe('T2-09 — cache (DAT-17)', () => {
       () => c.flushall(),
       () => c.flushdb(),
       () => c.keys('*'),
+      () => c.scan('0'),
+      () => c.randomkey(),
+      () => c.dbsize(),
       () => c.config('GET', 'maxmemory'),
     ]) {
       await expect(commande()).rejects.toThrow(/NOPERM|no permissions|unknown command/i);
     }
+    // Témoin : une clé d'un autre locataire existe bel et bien dans l'instance partagée.
+    const cB = connecter(`${b.locataire}-${b.app}`);
+    await cB.set(`${prefixeCache(b.locataire, b.app)}session`, 'presente');
+    expect(await cB.get(`${prefixeCache(b.locataire, b.app)}session`)).toBe('presente');
   });
 
   it('DAT-17 : le cache vidé ne perd aucune donnée dont la perte serait inacceptable', async () => {

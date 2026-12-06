@@ -105,5 +105,10 @@ export function regleAccesCache(locataire: string, application: string): readonl
     '-flushall',
     '-flushdb',
     '-keys',
+    // E-30 : aucune énumération de l'espace de clés partagé — SCAN et RANDOMKEY renvoient des clés hors du
+    // préfixe (constaté par la vérification indépendante), DBSIZE révèle l'activité des autres.
+    '-scan',
+    '-randomkey',
+    '-dbsize',
   ];
 }
