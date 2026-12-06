@@ -28,7 +28,7 @@ beforeAll(async () => {
   ({ pool, fermer } = await baseDeTest());
   org = await transaction(pool, (c) => creerOrganisation(c, ctx(), 'taches-org', 'taches-org'));
 }, 120_000);
-afterAll(async () => fermer());
+afterAll(async () => fermer(), 60_000);
 
 const ctx = (): Contexte => ({ auteur: 'essai:taches', correlation: randomBytes(16).toString('hex') });
 const tache = (type: string): Promise<string> =>

@@ -24,7 +24,7 @@ let urlApp: string;
 let nomBase: string;
 let fermer: () => Promise<void>;
 beforeAll(async () => ({ pool, proprietaire, urlApp, nom: nomBase, fermer } = await baseDeTest()), 120_000);
-afterAll(async () => fermer());
+afterAll(async () => fermer(), 60_000);
 
 const ctx = (): Contexte => ({ auteur: 'op:essai', correlation: randomBytes(16).toString('hex') });
 const creer = (identifiant: string): Promise<string> =>
