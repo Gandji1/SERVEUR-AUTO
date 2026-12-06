@@ -29,6 +29,10 @@ import {
 } from '../../apps/api/src/domaine/zones-dns.js';
 import { powerDns } from '../../apps/api/src/infra/powerdns.js';
 import { baseDeTest } from './base.js';
+import { politiqueSortie } from '../../apps/api/src/http/sortie.js';
+
+/** E-14 : plages publiques déclarées du MOA (exemple d'essai). */
+const PLAGES = { publiquesMoa: ['41.79.0.0/16'], refus: politiqueSortie([]) };
 import { adresses, doh, dot, RCODE, tcpDns, udp, type Question, type Reponse } from './client-dns.js';
 
 const R = new URL('../../', import.meta.url).pathname;
@@ -188,17 +192,17 @@ beforeAll(async () => {
     if (k !== 'reserve') await transaction(pool, (c) => attribuer(c, ctx(), n.id, titulaireId));
   }
   const enr = (nomId: string, e: Parameters<typeof ajouterEnregistrement>[3]): Promise<unknown> =>
-    transaction(pool, (c) => ajouterEnregistrement(c, ctx(), titulaireId, { ...e, nomId }));
-  await enr(noms.perso.id, { nomId: '', type: 'A', valeur: '198.51.100.10', ttl: 120 });
+    transaction(pool, (c) => ajouterEnregistrement(c, ctx(), titulaireId, { ...e, nomId }, PLAGES));
+  await enr(noms.perso.id, { nomId: '', type: 'A', valeur: '41.79.100.10', ttl: 120 });
   await enr(noms.perso.id, { nomId: '', sousDomaine: 'www', type: 'CNAME', valeur: noms.perso.fqdn });
   await enr(noms.perso.id, { nomId: '', type: 'MX', valeur: `mx.${noms.perso.fqdn}`, priorite: 10 });
   await enr(noms.perso.id, { nomId: '', type: 'TXT', valeur: 'v=essai été\t; fin' });
   // Valeur que PowerDNS ne sait pas restituer : écartée avec son motif, sans bloquer la zone.
   await enr(noms.perso.id, { nomId: '', sousDomaine: 'q', type: 'TXT', valeur: 'avec "guillemets"' });
   // Le titulaire d'un nom hébergé pose un A d'apex : la plateforme en reste l'unique source (écarté).
-  await enr(noms.site.id, { nomId: '', type: 'A', valeur: '198.51.100.99' });
-  await enr(noms.site.id, { nomId: '', sousDomaine: 'api', type: 'A', valeur: '198.51.100.20' });
-  await enr(noms.pause.id, { nomId: '', type: 'A', valeur: '198.51.100.30' });
+  await enr(noms.site.id, { nomId: '', type: 'A', valeur: '41.79.100.99' });
+  await enr(noms.site.id, { nomId: '', sousDomaine: 'api', type: 'A', valeur: '41.79.100.20' });
+  await enr(noms.pause.id, { nomId: '', type: 'A', valeur: '41.79.100.30' });
   await transaction(pool, (c) => changerNom(c, ctx(), noms.pause.id, 'suspendre'));
 
   bilanInitial = await reconcilier();
@@ -250,7 +254,7 @@ describe('T2-02 — service de résolution', () => {
     expect(bilanInitial.declareesSurSecondaires).toHaveLength(2 * bilanInitial.creees.length);
     expect(bilanInitial.ecartes).toEqual([
       `q.${noms.perso.fqdn} TXT avec "guillemets" : guillemet ou barre oblique inverse non représentable dans un TXT`,
-      `${noms.site.fqdn} A 198.51.100.99 : apex servi par les passerelles`,
+      `${noms.site.fqdn} A 41.79.100.99 : apex servi par les passerelles`,
     ]);
     const avant = await serie(PRIMAIRE, `${extension}.`);
     const second = await reconcilier();
@@ -265,7 +269,7 @@ describe('T2-02 — service de résolution', () => {
 
     // Contenu servi par un secondaire, depuis le réseau local : les enregistrements du registre, tels quels.
     const q = (nom: string, type: Question['type']): Promise<Reponse> => udp(FRONTAL.a1.local, { nom, type });
-    expect(adresses(await q(noms.perso.fqdn, 'A'))).toEqual(['198.51.100.10']);
+    expect(adresses(await q(noms.perso.fqdn, 'A'))).toEqual(['41.79.100.10']);
     expect((await q(noms.perso.fqdn, 'A')).reponses[0]?.ttl).toBe(120);
     expect((await q(`www.${noms.perso.fqdn}`, 'A')).reponses.map((r) => r.type)).toEqual(['CNAME', 'A']);
     expect((await q(noms.perso.fqdn, 'MX')).reponses[0]?.donnee).toBe(`10 mx.${noms.perso.fqdn}`);
@@ -302,8 +306,8 @@ describe('T2-02 — service de résolution', () => {
     });
     expect((await udp(FRONTAL.a1.local, { nom: 'exemple.com', type: 'A', recursion: true })).rcode).toBe(RCODE.REFUSED);
     // DNS chiffré (DoT 853, DoH 443), certificat vérifié : zones souveraines servies, le reste refusé.
-    expect(adresses(await dot(pub, { nom: noms.perso.fqdn, type: 'A' }, ca))).toEqual(['198.51.100.10']);
-    expect(adresses(await doh(pub, { nom: noms.perso.fqdn, type: 'A' }, ca))).toEqual(['198.51.100.10']);
+    expect(adresses(await dot(pub, { nom: noms.perso.fqdn, type: 'A' }, ca))).toEqual(['41.79.100.10']);
+    expect(adresses(await doh(pub, { nom: noms.perso.fqdn, type: 'A' }, ca))).toEqual(['41.79.100.10']);
     expect((await dot(pub, { nom: 'exemple.com', type: 'A', recursion: true }, ca)).rcode).toBe(RCODE.REFUSED);
     expect((await doh(pub, { nom: 'exemple.com', type: 'A', recursion: true }, ca)).rcode).toBe(RCODE.REFUSED);
   });
@@ -335,7 +339,7 @@ describe('T2-02 — service de résolution', () => {
     expect(adresses(ailleurs)).toEqual(['172.31.53.31', '172.31.53.32']);
     // Les sous-domaines du titulaire restent les siens, dans les deux vues.
     expect(adresses(await udp(FRONTAL.a1.local, { nom: `api.${noms.site.fqdn}`, type: 'A' }))).toEqual([
-      '198.51.100.20',
+      '41.79.100.20',
     ]);
   });
 
@@ -364,7 +368,13 @@ describe('T2-02 — service de résolution', () => {
     const valeur = `propagation-${randomBytes(4).toString('hex')}`;
     const debut = Date.now();
     await transaction(pool, (c) =>
-      ajouterEnregistrement(c, ctx(), titulaireId, { nomId: noms.perso.id, sousDomaine: 'p', type: 'TXT', valeur }),
+      ajouterEnregistrement(
+        c,
+        ctx(),
+        titulaireId,
+        { nomId: noms.perso.id, sousDomaine: 'p', type: 'TXT', valeur },
+        PLAGES,
+      ),
     );
     expect((await reconcilier()).modifiees).toHaveLength(1);
     for (const ip of Object.values(SECONDAIRES)) {
@@ -405,12 +415,18 @@ describe('T2-02 — service de résolution', () => {
     docker('network', 'disconnect', 'souverain-dns-public', 'souverain-dns-sec-a2');
     try {
       await transaction(pool, (c) =>
-        ajouterEnregistrement(c, ctx(), titulaireId, {
-          nomId: noms.perso.id,
-          sousDomaine: 'isole',
-          type: 'A',
-          valeur: '198.51.100.40',
-        }),
+        ajouterEnregistrement(
+          c,
+          ctx(),
+          titulaireId,
+          {
+            nomId: noms.perso.id,
+            sousDomaine: 'isole',
+            type: 'A',
+            valeur: '41.79.100.40',
+          },
+          PLAGES,
+        ),
       );
       const bilan = await reconcilier();
       // Le secondaire injoignable est signalé ; il ne bloque ni le primaire ni l'autre secondaire.
@@ -500,10 +516,8 @@ describe('T2-02 — service de résolution', () => {
     docker('stop', '-t', '0', 'souverain-dns-frontal-a1');
     try {
       await expect(dot(FRONTAL.a1.public, { nom: noms.perso.fqdn, type: 'A' }, ca, 1500)).rejects.toThrow();
-      expect(adresses(await dot(FRONTAL.a2.public, { nom: noms.perso.fqdn, type: 'A' }, ca))).toEqual([
-        '198.51.100.10',
-      ]);
-      expect(adresses(await udp(FRONTAL.a2.local, { nom: noms.perso.fqdn, type: 'A' }))).toEqual(['198.51.100.10']);
+      expect(adresses(await dot(FRONTAL.a2.public, { nom: noms.perso.fqdn, type: 'A' }, ca))).toEqual(['41.79.100.10']);
+      expect(adresses(await udp(FRONTAL.a2.local, { nom: noms.perso.fqdn, type: 'A' }))).toEqual(['41.79.100.10']);
     } finally {
       docker('start', 'souverain-dns-frontal-a1');
     }

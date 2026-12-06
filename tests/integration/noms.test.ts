@@ -27,6 +27,13 @@ import {
   type Nom,
 } from '../../apps/api/src/domaine/noms.js';
 import { creerOrganisation, type Contexte } from '../../apps/api/src/domaine/organisations.js';
+import { politiqueSortie } from '../../apps/api/src/http/sortie.js';
+
+/** E-14 : plages publiques déclarées du MOA (exemple d'essai) ; plages internes de la grappe et de la gestion. */
+const PLAGES = {
+  publiquesMoa: ['41.79.0.0/16', '2c0f:f7a8::/32'],
+  refus: politiqueSortie(['10.70.0.0/16', '10.42.0.0/16']),
+};
 import { baseDeTest } from './base.js';
 
 let b: Awaited<ReturnType<typeof baseDeTest>>;
@@ -219,22 +226,28 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
   it('DNS-08 : types A, AAAA, CNAME, MX, TXT acceptés ; SOA et NS sont refusés, la plateforme les gère', async () => {
     const n = await actifPourTitulaire();
     const ajouts: [string, Record<string, unknown>][] = [
-      ['A', { sousDomaine: 'a', type: 'A', valeur: '10.70.1.11' }],
-      ['AAAA', { sousDomaine: 'b', type: 'AAAA', valeur: 'fd70:5a1b:c3d4:70::1' }],
+      ['A', { sousDomaine: 'a', type: 'A', valeur: '41.79.1.11' }],
+      ['AAAA', { sousDomaine: 'b', type: 'AAAA', valeur: '2c0f:f7a8:70::1' }],
       ['CNAME', { sousDomaine: 'c', type: 'CNAME', valeur: 'cible.exemple.bni' }],
       ['MX', { sousDomaine: '', type: 'MX', valeur: 'courriel.exemple.bni', priorite: 10 }],
       ['TXT', { sousDomaine: '', type: 'TXT', valeur: 'v=spf1 -all' }],
     ];
     for (const [nomType, e] of ajouts) {
       const r = await transaction(pool, (c) =>
-        ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, ...e } as never),
+        ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, ...e } as never, PLAGES),
       );
       expect(r.type, nomType).toBe(nomType);
     }
     for (const type of TYPES_PLATEFORME) {
       await expect(
         transaction(pool, (c) =>
-          ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, sousDomaine: 'z', type, valeur: 'x' } as never),
+          ajouterEnregistrement(
+            c,
+            ctx(),
+            titulaireId,
+            { nomId: n.id, sousDomaine: 'z', type, valeur: 'x' } as never,
+            PLAGES,
+          ),
         ),
       ).rejects.toMatchObject({ code: 'RECORD_TYPE_RESERVED' });
     }
@@ -246,51 +259,113 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
       ['adresse A invalide', { sousDomaine: 'x1', type: 'A', valeur: '999.1.1.1' }],
       ['adresse AAAA invalide', { sousDomaine: 'x2', type: 'AAAA', valeur: 'pas-une-adresse' }],
       ['CNAME à l’apex', { sousDomaine: '', type: 'CNAME', valeur: 'ailleurs.exemple.bni' }],
-      ['MX vers une adresse', { sousDomaine: 'x3', type: 'MX', valeur: '10.70.1.11', priorite: 10 }],
+      ['MX vers une adresse', { sousDomaine: 'x3', type: 'MX', valeur: '41.79.1.11', priorite: 10 }],
       ['MX sans priorité', { sousDomaine: 'x4', type: 'MX', valeur: 'courriel.exemple.bni' }],
-      ['durée de vie trop courte', { sousDomaine: 'x5', type: 'A', valeur: '10.70.1.11', ttl: 10 }],
-      ['durée de vie trop longue', { sousDomaine: 'x6', type: 'A', valeur: '10.70.1.11', ttl: 90_000 }],
+      ['durée de vie trop courte', { sousDomaine: 'x5', type: 'A', valeur: '41.79.1.11', ttl: 10 }],
+      ['durée de vie trop longue', { sousDomaine: 'x6', type: 'A', valeur: '41.79.1.11', ttl: 90_000 }],
     ];
     for (const [quoi, e] of refus) {
       await expect(
-        transaction(pool, (c) => ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, ...e } as never)),
+        transaction(pool, (c) => ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, ...e } as never, PLAGES)),
         quoi,
       ).rejects.toMatchObject({ code: 'RECORD_INVALID', statut: 422 });
     }
   });
 
+  it('DNS-09 et E-14 : un A/AAAA vers une adresse interne, réservée ou hors des plages du MOA est refusé', async () => {
+    const n = await actifPourTitulaire();
+    const refus: [string, string, string][] = [
+      ['grappe', 'A', '10.42.0.5'],
+      ['gestion', 'A', '10.70.1.11'],
+      ['boucle locale', 'A', '127.0.0.1'],
+      ['métadonnées de nuage', 'A', '169.254.169.254'],
+      ['privée', 'A', '192.168.1.1'],
+      ['publique hors MOA', 'A', '8.8.8.8'],
+      ['ULA', 'AAAA', 'fd70:5a1b:c3d4:70::1'],
+      ['IPv4 projetée interne', 'AAAA', '::ffff:10.70.1.11'],
+      ['IPv6 hors MOA', 'AAAA', '2001:4860:4860::8888'],
+    ];
+    for (const [quoi, type, valeur] of refus)
+      await expect(
+        transaction(pool, (c) =>
+          ajouterEnregistrement(
+            c,
+            ctx(),
+            titulaireId,
+            { nomId: n.id, sousDomaine: 'e14', type: type as 'A', valeur },
+            PLAGES,
+          ),
+        ),
+        quoi,
+      ).rejects.toMatchObject({ code: 'RECORD_INVALID', statut: 422 });
+    const ok = await transaction(pool, (c) =>
+      ajouterEnregistrement(
+        c,
+        ctx(),
+        titulaireId,
+        { nomId: n.id, sousDomaine: 'e14', type: 'A', valeur: '41.79.1.12' },
+        PLAGES,
+      ),
+    );
+    expect(ok.valeur).toBe('41.79.1.12');
+  });
+
   it('DNS-09 : le CNAME est exclusif sur son sous-domaine, dans les deux sens', async () => {
     const n = await actifPourTitulaire();
     await transaction(pool, (c) =>
-      ajouterEnregistrement(c, ctx(), titulaireId, {
-        nomId: n.id,
-        sousDomaine: 'w',
-        type: 'CNAME',
-        valeur: 'ailleurs.exemple.bni',
-      }),
+      ajouterEnregistrement(
+        c,
+        ctx(),
+        titulaireId,
+        {
+          nomId: n.id,
+          sousDomaine: 'w',
+          type: 'CNAME',
+          valeur: 'ailleurs.exemple.bni',
+        },
+        PLAGES,
+      ),
     );
     await expect(
       transaction(pool, (c) =>
-        ajouterEnregistrement(c, ctx(), titulaireId, {
-          nomId: n.id,
-          sousDomaine: 'w',
-          type: 'A',
-          valeur: '10.70.1.11',
-        }),
+        ajouterEnregistrement(
+          c,
+          ctx(),
+          titulaireId,
+          {
+            nomId: n.id,
+            sousDomaine: 'w',
+            type: 'A',
+            valeur: '41.79.1.11',
+          },
+          PLAGES,
+        ),
       ),
     ).rejects.toMatchObject({ code: 'RECORD_INVALID' });
     const m = await actifPourTitulaire();
     await transaction(pool, (c) =>
-      ajouterEnregistrement(c, ctx(), titulaireId, { nomId: m.id, sousDomaine: 'w', type: 'A', valeur: '10.70.1.11' }),
+      ajouterEnregistrement(
+        c,
+        ctx(),
+        titulaireId,
+        { nomId: m.id, sousDomaine: 'w', type: 'A', valeur: '41.79.1.11' },
+        PLAGES,
+      ),
     );
     await expect(
       transaction(pool, (c) =>
-        ajouterEnregistrement(c, ctx(), titulaireId, {
-          nomId: m.id,
-          sousDomaine: 'w',
-          type: 'CNAME',
-          valeur: 'ailleurs.exemple.bni',
-        }),
+        ajouterEnregistrement(
+          c,
+          ctx(),
+          titulaireId,
+          {
+            nomId: m.id,
+            sousDomaine: 'w',
+            type: 'CNAME',
+            valeur: 'ailleurs.exemple.bni',
+          },
+          PLAGES,
+        ),
       ),
     ).rejects.toMatchObject({ code: 'RECORD_INVALID' });
   });
@@ -304,12 +379,18 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
     const fqdn = `boucle.${x.rows[0]?.nom ?? ''}`;
     await expect(
       transaction(pool, (c) =>
-        ajouterEnregistrement(c, ctx(), titulaireId, {
-          nomId: n.id,
-          sousDomaine: 'boucle',
-          type: 'CNAME',
-          valeur: fqdn,
-        }),
+        ajouterEnregistrement(
+          c,
+          ctx(),
+          titulaireId,
+          {
+            nomId: n.id,
+            sousDomaine: 'boucle',
+            type: 'CNAME',
+            valeur: fqdn,
+          },
+          PLAGES,
+        ),
       ),
     ).rejects.toMatchObject({ code: 'RECORD_INVALID' });
   });
@@ -321,7 +402,13 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
     const n = await actifPourTitulaire();
     await expect(
       transaction(pool, (c) =>
-        ajouterEnregistrement(c, ctx(), autre, { nomId: n.id, sousDomaine: 'vol', type: 'A', valeur: '10.70.1.11' }),
+        ajouterEnregistrement(
+          c,
+          ctx(),
+          autre,
+          { nomId: n.id, sousDomaine: 'vol', type: 'A', valeur: '41.79.1.11' },
+          PLAGES,
+        ),
       ),
     ).rejects.toMatchObject({ code: 'NAME_NOT_OWNED', statut: 403 });
   });
@@ -332,22 +419,34 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
     try {
       for (const s of ['q1', 'q2']) {
         await transaction(pool, (c) =>
-          ajouterEnregistrement(c, ctx(), titulaireId, {
-            nomId: n.id,
-            sousDomaine: s,
-            type: 'A',
-            valeur: '10.70.1.11',
-          }),
+          ajouterEnregistrement(
+            c,
+            ctx(),
+            titulaireId,
+            {
+              nomId: n.id,
+              sousDomaine: s,
+              type: 'A',
+              valeur: '41.79.1.11',
+            },
+            PLAGES,
+          ),
         );
       }
       await expect(
         transaction(pool, (c) =>
-          ajouterEnregistrement(c, ctx(), titulaireId, {
-            nomId: n.id,
-            sousDomaine: 'q3',
-            type: 'A',
-            valeur: '10.70.1.11',
-          }),
+          ajouterEnregistrement(
+            c,
+            ctx(),
+            titulaireId,
+            {
+              nomId: n.id,
+              sousDomaine: 'q3',
+              type: 'A',
+              valeur: '41.79.1.11',
+            },
+            PLAGES,
+          ),
         ),
       ).rejects.toMatchObject({ code: 'RECORD_INVALID' });
     } finally {
@@ -358,13 +457,19 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
   it('DNS-10 : un MX est un enregistrement, pas une boîte — aucune messagerie n’est créée', async () => {
     const n = await actifPourTitulaire();
     await transaction(pool, (c) =>
-      ajouterEnregistrement(c, ctx(), titulaireId, {
-        nomId: n.id,
-        sousDomaine: '',
-        type: 'MX',
-        valeur: 'relais.exemple.bni',
-        priorite: 10,
-      }),
+      ajouterEnregistrement(
+        c,
+        ctx(),
+        titulaireId,
+        {
+          nomId: n.id,
+          sousDomaine: '',
+          type: 'MX',
+          valeur: 'relais.exemple.bni',
+          priorite: 10,
+        },
+        PLAGES,
+      ),
     );
     // Le registre ne porte aucune table de boîtes : l'hébergement de courriel est hors périmètre (§2.3).
     const tables = await pool.query<{ t: string }>(

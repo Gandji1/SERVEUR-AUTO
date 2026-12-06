@@ -1,3 +1,5 @@
+import { BlockList, isIP } from 'node:net';
+import { adresseAdmise, type PolitiqueSortie } from '../http/sortie.js';
 import type { Client } from '../donnees/base.js';
 import { ErreurMetier } from './erreurs.js';
 import { auditer } from '../donnees/audit.js';
@@ -240,6 +242,29 @@ async function nomDuTitulaire(c: Client, nomId: string, titulaireId: string): Pr
 }
 
 /**
+ * E-14 §2 : un A/AAAA libre n'est accepté que vers les plages publiques DÉCLARÉES du MOA (table administrée,
+ * configuration du déploiement), et jamais vers une plage réservée (RFC 6890) ni interne (grappe, gestion,
+ * stockage). Les plages refusées sont celles du proxy de sortie (http/sortie.ts) : une seule source.
+ */
+export interface PlagesEnregistrements {
+  readonly publiquesMoa: readonly string[];
+  readonly refus: PolitiqueSortie;
+}
+
+export function adresseEnregistrementAdmise(valeur: string, p: PlagesEnregistrements): boolean {
+  const famille = isIP(valeur);
+  if (famille === 0 || !adresseAdmise(valeur, p.refus)) return false;
+  const admises = new BlockList();
+  for (const plage of p.publiquesMoa) {
+    const [base, taille] = plage.split('/');
+    const f = isIP(base ?? '');
+    if (f === 0 || taille === undefined) throw new Error(`plage publique invalide : ${plage}`);
+    admises.addSubnet(base ?? '', Number(taille), f === 4 ? 'ipv4' : 'ipv6');
+  }
+  return admises.check(valeur, famille === 4 ? 'ipv4' : 'ipv6');
+}
+
+/**
  * Écrit un enregistrement. Les contrôles qui portent sur plusieurs lignes (exclusivité du CNAME, boucles,
  * quota) sont faits par la base dans un déclencheur ; ils ne sont sûrs que si la transaction est
  * SÉRIALISABLE (E-21 §4), ce que l'appelant doit garantir — `ajouterEnregistrementSerialisable` le fait.
@@ -256,9 +281,16 @@ export async function ajouterEnregistrement(
     readonly priorite?: number;
     readonly ttl?: number;
   },
+  plages: PlagesEnregistrements,
 ): Promise<Enregistrement> {
   if ((TYPES_PLATEFORME as readonly string[]).includes(e.type))
     throw new ErreurMetier('RECORD_TYPE_RESERVED', 422, `${e.type} est géré par la plateforme (DNS-08)`);
+  if ((e.type === 'A' || e.type === 'AAAA') && !adresseEnregistrementAdmise(e.valeur, plages))
+    throw new ErreurMetier(
+      'RECORD_INVALID',
+      422,
+      'enregistrement refusé : adresse hors des plages publiques déclarées du MOA, ou réservée/interne (E-14)',
+    );
   const n = await nomDuTitulaire(c, e.nomId, titulaireId);
   const r = await c
     .query<Enregistrement>(
