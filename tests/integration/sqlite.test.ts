@@ -71,10 +71,14 @@ describe('DAT-07 — SQLite', () => {
     const db = new DatabaseSync(base);
     db.exec('PRAGMA journal_mode = DELETE; CREATE TABLE t (x)');
     db.close();
-    expect(() => sauvegarderSqlite(base, join(d, 'refus.db'))).toThrow(/mode WAL/);
+    expect(() => {
+      sauvegarderSqlite(base, join(d, 'refus.db'));
+    }).toThrow(/mode WAL/);
     const faux = join(d, 'faux.db');
     writeFileSync(faux, 'ceci n’est pas une base SQLite');
-    expect(() => restaurerSqlite(faux, join(d, 'jamais.db'))).toThrow();
+    expect(() => {
+      restaurerSqlite(faux, join(d, 'jamais.db'));
+    }).toThrow();
   });
 
   it('DAT-07 et DAT-15 : SQLite sur volume Longhorn, PostgreSQL et MariaDB sur disque local', () => {
