@@ -4,6 +4,8 @@
  */
 
 export type ClasseService = 'or' | 'argent' | 'bronze' | 'statique';
+/** Moteurs de base de données offerts aux applications (contrat : manifeste, services.database.engine). */
+export type MoteurBase = 'postgresql' | 'mariadb' | 'sqlite';
 /** Nature d'une donnée, qui décide de la couche qui la porte (§6.4). */
 export type NatureDonnee = 'base' | 'objet' | 'volume-applicatif' | 'cache';
 
@@ -25,6 +27,15 @@ export function classeStockage(nature: NatureDonnee): string {
       // Le cache vit en mémoire : aucune durabilité exigée (DAT-17).
       return 'aucune';
   }
+}
+
+/**
+ * Stockage d'une base selon son moteur. PostgreSQL et MariaDB répliquent eux-mêmes (trois instances, trois
+ * membres Galera) : disque local (DAT-15). SQLite n'a qu'une instance (DAT-07) : sa durabilité vient du volume
+ * Longhorn répliqué — une seule couche de réplication dans tous les cas (INV-06).
+ */
+export function stockageBase(moteur: MoteurBase): 'local-path' | 'longhorn' {
+  return moteur === 'sqlite' ? 'longhorn' : 'local-path';
 }
 
 /** Classes de stockage qui répliquent elles-mêmes : jamais sous une donnée qui réplique déjà. */
