@@ -53,6 +53,9 @@ import {
 import { politiqueSortie } from './http/sortie.js';
 import { executantsNoeuds, reconcilierNoeuds, SIGNAL_S, type PorteGrappe } from './domaine/noeuds.js';
 import { grappeKubernetes } from './infra/grappe-k8s.js';
+import { powerDns } from './infra/powerdns.js';
+import { surveillerSeries, type PorteDns } from './domaine/reconciliation-dns.js';
+import type { SuiviSeries } from './domaine/zones-dns.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -73,6 +76,26 @@ export function grappeDeLEnvironnement(
     ca: readFileSync(`${dossier}/ca.crt`),
     jeton: () => readFileSync(`${dossier}/token`, 'utf8').trim(),
     empreinteAc,
+  });
+}
+
+/**
+ * DNS-15 : accès aux API de PowerDNS (primaire masqué et secondaires), sur le réseau d'administration.
+ * Absent : aucun service de résolution dans ce déploiement, donc rien à surveiller.
+ */
+export function dnsDeLEnvironnement(env: Env): PorteDns | undefined {
+  const primaire = env['SOUVERAIN_DNS_PRIMAIRE_API'];
+  if (primaire === undefined || primaire === '') return undefined;
+  const cle = exiger(env, 'SOUVERAIN_DNS_CLE_API');
+  const secondaires = exiger(env, 'SOUVERAIN_DNS_SECONDAIRES_API')
+    .split(',')
+    .map((x) => x.trim())
+    .filter((x) => x !== '');
+  if (secondaires.length === 0) throw new Error('SOUVERAIN_DNS_SECONDAIRES_API : au moins un secondaire');
+  return powerDns({
+    primaire: { api: primaire, cle, adresse: exiger(env, 'SOUVERAIN_DNS_PRIMAIRE_ADRESSE') },
+    secondaires: secondaires.map((api) => ({ api, cle })),
+    cleTsig: exiger(env, 'SOUVERAIN_DNS_CLE_TSIG'),
   });
 }
 
@@ -407,6 +430,27 @@ export async function demarrer(
     );
   }, SIGNAL_S * 1000);
   nodes.unref();
+  // DNS-15 : numéros de série du primaire et des secondaires relevés toutes les 30 s ; alerte au-delà de 5 min.
+  const dns = dnsDeLEnvironnement(env);
+  const suivisSeries = new Map<string, SuiviSeries>();
+  const series = setInterval(() => {
+    if (dns === undefined) return;
+    void surveillerSeries(dns, suivisSeries, new Date()).then(
+      (alertes) => {
+        for (const a of alertes)
+          config.journal?.('alerte', 'numéros de série divergents depuis plus de 5 min (DNS-15)', {
+            zone: a.zone,
+            enRetard: a.enRetard,
+          });
+      },
+      (e: unknown) => {
+        config.journal?.('alerte', 'surveillance des numéros de série en échec', {
+          nom: e instanceof Error ? e.name : '',
+        });
+      },
+    );
+  }, 30_000);
+  series.unref();
   const executants = grappe === undefined ? EXECUTANTS : { ...EXECUTANTS, ...executantsNoeuds() };
   const arreterExecutant = demarrerExecutant(pool, executants, (e: unknown) => {
     config.journal?.('alerte', 'exécutant des tâches en échec', { nom: e instanceof Error ? e.name : '' });
@@ -444,6 +488,7 @@ export async function demarrer(
     fermer: async () => {
       clearInterval(purge);
       clearInterval(nodes);
+      clearInterval(series);
       clearInterval(scellement);
       clearInterval(recontrole);
       clearInterval(ancrage);

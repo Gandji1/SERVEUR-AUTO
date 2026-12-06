@@ -7,6 +7,8 @@
 import type pg from 'pg';
 import {
   absolu,
+  suivreSeries,
+  type SuiviSeries,
   avecSerieServie,
   ecartZone,
   soa,
@@ -32,6 +34,11 @@ export interface PorteDns {
   zonesSecondaire(secondaire: string): Promise<string[]>;
   /** Déclare la zone sur le secondaire (transfert signé depuis le primaire) et demande le premier transfert. */
   creerZoneSecondaire(secondaire: string, zone: string): Promise<void>;
+  /**
+   * DNS-15 : numéro de série de la zone sur le primaire (clé `primaire`) et sur chaque secondaire (clé : son
+   * API) ; `null` si le serveur est injoignable ou n'a pas la zone.
+   */
+  series(zone: string): Promise<Map<string, number | null>>;
 }
 
 export interface ConfigurationDns {
@@ -153,4 +160,30 @@ export async function reconcilierDns(c: Client, porte: PorteDns, cfg: Configurat
   }
   const orphelines = (await porte.zonesPrimaire()).filter((z) => !voulues.has(z.toLowerCase())).sort();
   return { creees, modifiees, declareesSurSecondaires, ecartes, orphelines, secondairesInjoignables };
+}
+
+/** Zone dont les serveurs divergent depuis plus de 5 minutes (DNS-15). */
+export interface DivergenceSeries {
+  readonly zone: string;
+  readonly enRetard: readonly string[];
+}
+
+/**
+ * DNS-15 : surveillance de toutes les zones du primaire. `suivis` garde, d'un passage à l'autre, le début de
+ * divergence de chaque zone ; une zone disparue du primaire en est retirée. Rend les zones en alerte.
+ */
+export async function surveillerSeries(
+  porte: PorteDns,
+  suivis: Map<string, SuiviSeries>,
+  maintenant: Date,
+): Promise<DivergenceSeries[]> {
+  const zones = await porte.zonesPrimaire();
+  for (const z of [...suivis.keys()]) if (!zones.includes(z)) suivis.delete(z);
+  const alertes: DivergenceSeries[] = [];
+  for (const zone of zones) {
+    const r = suivreSeries(suivis.get(zone) ?? { divergeDepuis: null }, await porte.series(zone), maintenant);
+    suivis.set(zone, r.suivi);
+    if (r.alerte) alertes.push({ zone, enRetard: r.enRetard });
+  }
+  return alertes;
 }

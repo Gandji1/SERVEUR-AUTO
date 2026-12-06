@@ -18,6 +18,7 @@ import {
   configurationIdentite,
   demarrerExecutant,
   demarrerPublieur,
+  dnsDeLEnvironnement,
   EXECUTANTS,
 } from '../../apps/api/src/principal.js';
 import { baseDeTest } from './base.js';
@@ -169,5 +170,33 @@ describe('ADM-06 — configuration du journal des connexions', () => {
       client: 'souverain-collecteur-audit',
       secret: 's',
     });
+  });
+});
+
+describe('DNS-15 — surveillance des numéros de série branchée sur le point d’entrée', () => {
+  it('DNS-15 : accès PowerDNS lu depuis l’environnement ; incomplet, le démarrage est refusé', async () => {
+    expect(dnsDeLEnvironnement({})).toBeUndefined();
+    const complet = {
+      SOUVERAIN_DNS_PRIMAIRE_API: 'http://127.0.0.1:9',
+      SOUVERAIN_DNS_PRIMAIRE_ADRESSE: '10.0.0.1',
+      SOUVERAIN_DNS_SECONDAIRES_API: 'http://127.0.0.1:9, http://127.0.0.2:9',
+      SOUVERAIN_DNS_CLE_API: 'cle',
+      SOUVERAIN_DNS_CLE_TSIG: 'transfert.',
+    };
+    for (const manque of Object.keys(complet).slice(1))
+      expect(() => dnsDeLEnvironnement({ ...complet, [manque]: '' })).toThrow(manque);
+    expect(() => dnsDeLEnvironnement({ ...complet, SOUVERAIN_DNS_SECONDAIRES_API: ' , ' })).toThrow(
+      'au moins un secondaire',
+    );
+    const porte = dnsDeLEnvironnement(complet);
+    expect(porte?.secondaires).toEqual(['http://127.0.0.1:9', 'http://127.0.0.2:9']);
+    // Serveurs injoignables : chaque série vaut null (comptée comme divergente), sans exception.
+    expect(await porte?.series('x.')).toEqual(
+      new Map([
+        ['primaire', null],
+        ['http://127.0.0.1:9', null],
+        ['http://127.0.0.2:9', null],
+      ]),
+    );
   });
 });

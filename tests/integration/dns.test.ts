@@ -20,12 +20,18 @@ import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
 import { configurationDnsdist } from '../../apps/api/src/domaine/dns-frontal.js';
 import { ajouterEnregistrement, attribuer, changerNom, reserver } from '../../apps/api/src/domaine/noms.js';
 import { creerOrganisation, type Contexte } from '../../apps/api/src/domaine/organisations.js';
-import { reconcilierDns, type Bilan, type ConfigurationDns } from '../../apps/api/src/domaine/reconciliation-dns.js';
+import {
+  reconcilierDns,
+  surveillerSeries,
+  type Bilan,
+  type ConfigurationDns,
+  type DivergenceSeries,
+} from '../../apps/api/src/domaine/reconciliation-dns.js';
 import {
   controlerPointsResolution,
-  suivreSeries,
   type PointResolution,
   type RegionPasserelles,
+  type SuiviSeries,
 } from '../../apps/api/src/domaine/zones-dns.js';
 import { powerDns } from '../../apps/api/src/infra/powerdns.js';
 import { baseDeTest } from './base.js';
@@ -439,19 +445,18 @@ describe('T2-02 — service de résolution', () => {
       );
       const isole = await udp(SECONDAIRE_A2_USAGERS, { nom: noms.perso.fqdn, type: 'A' });
       expect(isole).toMatchObject({ rcode: RCODE.NOERROR, aa: true });
-      const releve = async (): Promise<Map<string, number | null>> =>
-        new Map([
-          ['primaire', await serie(PRIMAIRE, zone)],
-          ['a1', await serie(SECONDAIRES.a1, zone)],
-          ['a2', await serie(SECONDAIRE_A2_USAGERS, zone)],
-        ]);
+      // Surveillance de PRODUCTION (celle que le processus principal lance toutes les 30 s), sur les API réelles.
+      // Horloge avancée à la main : la règle des 5 minutes est éprouvée sans attendre 5 minutes.
+      const a2 = `http://${SECONDAIRES.a2}:8081`;
+      const suivis = new Map<string, SuiviSeries>();
+      const pour = (xs: readonly DivergenceSeries[]): DivergenceSeries | undefined => xs.find((x) => x.zone === zone);
       const t0 = new Date();
-      const s0 = suivreSeries({ divergeDepuis: null }, await releve(), t0);
-      expect(s0).toMatchObject({ alerte: false, enRetard: ['a2'] });
-      const a5 = suivreSeries(s0.suivi, await releve(), new Date(t0.getTime() + 300_000));
-      expect(a5.alerte, 'exactement 5 min : pas encore').toBe(false);
-      const apres = suivreSeries(a5.suivi, await releve(), new Date(t0.getTime() + 301_000));
-      expect(apres).toMatchObject({ alerte: true, enRetard: ['a2'] });
+      expect(pour(await surveillerSeries(porte(), suivis, t0)), 'divergence naissante : pas d’alerte').toBeUndefined();
+      expect(suivis.get(zone)?.divergeDepuis).toEqual(t0);
+      const a5 = await surveillerSeries(porte(), suivis, new Date(t0.getTime() + 300_000));
+      expect(pour(a5), 'exactement 5 min : pas encore').toBeUndefined();
+      const apres = await surveillerSeries(porte(), suivis, new Date(t0.getTime() + 301_000));
+      expect(pour(apres)).toEqual({ zone, enRetard: [a2] });
       docker('network', 'connect', '--ip', SECONDAIRES.a2, 'souverain-dns-public', 'souverain-dns-sec-a2');
       // Rattrapage : le primaire renotifie (procédure d'exploitation, infra/dns/README.md).
       docker('exec', 'souverain-dns-primaire', 'pdns_control', 'notify', zone);
@@ -460,8 +465,9 @@ describe('T2-02 — service de résolution', () => {
         (r) => r.reponses.length > 0,
         60_000,
       );
-      const fin = suivreSeries(apres.suivi, await releve(), new Date(t0.getTime() + 302_000));
-      expect(fin).toEqual({ suivi: { divergeDepuis: null }, alerte: false, enRetard: [] });
+      const fin = await surveillerSeries(porte(), suivis, new Date(t0.getTime() + 302_000));
+      expect(pour(fin), 'convergence : plus d’alerte').toBeUndefined();
+      expect(suivis.get(zone)).toEqual({ divergeDepuis: null });
     } finally {
       try {
         docker('network', 'connect', '--ip', SECONDAIRES.a2, 'souverain-dns-public', 'souverain-dns-sec-a2');
