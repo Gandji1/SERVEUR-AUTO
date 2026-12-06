@@ -56,3 +56,12 @@ détecté).
 | Écoute IPv6 | Le banc Docker est en IPv4 seule ; la configuration produite écoute aussi en IPv6 | Banc matériel |
 | Domaine d'amorçage réel (`@DOMAINE_AMORCAGE@`) | D2 : domaine à acquérir | Acquisition |
 | DNSSEC (DNS-16) | Analyse : `preuves/DNS-16.md`, à valider par le MOA | Validation MOA |
+
+## DNS-14 repassée « en cours » (2026-12-06)
+
+Dans la porte complète, à deux reprises, le client rattaché à aucune région (question directe au secondaire,
+sous-réseau client 198.51.100.7) a reçu l'adresse de la région B (`172.31.53.41`) au lieu de l'ordre déclaré
+(région A d'abord). Lancé seul, l'essai passe. Piste **non vérifiée** : sous la charge de la porte complète, le
+contrôle de port `ifportup` des passerelles de la région A expire, et l'enregistrement se rabat sur la région B. Le
+journal du secondaire n'en garde aucune trace. À établir avant de repasser DNS-14 à « fait » : soit le défaut est
+celui du banc (charge), soit le délai du contrôle de santé est à revoir.
