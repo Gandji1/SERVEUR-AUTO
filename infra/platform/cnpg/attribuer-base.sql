@@ -41,3 +41,13 @@ INSERT INTO plateforme.limites_bases (base, limite_mo, limite_connexions, duree_
   VALUES (:'base', :'taille_mo'::integer, :'limite_connexions'::integer, :'duree_requete_ms'::integer)
   ON CONFLICT (base) DO UPDATE SET limite_mo = excluded.limite_mo,
     limite_connexions = excluded.limite_connexions, duree_requete_ms = excluded.duree_requete_ms;
+
+-- E-30 §1 : aucune base de la grappe n'est ouverte à PUBLIC, bases d'amorçage comprises (sans cela un locataire
+-- lit la taille de « app » ou de « postgres », constaté par la vérification indépendante). Les superutilisateurs
+-- (opérateur, plateforme) ne sont pas concernés.
+SELECT format('REVOKE ALL ON DATABASE %I FROM PUBLIC', datname) FROM pg_database WHERE datallowconn \gexec
+-- Dans la base de l'application : les catalogues partagés sont fermés à PUBLIC (les droits sur un catalogue sont
+-- enregistrés base par base) ; aucun schéma public inscriptible par autrui.
+\c :base
+REVOKE SELECT ON pg_catalog.pg_database, pg_catalog.pg_roles, pg_catalog.pg_stat_activity FROM PUBLIC;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;

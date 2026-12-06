@@ -161,6 +161,9 @@ describe('T2-08 — objets et médias (Garage)', () => {
     const config = kubectl('-n', NS, 'get', 'configmap', 'garage-config', '-o', 'jsonpath={.data.garage\\.toml}');
     expect(config).toContain('replication_factor = 3');
     expect(config).toContain('consistency_mode = "consistent"');
+    // E-17 §2 : écriture acquittée seulement une fois sur disque (la coupure réelle relève du banc, TST-32).
+    expect(config).toMatch(/^\s*metadata_fsync = true$/m);
+    expect(config).toMatch(/^\s*data_fsync = true$/m);
     // Les trois instances sont sur trois NŒUDS distincts : deux copies sur un même nœud ne protègent rien.
     const noeuds = kubectl('-n', NS, 'get', 'pods', '-l', 'app=garage', '-o', 'jsonpath={.items[*].spec.nodeName}')
       .split(' ')

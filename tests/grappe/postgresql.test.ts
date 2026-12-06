@@ -222,6 +222,20 @@ describe('T2-06 — grappe PostgreSQL mutualisée', () => {
     const vol = psqlEssai(p, 'SELECT 1', { base: b, role: a, mdp: motsDePasse.get(a) ?? '' });
     expect(vol.statut, 'un rôle a lu la base d’autrui').not.toBe(0);
     expect(vol.sortie).toMatch(/permission denied|droit d|refus/i);
+    // E-30 : depuis sa propre base, ni le nom, ni la taille, ni l'activité d'une autre base.
+    const chezSoi = { base: a, role: a, mdp: motsDePasse.get(a) ?? '' };
+    for (const requete of [
+      'SELECT datname FROM pg_database',
+      'SELECT rolname FROM pg_roles',
+      'SELECT query FROM pg_stat_activity',
+      `SELECT pg_database_size('${b}')`,
+      "SELECT pg_database_size('app')",
+      "SELECT pg_database_size('postgres')",
+    ]) {
+      const r = psqlEssai(p, requete, chezSoi);
+      expect(r.statut, `${requete} : ${r.sortie}`).not.toBe(0);
+      expect(r.sortie).toMatch(/permission denied/i);
+    }
   }, 600_000);
 
   it('DAT-04 : limites de connexions et de durée de requête appliquées par le serveur, limite de taille déclarée', () => {

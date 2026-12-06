@@ -25,6 +25,9 @@ data:
     metadata_dir = "/var/lib/garage/meta"
     data_dir = "/var/lib/garage/data"
     db_engine = "sqlite"
+    # E-17 §2 : une écriture n'est acquittée qu'une fois sur disque (métadonnées et données).
+    metadata_fsync = true
+    data_fsync = true
 
     # DAT-09 : trois copies, et un mode cohérent — un quorum en lecture comme en écriture.
     replication_factor = 3
