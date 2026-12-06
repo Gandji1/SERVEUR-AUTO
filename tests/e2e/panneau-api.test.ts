@@ -221,6 +221,10 @@ const relais = { coupe: false, urls: [] as string[], sockets: new Set<{ destroy:
 
 /** Ouvre le panneau : sans session, il conduit au formulaire de Keycloak ; on s'y connecte. */
 async function seConnecter(): Promise<Page> {
+  // Le fichier ouvre seize sessions depuis la même adresse ; /api/v1/connexion et son retour sont limités
+  // (20 en rafale, puis 2/s par adresse, API-05) : sans remise à zéro, la Nᵉ connexion reçoit 429 et le
+  // panneau ne mène jamais à Keycloak. La limitation elle-même est éprouvée par tests/integration.
+  await b.viderDebit();
   const page = await (await navigateur.newContext()).newPage();
   await page.goto(`${origine}/#/clients`);
   await page.waitForSelector('#kc-form-login', { timeout: 30_000 });
