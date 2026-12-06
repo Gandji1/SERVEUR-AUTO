@@ -1,0 +1,25 @@
+# DAT-06 : grappe MariaDB mutualisée, mêmes règles d'isolement que PostgreSQL (DAT-01 : une base et un compte
+# dédiés par application, script attribuer-base.sql) ; trois membres Galera sur trois nœuds distincts ; disque
+# local (DAT-15 : jamais sous Longhorn, une seule couche de réplication, INV-06). Créée seulement quand un modèle
+# d'application demande le moteur MariaDB. Le secret « mariadb-racine » est créé à l'installation, jamais versionné.
+apiVersion: k8s.mariadb.com/v1alpha1
+kind: MariaDB
+metadata: { name: mariadb-mutualisee, namespace: souverain-donnees }
+spec:
+  image: docker.io/library/mariadb:11.8.10@sha256:73c35e8483b56390cc98f8d6d9840244bd03c929aea7109490641b9389a18088
+  imagePullPolicy: IfNotPresent
+  rootPasswordSecretKeyRef: { name: mariadb-racine, key: mot-de-passe, generate: false }
+  replicas: 3
+  galera:
+    enabled: true
+  affinity:
+    antiAffinityEnabled: true
+  storage:
+    size: 2Gi
+    storageClassName: local-path
+  myCnf: |
+    [mariadb]
+    bind-address=*
+    default_storage_engine=InnoDB
+    binlog_format=row
+    innodb_autoinc_lock_mode=2
