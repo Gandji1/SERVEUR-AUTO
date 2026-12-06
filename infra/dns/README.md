@@ -57,11 +57,11 @@ détecté).
 | Domaine d'amorçage réel (`@DOMAINE_AMORCAGE@`) | D2 : domaine à acquérir | Acquisition |
 | DNSSEC (DNS-16) | Analyse : `preuves/DNS-16.md`, à valider par le MOA | Validation MOA |
 
-## DNS-14 repassée « en cours » (2026-12-06)
+## DNS-14 : échec intermittent de l'essai, cause établie (2026-12-06)
 
-Dans la porte complète, à deux reprises, le client rattaché à aucune région (question directe au secondaire,
-sous-réseau client 198.51.100.7) a reçu l'adresse de la région B (`172.31.53.41`) au lieu de l'ordre déclaré
-(région A d'abord). Lancé seul, l'essai passe. Piste **non vérifiée** : sous la charge de la porte complète, le
-contrôle de port `ifportup` des passerelles de la région A expire, et l'enregistrement se rabat sur la région B. Le
-journal du secondaire n'en garde aucune trace. À établir avant de repasser DNS-14 à « fait » : soit le défaut est
-celui du banc (charge), soit le délai du contrôle de santé est à revoir.
+Dans la porte complète, puis seul juste après le démarrage du banc, l'essai a reçu une vue incomplète : la
+région B, ou une seule passerelle de A. Cause : chaque secondaire contrôle la santé des passerelles (`ifportup`)
+de façon asynchrone. Tant que ses premiers contrôles ne sont pas revenus, ce qui est plus long sous charge, une
+passerelle est tenue pour absente et la réponse se rabat sur l'ensemble suivant. C'est le comportement voulu
+(DNS-13). L'essai attend désormais, comme précondition, que chaque secondaire voie les deux passerelles de A
+(60 s au plus) ; ses assertions sont inchangées.

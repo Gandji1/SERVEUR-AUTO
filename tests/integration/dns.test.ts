@@ -331,6 +331,15 @@ describe('T2-02 — service de résolution', () => {
   });
 
   it('DNS-14 : vue différenciée — adresses locales au réseau local, publiques aux autres, sans usurpation', async () => {
+    // Précondition : chaque secondaire contrôle la santé des passerelles (ifportup) de façon ASYNCHRONE ; tant
+    // que ses premiers contrôles ne sont pas revenus, une passerelle est tenue pour absente. On attend donc que
+    // CHAQUE secondaire voie les deux passerelles de la région A (60 s au plus) ; les assertions sont inchangées.
+    for (const ip of Object.values(SECONDAIRES))
+      await attendre(
+        () => udp(ip, { nom: noms.site.fqdn, type: 'A', sousReseau: '198.51.100.7/32' }),
+        (r) => adresses(r).join(',') === '172.31.53.31,172.31.53.32',
+        60_000,
+      );
     const local = await udp(FRONTAL.a1.local, { nom: noms.site.fqdn, type: 'A' });
     expect(adresses(local)).toEqual(['172.31.54.31', '172.31.54.32']);
     // Le client distant (DNS chiffré, la zone lui est refusée sur 53) est orienté vers sa région (B).

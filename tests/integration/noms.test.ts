@@ -3,7 +3,7 @@
  * sous concurrence réelle (DNS-06), fonctions du cycle de vie (DNS-04), durées paramétrables et transitions
  * journalisées (DNS-05), et instance unique en écriture dans la région mère (CLU-02).
  */
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import type pg from 'pg';
@@ -35,6 +35,7 @@ const PLAGES = {
   refus: politiqueSortie(['10.70.0.0/16', '10.42.0.0/16']),
 };
 import { baseDeTest } from './base.js';
+import { clesDeConfiance } from '../../apps/api/src/domaine/configuration-signee.js';
 
 let b: Awaited<ReturnType<typeof baseDeTest>>;
 let pool: pg.Pool;
@@ -529,27 +530,53 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
     expect(t.rows[0]).toEqual({ etat: 'OFFICE', motif: 'décision de justice du 2026-12-02' });
   });
 
-  it('DNS-01 : la liste des extensions est chargée depuis une configuration, et une configuration altérée est refusée', async () => {
+  it('DNS-01 : la liste des extensions n’est acceptée que signée par une clé de confiance ; rotation possible', async () => {
     const creePar =
       (await pool.query<{ id: string }>('SELECT cree_par AS id FROM extensions LIMIT 1')).rows[0]?.id ?? '';
+    // Clés d'essai générées à la volée (jamais stockées) : l'actuelle, la suivante (rotation), une étrangère.
+    const paire = (): { pub: string; priv: KeyObject } => {
+      const k = generateKeyPairSync('ed25519');
+      return { pub: k.publicKey.export({ type: 'spki', format: 'pem' }), priv: k.privateKey };
+    };
+    const [actuelle, suivante, etrangere] = [paire(), paire(), paire()];
+    const confiance = clesDeConfiance([actuelle.pub, suivante.pub]);
+    const signer = (contenu: Buffer, priv: KeyObject): string => sign(null, contenu, priv).toString('base64');
     const extensions = [`y${randomBytes(4).toString('hex')}`, `y${randomBytes(4).toString('hex')}`];
-    await expect(
-      transaction(pool, (c) =>
-        chargerExtensions(
-          c,
-          ctx(),
-          { extensions, empreinte: 'a'.repeat(64), empreinteAttendue: 'b'.repeat(64) },
-          creePar,
-        ),
-      ),
-    ).rejects.toMatchObject({ code: 'CONFIG_FINGERPRINT_MISMATCH' });
-    const empreinte = createHash('sha256').update(extensions.join('\n')).digest('hex');
-    const n = await transaction(pool, (c) =>
-      chargerExtensions(c, ctx(), { extensions, empreinte, empreinteAttendue: empreinte }, creePar),
-    );
-    expect(n).toBe(2);
+    const contenu = Buffer.from(JSON.stringify({ version: 1, extensions }));
+    const charger = (c: Buffer, signature: string): Promise<number> =>
+      transaction(pool, (t) => chargerExtensions(t, ctx(), { contenu: c, signature, cles: confiance }, creePar));
+    // Liste altérée APRÈS signature (une extension ajoutée) : refusée, même si l'appelant fournit sa nouvelle empreinte.
+    const alteree = Buffer.from(JSON.stringify({ version: 1, extensions: [...extensions, 'zzpirate'] }));
+    await expect(charger(alteree, signer(contenu, actuelle.priv))).rejects.toMatchObject({
+      code: 'CONFIG_SIGNATURE_INVALID',
+    });
+    // Signée par une clé hors de la liste de confiance : refusée. Signature absente ou mal formée : refusée.
+    await expect(charger(contenu, signer(contenu, etrangere.priv))).rejects.toMatchObject({
+      code: 'CONFIG_SIGNATURE_INVALID',
+    });
+    await expect(charger(contenu, '')).rejects.toMatchObject({ code: 'CONFIG_SIGNATURE_INVALID' });
+    // Bien signée mais mal formée (étiquette invalide, champ inconnu) : refusée.
+    for (const doc of [
+      { version: 1, extensions: ['Pas-Valide!'] },
+      { version: 1, extensions, autre: true },
+      { version: 2, extensions },
+    ]) {
+      const c = Buffer.from(JSON.stringify(doc));
+      await expect(charger(c, signer(c, actuelle.priv))).rejects.toMatchObject({ code: 'CONFIG_INVALID' });
+    }
+    expect((await pool.query('SELECT 1 FROM extensions WHERE nom = ANY($1)', [extensions])).rowCount).toBe(0);
+    // Signée par la clé SUIVANTE (rotation) : acceptée ; l'empreinte tracée est recalculée sur les octets reçus.
+    expect(await charger(contenu, signer(contenu, suivante.priv))).toBe(2);
     const trace = await pool.query<{ empreinte: string }>('SELECT empreinte FROM configuration_extensions');
-    expect(trace.rows[0]?.empreinte).toBe(empreinte);
+    expect(trace.rows[0]?.empreinte).toBe(createHash('sha256').update(contenu).digest('hex'));
+    // Rechargée par la clé actuelle : idempotent (INV-07), rien de nouveau.
+    expect(await charger(contenu, signer(contenu, actuelle.priv))).toBe(0);
+  });
+
+  it('DNS-01 : une clé de confiance qui n’est pas Ed25519 est refusée', () => {
+    const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ type: 'spki', format: 'pem' });
+    expect(() => clesDeConfiance([rsa])).toThrow('Ed25519');
+    expect(() => clesDeConfiance([])).toThrow('aucune clé');
   });
 
   it('DNS-01 : aucune extension n’est codée en dur dans le produit', () => {

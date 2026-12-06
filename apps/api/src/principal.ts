@@ -81,11 +81,15 @@ export function grappeDeLEnvironnement(
 
 /**
  * DNS-15 : accès aux API de PowerDNS (primaire masqué et secondaires), sur le réseau d'administration.
- * Absent : aucun service de résolution dans ce déploiement, donc rien à surveiller.
+ * Obligatoire en production (le service de résolution fait partie de la plateforme, §9.5) ; facultatif en dev.
  */
-export function dnsDeLEnvironnement(env: Env): PorteDns | undefined {
+export function dnsDeLEnvironnement(env: Env, profil: Profil): PorteDns | undefined {
   const primaire = env['SOUVERAIN_DNS_PRIMAIRE_API'];
-  if (primaire === undefined || primaire === '') return undefined;
+  if (primaire === undefined || primaire === '') {
+    if (profil === 'prod')
+      throw new Error('profil prod refusé : SOUVERAIN_DNS_PRIMAIRE_API requise (surveillance des séries, DNS-15)');
+    return undefined;
+  }
   const cle = exiger(env, 'SOUVERAIN_DNS_CLE_API');
   const secondaires = exiger(env, 'SOUVERAIN_DNS_SECONDAIRES_API')
     .split(',')
@@ -301,6 +305,45 @@ export function configurationCollecte(env: Env, profil: Profil): ConfigCollecte 
   };
 }
 
+/**
+ * DNS-15 : relève les séries de toutes les zones à chaque période et alerte, zone par zone, quand la divergence
+ * dure plus de 5 minutes ; une panne du relevé (primaire injoignable) est elle aussi alertée. Un seul relevé à
+ * la fois. Rend la fonction d'arrêt.
+ */
+export function demarrerSurveillanceSeries(
+  porte: PorteDns,
+  alerter: (message: string, champs: Record<string, unknown>) => void,
+  intervalleMs = 30_000,
+  horloge: () => Date = () => new Date(),
+): () => void {
+  const suivis = new Map<string, SuiviSeries>();
+  let enCours = false;
+  const minuterie = setInterval(() => {
+    if (enCours) return;
+    enCours = true;
+    void surveillerSeries(porte, suivis, horloge())
+      .then(
+        (alertes) => {
+          for (const a of alertes)
+            alerter('numéros de série divergents depuis plus de 5 min (DNS-15)', {
+              zone: a.zone,
+              enRetard: a.enRetard,
+            });
+        },
+        (e: unknown) => {
+          alerter('surveillance des numéros de série en échec (DNS-15)', { nom: e instanceof Error ? e.name : '' });
+        },
+      )
+      .finally(() => {
+        enCours = false;
+      });
+  }, intervalleMs);
+  minuterie.unref();
+  return () => {
+    clearInterval(minuterie);
+  };
+}
+
 /** Intervalles des tâches de fond (réglables pour les essais). */
 export interface Intervalles {
   readonly surveillanceMs: number;
@@ -431,26 +474,11 @@ export async function demarrer(
   }, SIGNAL_S * 1000);
   nodes.unref();
   // DNS-15 : numéros de série du primaire et des secondaires relevés toutes les 30 s ; alerte au-delà de 5 min.
-  const dns = dnsDeLEnvironnement(env);
-  const suivisSeries = new Map<string, SuiviSeries>();
-  const series = setInterval(() => {
-    if (dns === undefined) return;
-    void surveillerSeries(dns, suivisSeries, new Date()).then(
-      (alertes) => {
-        for (const a of alertes)
-          config.journal?.('alerte', 'numéros de série divergents depuis plus de 5 min (DNS-15)', {
-            zone: a.zone,
-            enRetard: a.enRetard,
-          });
-      },
-      (e: unknown) => {
-        config.journal?.('alerte', 'surveillance des numéros de série en échec', {
-          nom: e instanceof Error ? e.name : '',
-        });
-      },
-    );
-  }, 30_000);
-  series.unref();
+  const dns = dnsDeLEnvironnement(env, profil);
+  const arreterSeries =
+    dns === undefined
+      ? (): void => undefined
+      : demarrerSurveillanceSeries(dns, (m, champs) => config.journal?.('alerte', m, champs));
   const executants = grappe === undefined ? EXECUTANTS : { ...EXECUTANTS, ...executantsNoeuds() };
   const arreterExecutant = demarrerExecutant(pool, executants, (e: unknown) => {
     config.journal?.('alerte', 'exécutant des tâches en échec', { nom: e instanceof Error ? e.name : '' });
@@ -488,7 +516,7 @@ export async function demarrer(
     fermer: async () => {
       clearInterval(purge);
       clearInterval(nodes);
-      clearInterval(series);
+      arreterSeries();
       clearInterval(scellement);
       clearInterval(recontrole);
       clearInterval(ancrage);

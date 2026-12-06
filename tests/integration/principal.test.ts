@@ -5,7 +5,7 @@
 import { randomBytes } from 'node:crypto';
 import type pg from 'pg';
 import { Redis } from 'iovalkey';
-import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
 import { politiqueSortie } from '../../apps/api/src/http/sortie.js';
 import { canalDe, PLATEFORME } from '../../apps/api/src/http/temps-reel.js';
 import { creerOrganisation, type Contexte } from '../../apps/api/src/domaine/organisations.js';
@@ -18,10 +18,12 @@ import {
   configurationIdentite,
   demarrerExecutant,
   demarrerPublieur,
+  demarrerSurveillanceSeries,
   dnsDeLEnvironnement,
   EXECUTANTS,
 } from '../../apps/api/src/principal.js';
 import { baseDeTest } from './base.js';
+import type { PorteDns } from '../../apps/api/src/domaine/reconciliation-dns.js';
 
 let pool: pg.Pool;
 let fermer: () => Promise<void>;
@@ -175,7 +177,8 @@ describe('ADM-06 — configuration du journal des connexions', () => {
 
 describe('DNS-15 — surveillance des numéros de série branchée sur le point d’entrée', () => {
   it('DNS-15 : accès PowerDNS lu depuis l’environnement ; incomplet, le démarrage est refusé', async () => {
-    expect(dnsDeLEnvironnement({})).toBeUndefined();
+    expect(dnsDeLEnvironnement({}, 'dev')).toBeUndefined();
+    expect(() => dnsDeLEnvironnement({}, 'prod')).toThrow('SOUVERAIN_DNS_PRIMAIRE_API');
     const complet = {
       SOUVERAIN_DNS_PRIMAIRE_API: 'http://127.0.0.1:9',
       SOUVERAIN_DNS_PRIMAIRE_ADRESSE: '10.0.0.1',
@@ -184,11 +187,11 @@ describe('DNS-15 — surveillance des numéros de série branchée sur le point 
       SOUVERAIN_DNS_CLE_TSIG: 'transfert.',
     };
     for (const manque of Object.keys(complet).slice(1))
-      expect(() => dnsDeLEnvironnement({ ...complet, [manque]: '' })).toThrow(manque);
-    expect(() => dnsDeLEnvironnement({ ...complet, SOUVERAIN_DNS_SECONDAIRES_API: ' , ' })).toThrow(
+      expect(() => dnsDeLEnvironnement({ ...complet, [manque]: '' }, 'prod')).toThrow(manque);
+    expect(() => dnsDeLEnvironnement({ ...complet, SOUVERAIN_DNS_SECONDAIRES_API: ' , ' }, 'prod')).toThrow(
       'au moins un secondaire',
     );
-    const porte = dnsDeLEnvironnement(complet);
+    const porte = dnsDeLEnvironnement(complet, 'prod');
     expect(porte?.secondaires).toEqual(['http://127.0.0.1:9', 'http://127.0.0.2:9']);
     // Serveurs injoignables : chaque série vaut null (comptée comme divergente), sans exception.
     expect(await porte?.series('x.')).toEqual(
@@ -198,5 +201,54 @@ describe('DNS-15 — surveillance des numéros de série branchée sur le point 
         ['http://127.0.0.2:9', null],
       ]),
     );
+  });
+});
+
+describe('DNS-15 — minuterie de surveillance du point d’entrée', () => {
+  it('DNS-15 : divergence de plus de 5 min alertée par la minuterie ; panne du relevé alertée aussi', async () => {
+    // Porte simulée : la zone « a. » diverge (secondaire s2 en retard), « b. » est à jour.
+    let primaireJoignable = true;
+    const porte = {
+      secondaires: ['s1', 's2'],
+      zonesPrimaire: () =>
+        primaireJoignable ? Promise.resolve(['a.', 'b.']) : Promise.reject(new TypeError('fetch failed')),
+      series: (zone: string) =>
+        Promise.resolve(
+          new Map<string, number | null>([
+            ['primaire', 7],
+            ['s1', 7],
+            ['s2', zone === 'a.' ? 6 : 7],
+          ]),
+        ),
+    } as unknown as PorteDns;
+    // Horloge : chaque relevé avance de 2 minutes (5 min dépassées au 4e relevé).
+    let t = Date.parse('2026-12-06T12:00:00Z');
+    const horloge = (): Date => new Date((t += 120_000));
+    const alertes: { message: string; champs: Record<string, unknown> }[] = [];
+    const arreter = demarrerSurveillanceSeries(
+      porte,
+      (message, champs) => alertes.push({ message, champs }),
+      10,
+      horloge,
+    );
+    try {
+      await vi.waitFor(() => {
+        expect(alertes.length).toBeGreaterThan(0);
+      });
+      expect(alertes[0]).toEqual({
+        message: 'numéros de série divergents depuis plus de 5 min (DNS-15)',
+        champs: { zone: 'a.', enRetard: ['s2'] },
+      });
+      expect(alertes.every((a) => a.champs['zone'] !== 'b.')).toBe(true);
+      primaireJoignable = false;
+      await vi.waitFor(() => {
+        expect(alertes.some((a) => a.message === 'surveillance des numéros de série en échec (DNS-15)')).toBe(true);
+      });
+    } finally {
+      arreter();
+    }
+    const n = alertes.length;
+    await new Promise((r) => setTimeout(r, 60));
+    expect(alertes.length, 'arrêtée : plus aucun relevé').toBe(n);
   });
 });
