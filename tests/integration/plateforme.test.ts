@@ -4,7 +4,7 @@
  * rôles en base. Opérations : extensions (DNS-02, D1), clients (création, liste, actions 202 — ADM-08).
  */
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
 import { recontrolerExtensions } from '../../apps/api/src/domaine/extensions.js';
 import { executerSuivante } from '../../apps/api/src/domaine/taches.js';
 import { transaction } from '../../apps/api/src/donnees/base.js';
@@ -112,9 +112,11 @@ async function provisionner(sujet: string, roles: string[]): Promise<void> {
   });
 }
 
-const comptes: Record<string, { jeton: string; sujet: string }> = {};
-
-beforeAll(async () => {
+const comptes: Record<string, { jeton: string; sujet: string; renouveler: () => Promise<string> }> = {};
+// E-31 : un jeton vit 5 min au plus. Sous la charge de la porte complète, ce fichier dure plus longtemps : les
+// jetons (et celui d'administration) sont donc renouvelés avant un cas s'ils ont plus de 3 min.
+let obtenusLe = 0;
+async function jetonAdmin(): Promise<void> {
   const t = await fetch(`${KC}/realms/master/protocol/openid-connect/token`, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -126,6 +128,16 @@ beforeAll(async () => {
     }),
   });
   admin = ((await t.json()) as { access_token: string }).access_token;
+}
+beforeEach(async () => {
+  if (Date.now() - obtenusLe < 180_000) return;
+  await jetonAdmin();
+  for (const c of Object.values(comptes)) c.jeton = await c.renouveler();
+  obtenusLe = Date.now();
+}, 60_000);
+
+beforeAll(async () => {
+  await jetonAdmin();
   await creerRealm(REALM);
   await creerRealm(AUTRE);
   const oidc = new VerificateurOidc([
@@ -142,17 +154,23 @@ beforeAll(async () => {
   ] as const) {
     const c = await creerCompte(REALM, login);
     await provisionner(c.sujet, [...roles]);
-    comptes[login] = { jeton: await jetonDe(REALM, login, c.mdp), sujet: c.sujet };
+    const renouveler = (): Promise<string> => jetonDe(REALM, login, c.mdp);
+    comptes[login] = { jeton: await renouveler(), sujet: c.sujet, renouveler };
   }
   const inconnu = await creerCompte(REALM, 'inconnu');
-  comptes['inconnu'] = { jeton: await jetonDe(REALM, 'inconnu', inconnu.mdp), sujet: inconnu.sujet };
+  const nouveau = async (nom: string, renouveler: () => Promise<string>, sujet: string): Promise<void> => {
+    comptes[nom] = { jeton: await renouveler(), sujet, renouveler };
+  };
+  await nouveau('inconnu', () => jetonDe(REALM, 'inconnu', inconnu.mdp), inconnu.sujet);
   const loc = await creerCompte(AUTRE, 'loc1');
-  comptes['autreRealm'] = { jeton: await jetonDe(AUTRE, 'loc1', loc.mdp), sujet: loc.sujet };
+  await nouveau('autreRealm', () => jetonDe(AUTRE, 'loc1', loc.mdp), loc.sujet);
   const sa = await creerCompte(REALM, 'sa-sans-aud');
-  comptes['sansAudience'] = { jeton: await jetonDe(REALM, 'sa-sans-aud', sa.mdp, 'sans-audience'), sujet: sa.sujet };
+  await nouveau('sansAudience', () => jetonDe(REALM, 'sa-sans-aud', sa.mdp, 'sans-audience'), sa.sujet);
+  obtenusLe = Date.now();
 }, 180_000);
 afterAll(async () => {
   await b.fermer();
+  await jetonAdmin();
   for (const r of [REALM, AUTRE]) await adminJson(`/${r}`, 'DELETE').catch(() => undefined);
 }, 60_000);
 
