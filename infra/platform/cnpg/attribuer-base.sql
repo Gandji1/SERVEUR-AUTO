@@ -46,6 +46,12 @@ INSERT INTO plateforme.limites_bases (base, limite_mo, limite_connexions, duree_
 -- lit la taille de « app » ou de « postgres », constaté par la vérification indépendante). Les superutilisateurs
 -- (opérateur, plateforme) ne sont pas concernés.
 SELECT format('REVOKE ALL ON DATABASE %I FROM PUBLIC', datname) FROM pg_database WHERE datallowconn \gexec
+-- Les rôles de l'OPÉRATEUR gardent l'accès à « postgres » : sans lui, un ancien primaire ne se resynchronise plus
+-- (pg_rewind se connecte à « postgres » en tant que streaming_replica : constaté le 2026-12-07, l'instance restait
+-- à 0/1 après la perte du primaire — « permission denied for database postgres ») et le mutualiseur ne peut plus
+-- interroger les mots de passe. Ils ne sont pas des rôles d'application et n'ont aucun autre droit ici.
+SELECT format('GRANT CONNECT ON DATABASE postgres TO %I', rolname) FROM pg_roles
+  WHERE rolname IN ('streaming_replica', 'cnpg_pooler_pgbouncer') \gexec
 -- Dans la base de l'application : les catalogues partagés sont fermés à PUBLIC (les droits sur un catalogue sont
 -- enregistrés base par base) ; aucun schéma public inscriptible par autrui.
 \c :base

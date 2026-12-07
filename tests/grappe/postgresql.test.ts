@@ -134,7 +134,12 @@ const attendre = async (quoi: string, essais: number, cond: () => boolean): Prom
     etat = kubectl('-n', NS, 'get', 'pods,cluster', '-o', 'wide');
     // Journaux des instances qui ne sont pas prêtes : c'est là que se trouve la cause d'un délai.
     for (const p of instances().filter((x) => x.status.phase !== 'Running' || !pretPod(x.metadata.name))) {
-      etat += `\n--- ${p.metadata.name}\n${kubectl('-n', NS, 'logs', p.metadata.name, '-c', 'postgres', '--tail=40')}`;
+      const journal = kubectl('-n', NS, 'logs', p.metadata.name, '-c', 'postgres', '--tail=1500')
+        .split('\n')
+        .filter((l) => !/DB not available|startup probe failing/.test(l))
+        .slice(-60)
+        .join('\n');
+      etat += `\n--- ${p.metadata.name}\n${journal}`;
     }
   } catch (e) {
     etat = String(e);
