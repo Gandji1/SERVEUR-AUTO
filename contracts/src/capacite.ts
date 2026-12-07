@@ -155,12 +155,7 @@ export interface Bilan {
 
 const ORDRE: readonly NiveauOccupation[] = ['normal', 'alerte', 'blocage', 'urgence'];
 
-function dimension(
-  parDomaine: readonly number[],
-  reserve: number,
-  limite: number,
-  surallocation: number,
-): Dimension {
+function dimension(parDomaine: readonly number[], reserve: number, limite: number, surallocation: number): Dimension {
   const tries = [...parDomaine].sort((a, b) => b - a);
   const utile = tries.reduce((s, v) => s + v, 0);
   const plusGrandDomaine = tries[0] ?? 0;

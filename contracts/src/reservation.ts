@@ -29,11 +29,7 @@ export interface MesuresMemoire {
 }
 
 export type CodeAlpha =
-  | 'ALPHA_CLASSE_OR'
-  | 'ALPHA_NON_MESURE'
-  | 'MESURES_TROP_COURTES'
-  | 'P95_SUPERIEUR_RESERVATION'
-  | 'ALPHA_NON_ACCEPTE';
+  'ALPHA_CLASSE_OR' | 'ALPHA_NON_MESURE' | 'MESURES_TROP_COURTES' | 'P95_SUPERIEUR_RESERVATION' | 'ALPHA_NON_ACCEPTE';
 
 /**
  * CLU-15 : α = réservation / plafond. α = 1 est toujours admis ; α < 1 seulement hors classe Or, sur au moins
