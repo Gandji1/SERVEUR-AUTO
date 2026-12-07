@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import { APPLICATIONS, DOMAINES, NOEUDS } from '../donnees/apercu.js';
-import { bilanDemonstration } from '../donnees/demonstration.js';
+import { bilanDemonstration, MESURES_MONTANTES_DEMONSTRATION, montanteRegion } from '../donnees/demonstration.js';
 import { t } from '../messages.js';
 
 function Tuile(props: {
@@ -45,7 +45,7 @@ export function Tableau(props: {
         <div className="grille">
           <Tuile titre={t('nav.clients')} valeur={props.clients === undefined ? '…' : String(props.clients)} />
           <Tuile titre={t('tableau.sites_capacite_energie')} valeur="—" detail={t('tableau.non_mesure')} />
-          <Tuile titre={t('tableau.montante')} valeur="—" detail={t('tableau.montante.non_verifie')} />
+          <Tuile titre={t('tableau.montante')} valeur="—" detail={t('tableau.montante.non_mesure')} />
         </div>
         <Flux flux={props.flux} />
       </>
@@ -74,6 +74,26 @@ export function Tableau(props: {
           })}
           ton={bilan.insuffisante ? 'danger' : bilan.niveau === 'normal' ? 'ok' : 'alerte'}
         />
+        {MESURES_MONTANTES_DEMONSTRATION.map((r) => {
+          const c = montanteRegion(r.mesures);
+          const mbps = (valeur: number): string => t('unite.mbps', { valeur: String(valeur) });
+          return (
+            <Tuile
+              key={r.region}
+              titre={t('tableau.montante.region', { region: r.region })}
+              valeur={c === undefined ? '—' : mbps(c.apresPerteMbps)}
+              detail={
+                c === undefined
+                  ? t('tableau.montante.non_mesure')
+                  : t('tableau.montante.detail', {
+                      total: mbps(c.totalMbps),
+                      liaisons: String(c.liaisons.length),
+                    })
+              }
+            />
+          );
+        })}
+        <p className="discret">{t('tableau.montante.demonstration')}</p>
         <Tuile titre={t('tableau.disque')} valeur="31 %" detail={t('tableau.disque.demo')} />
         <Tuile
           titre={t('tableau.energie')}

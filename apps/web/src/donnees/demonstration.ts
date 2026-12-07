@@ -1,4 +1,9 @@
 import { bilanCapacite, type Bilan } from '../../../../contracts/src/capacite.js';
+import {
+  capaciteMontanteRegion,
+  type CapaciteMontante,
+  type MesureLiaison,
+} from '../../../../contracts/src/montant.js';
 
 /**
  * Données d'aperçu du profil dev (docs/securite/verrouillage.md) : remplacées par l'API au ticket T1-09.
@@ -100,4 +105,32 @@ export function sourceDemonstration(recevoir: (message: string) => void, interva
   return () => {
     clearInterval(minuterie);
   };
+}
+
+/** Sortie `iperf3 --json` FABRIQUÉE (démonstration) : seul le champ lu par montant.ts y figure. */
+function iperf3Fabrique(mbps: number): string {
+  return JSON.stringify({ end: { sum_received: { bits_per_second: mbps * 1e6 } } });
+}
+
+/**
+ * PRF-04 : mesures montantes FABRIQUÉES de la démonstration, par région ; une région sans mesure est une liste
+ * vide (jamais un zéro). Le calcul est celui du serveur (contracts/src/montant.ts).
+ */
+export const MESURES_MONTANTES_DEMONSTRATION: readonly {
+  readonly region: string;
+  readonly mesures: readonly MesureLiaison[];
+}[] = [
+  {
+    region: 'mère',
+    mesures: [
+      { liaison: 'operateur-a', sorties: [iperf3Fabrique(941.7), iperf3Fabrique(938.2)] },
+      { liaison: 'operateur-b', sorties: [iperf3Fabrique(487.9)] },
+    ],
+  },
+  { region: 'région-nord', mesures: [] },
+];
+
+/** Capacité montante d'une région de la démonstration ; undefined si aucune liaison n'a été mesurée. */
+export function montanteRegion(mesures: readonly MesureLiaison[]): CapaciteMontante | undefined {
+  return mesures.length === 0 ? undefined : capaciteMontanteRegion(mesures);
 }

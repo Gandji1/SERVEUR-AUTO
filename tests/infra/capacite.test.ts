@@ -163,3 +163,40 @@ describe('PRF-04 — dispositif de mesure de la capacité montante', () => {
     expect(lancer('mere', 'a b', '10.0.0.1', 'srv')).toBe(64);
   });
 });
+
+describe('CLU-09 — répliques de volume Longhorn et répartition par zone', () => {
+  const reglages = docs('infra/platform/longhorn/reglages.yaml');
+  const valeur = (nom: string): unknown => reglages.find((d) => au(d, 'metadata.name') === nom)?.['value'];
+
+  it('CLU-09 : Longhorn interdit deux répliques d’un volume sur le même nœud (anti-affinité stricte)', () => {
+    expect(valeur('replica-soft-anti-affinity')).toBe('false');
+  });
+
+  it('CLU-09 : la répartition par zone est réglée explicitement (valeur à trancher par le MOA)', () => {
+    expect(['true', 'false']).toContain(valeur('replica-zone-soft-anti-affinity'));
+  });
+
+  it('CLU-09 : la classe de stockage Longhorn a 3 répliques (TDR §6.4) et n’est utilisée par aucune base (DAT-15)', () => {
+    const sc = reglages.find((d) => d['kind'] === 'StorageClass');
+    expect(au(sc, 'parameters.numberOfReplicas')).toBe('3');
+    for (const f of [
+      'infra/platform/cnpg/grappe-mutualisee.yaml',
+      'infra/platform/cnpg/grappe-dediee.yaml',
+      'infra/platform/mariadb/grappe-mutualisee.yaml',
+    ])
+      expect(lire(f), f).not.toMatch(/storageClass(Name)?:\s*longhorn/);
+  });
+
+  it('CLU-09 : les bases (PostgreSQL, MariaDB) sont aussi réparties par ZONE, pas seulement par nœud', () => {
+    const cibles: Array<[string, Doc]> = [
+      ['cnpg mutualisée', unique('infra/platform/cnpg/grappe-mutualisee.yaml', 'Cluster')],
+      ['cnpg dédiée', unique('infra/platform/cnpg/grappe-dediee.yaml', 'Cluster')],
+      ['mariadb', unique('infra/platform/mariadb/grappe-mutualisee.yaml', 'MariaDB')],
+    ];
+    for (const [nom, d] of cibles) {
+      const c = au<Doc[] | undefined>(d, 'spec.topologySpreadConstraints') ?? [];
+      const z = c.find((x) => x['topologyKey'] === 'topology.kubernetes.io/zone');
+      expect(z, nom).toMatchObject({ maxSkew: 1, whenUnsatisfiable: 'ScheduleAnyway' });
+    }
+  });
+});

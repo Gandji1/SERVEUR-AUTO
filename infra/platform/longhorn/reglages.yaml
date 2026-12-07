@@ -1,0 +1,27 @@
+# CLU-09 (E-27, ADR-08) : les 3 répliques d'un même volume Longhorn occupent des nœuds distincts et, lorsque des
+# zones physiques existent (§7.1, ligne « sto »), des zones distinctes. Version figée : versions.lock [longhorn]
+# (v1.12.2). Réglages à appliquer APRÈS l'installation de Longhorn ; jamais pour les bases (DAT-15 : disque local).
+# Valeurs « false » = anti-affinité STRICTE (une réplique ne se place pas sur un nœud/une zone déjà occupé).
+# Non vérifié sur banc : ni l'existence de ces clés dans v1.12.2 ni le placement réel n'ont été exécutés.
+apiVersion: longhorn.io/v1beta2
+kind: Setting
+metadata: { name: replica-soft-anti-affinity, namespace: longhorn-system }
+value: 'false'
+---
+apiVersion: longhorn.io/v1beta2
+kind: Setting
+metadata: { name: replica-zone-soft-anti-affinity, namespace: longhorn-system }
+# À trancher par le MOA : « true » (préférence : une région à zone unique reste servie, TDR « lorsqu'elles
+# existent ») ou « false » (strict : refuse de créer un volume à 3 répliques s'il y a moins de 3 zones).
+value: 'true'
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: { name: longhorn }
+provisioner: driver.longhorn.io
+allowVolumeExpansion: true
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+parameters:
+  # TDR §6.4 (l. 551) : Longhorn, 3 répliques. Classe réservée aux volumes applicatifs (DAT-15).
+  numberOfReplicas: '3'
