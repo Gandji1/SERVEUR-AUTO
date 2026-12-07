@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import { APPLICATIONS, DOMAINES, NOEUDS } from '../donnees/apercu.js';
-import { capaciteApresPanne } from '../donnees/demonstration.js';
+import { bilanDemonstration } from '../donnees/demonstration.js';
 import { t } from '../messages.js';
 
 function Tuile(props: {
@@ -45,11 +45,13 @@ export function Tableau(props: {
         <div className="grille">
           <Tuile titre={t('nav.clients')} valeur={props.clients === undefined ? '…' : String(props.clients)} />
           <Tuile titre={t('tableau.sites_capacite_energie')} valeur="—" detail={t('tableau.non_mesure')} />
+          <Tuile titre={t('tableau.montante')} valeur="—" detail={t('tableau.montante.non_verifie')} />
         </div>
         <Flux flux={props.flux} />
       </>
     );
-  const capacite = capaciteApresPanne(NOEUDS);
+  const bilan = bilanDemonstration(NOEUDS);
+  const go = (octets: number): string => t('unite.go', { valeur: String(Math.floor(octets / 2 ** 30)) });
   const enErreur = APPLICATIONS.filter((a) => ['DEGRADEE', 'ECHEC'].includes(a.etat)).length;
   const expirent = DOMAINES.filter((d) => ['EXPIRATION_PROCHE', 'GRACE'].includes(d.etat));
   return (
@@ -65,9 +67,9 @@ export function Tableau(props: {
         <Tuile titre={t('tableau.sites_en_erreur')} valeur={String(enErreur)} ton={enErreur > 0 ? 'alerte' : ''} />
         <Tuile
           titre={t('tableau.capacite')}
-          valeur={t('unite.go', { valeur: String(capacite) })}
-          detail={t('tableau.capacite.aide')}
-          ton={capacite < 0 ? 'danger' : capacite < 64 ? 'alerte' : 'ok'}
+          valeur={go(bilan.memoire.restanteApresPerte)}
+          detail={`${t('tableau.capacite.aide')} ${t('tableau.capacite.maintenance', { valeur: go(bilan.memoire.restanteMaintenance) })} ${t(`tableau.capacite.niveau.${bilan.niveau}`)}`}
+          ton={bilan.insuffisante ? 'danger' : bilan.niveau === 'normal' ? 'ok' : 'alerte'}
         />
         <Tuile titre={t('tableau.disque')} valeur="31 %" detail={t('tableau.disque.demo')} />
         <Tuile

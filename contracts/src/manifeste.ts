@@ -1,6 +1,7 @@
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { parseAllDocuments } from 'yaml';
 import schema from '../souverain.schema.json' with { type: 'json' };
+import { alphaAdmis, type MesuresMemoire } from './reservation.js';
 
 export interface Ressources {
   readonly cpu: string;
@@ -40,6 +41,8 @@ export interface Contexte {
   readonly quotas: Quotas;
   /** Hôte du registre d'images interne (Zot, ADR-19), par exemple « registre.internal ». */
   readonly registreInterne: string;
+  /** CLU-15 : mesures observées de la mémoire de CETTE application ; sans elles, α < 1 est refusé. */
+  readonly mesuresMemoire?: MesuresMemoire;
 }
 
 /** Premiers segments de montage réservés au système (APP-13). */
@@ -122,8 +125,13 @@ function reglesSemantiques(m: Manifeste, contexte: Contexte): Erreur[] {
       ajouter('/spec/resources/requests/cpu', 'RESERVATION_SUPERIEURE', 'réservation > limite');
     if (octets(req.memory) > octets(lim.memory))
       ajouter('/spec/resources/requests/memory', 'RESERVATION_SUPERIEURE', 'réservation > limite');
-    if (octets(req.memory) < octets(lim.memory))
-      ajouter('/spec/resources/requests/memory', 'ALPHA_NON_MESURE', 'CLU-15 et E-27 : α < 1 seulement après mesures');
+    const alpha = alphaAdmis(s.class, octets(req.memory), octets(lim.memory), contexte.mesuresMemoire);
+    if (!alpha.admis)
+      ajouter(
+        '/spec/resources/requests/memory',
+        alpha.code,
+        'CLU-15 et E-27 : α < 1 seulement sur 14 jours de mesures, hors classe Or, accepté par le propriétaire',
+      );
   }
   if (s.services?.database?.engine === 'sqlite' && (s.class === 'argent' || s.class === 'or')) {
     ajouter('/spec/services/database/engine', 'SQLITE_CLASSE', 'DAT-07 : SQLite exclu des classes Argent et Or');

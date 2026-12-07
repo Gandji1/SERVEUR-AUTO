@@ -1,0 +1,41 @@
+# CLU-11 : priorités, de la plus haute à la plus basse — plan de contrôle et données ; classe Or ; Argent ;
+# Bronze ; tâches différables. Source des noms et des valeurs : contracts/src/placement.ts (PRIORITES), dont
+# tests/infra/capacite.test.ts garde ce fichier identique. Seul l'ORDRE vient du TDR ; les valeurs sont à
+# ratifier par le MOA. Toutes restent sous celles des classes système de Kubernetes (2 × 10⁹).
+# À APPLIQUER AVANT toute charge qui les nomme : un pod qui référence une classe absente est refusé.
+# globalDefault est faux : un pod sans classe explicite recevrait la priorité 0, donc la plus basse, et la
+# politique d'admission des locataires (T2-10) doit exiger la classe de l'application.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: { name: souverain-controle-donnees }
+value: 1000000
+globalDefault: false
+description: 'CLU-11 : plan de contrôle et données (niveau 1)'
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: { name: souverain-or }
+value: 800000
+globalDefault: false
+description: 'CLU-11 : applications de la classe Or (niveau 2)'
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: { name: souverain-argent }
+value: 600000
+globalDefault: false
+description: 'CLU-11 : applications de la classe Argent (niveau 3)'
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: { name: souverain-bronze }
+value: 400000
+globalDefault: false
+description: 'CLU-11 : applications de la classe Bronze (niveau 4)'
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: { name: souverain-differable }
+value: 200000
+globalDefault: false
+description: 'CLU-11 : tâches différables (niveau 5)'

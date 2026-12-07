@@ -153,6 +153,8 @@ beforeAll(async () => {
   // L'espace est d'abord rendu : la grappe est supprimée par l'opérateur (qui tient un finaliseur), puis
   // l'espace lui-même. Un espace laissé en suppression par une exécution précédente est attendu, pas forcé.
   try {
+    // Le mutualiseur n'appartient pas à la grappe : il est retiré explicitement, sinon il reste derrière elle.
+    kubectl('-n', NS, 'delete', 'pooler', '--all', '--ignore-not-found', '--timeout=120s');
     kubectl('-n', NS, 'delete', 'cluster', '--all', '--ignore-not-found', '--timeout=120s');
   } catch {
     /* espace absent */
@@ -183,6 +185,8 @@ afterAll(() => {
   // La grappe part d'abord (l'opérateur tient un finaliseur), l'espace ensuite : sans cela l'espace reste
   // en suppression et l'exécution suivante ne peut pas le recréer (constaté le 2026-12-02).
   try {
+    // Le mutualiseur n'appartient pas à la grappe : il est retiré explicitement, sinon il reste derrière elle.
+    kubectl('-n', NS, 'delete', 'pooler', '--all', '--ignore-not-found', '--timeout=180s');
     kubectl('-n', NS, 'delete', 'cluster', '--all', '--ignore-not-found', '--timeout=180s');
   } catch {
     /* opérateur indisponible */

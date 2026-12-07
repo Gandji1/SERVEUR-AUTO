@@ -402,6 +402,32 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
     ).rejects.toMatchObject({ code: 'RECORD_INVALID' });
   });
 
+  it('DNS-09 : aucune boucle, quelle qu’en soit la longueur — a → b → c → a est refusé, la chaîne ouverte est admise', async () => {
+    const n = await actifPourTitulaire();
+    const x = await pool.query<{ nom: string }>(
+      'SELECT n.etiquette || $2 || x.nom AS nom FROM noms n JOIN extensions x ON x.id = n.extension_id WHERE n.id = $1',
+      [n.id, '.'],
+    );
+    const base = x.rows[0]?.nom ?? '';
+    const cname = (sousDomaine: string, cible: string): Promise<unknown> =>
+      transaction(pool, (c) =>
+        ajouterEnregistrement(
+          c,
+          ctx(),
+          titulaireId,
+          { nomId: n.id, sousDomaine, type: 'CNAME', valeur: `${cible}.${base}` },
+          PLAGES,
+        ),
+      );
+    // Chaîne ouverte a → b → c : admise (c ne porte encore rien).
+    await cname('a', 'b');
+    await cname('b', 'c');
+    // Fermer la chaîne en trois maillons : refusé. Le contrôle d'avant ne voyait que les cycles à un ou deux.
+    await expect(cname('c', 'a')).rejects.toMatchObject({ code: 'RECORD_INVALID' });
+    // Témoin : prolonger la chaîne sans la fermer reste admis.
+    await cname('c', 'd');
+  });
+
   it('DNS-09 : un locataire n’écrit que sous SES noms', async () => {
     const autre = await transaction(pool, (c) =>
       creerOrganisation(c, ctx(), `o${randomBytes(5).toString('hex')}`, 'Autre'),
