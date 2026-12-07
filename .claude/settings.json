@@ -37,7 +37,7 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/hooks/gate.py\"",
-            "timeout": 600
+            "timeout": 3600
           }
         ]
       }
