@@ -757,4 +757,50 @@ describe('E-15 et DNS-04 — reprise d’un nom : CNAME d’autrui, suspension, 
       { evenement: 'clore_revue', etat_avant: 'REVUE', etat_apres: 'QUARANTAINE', motif },
     ]);
   });
+  it('E-15 (preuve, horloge avancée à la main) : un nom expire puis est repris par un autre locataire — nouvelle génération, CNAME d’autrui désactivés pour de bon', async () => {
+    const ext = await extension();
+    const repreneur = await transaction(pool, (c) =>
+      creerOrganisation(c, ctx(), `o${randomBytes(5).toString('hex')}`, 'Org C'),
+    );
+    const voisin = await transaction(pool, (c) =>
+      creerOrganisation(c, ctx(), `o${randomBytes(5).toString('hex')}`, 'Org D'),
+    );
+    const a = await nomActif(titulaireId);
+    const generationA = Number(
+      (await pool.query<{ g: number }>('SELECT generation AS g FROM noms WHERE id = $1', [a.id])).rows[0]?.g,
+    );
+    const source = await nomActif(voisin);
+    await cname(voisin, source.id, 'www', `${a.etiquette}.${ext}`);
+    const avancer = async (attendu: string): Promise<void> => {
+      await b.proprietaire.query("UPDATE noms SET echeance = now() - interval '1 second' WHERE id = $1", [a.id]);
+      await transaction(pool, (c) => avancerEcheances(c, ctx()));
+      const r = await pool.query<{ etat: string }>('SELECT etat FROM noms WHERE id = $1', [a.id]);
+      expect(r.rows[0]?.etat).toBe(attendu);
+    };
+    // Tant que le nom résout (échéance proche, grâce), le CNAME du voisin reste actif.
+    await avancer('EXPIRATION_PROCHE');
+    await avancer('GRACE');
+    expect(await etatCname(source.id)).toEqual({ www: null });
+    // Rétention : le nom ne résout plus, le CNAME est désactivé (retiré de la zone publiée).
+    await avancer('RETENTION');
+    expect(await etatCname(source.id)).toEqual({ www: 'CIBLE_ETAT' });
+    await avancer('QUARANTAINE');
+    // Le nom est libéré : plus rien ne le relie à l'ancien détenteur, la désactivation devient définitive.
+    await avancer('DISPONIBLE');
+    expect(await etatCname(source.id)).toEqual({ www: 'CIBLE_DETENTEUR' });
+    // Un autre locataire reprend le nom : nouvelle génération (donc nouvelle origine, accès renouvelés).
+    await transaction(pool, (c) => reserver(c, ctx(), a.etiquette, extensionId));
+    const repris = await transaction(pool, (c) => attribuer(c, ctx(), a.id, repreneur));
+    expect(repris.titulaire_id).toBe(repreneur);
+    expect(repris.generation).toBe(generationA + 1);
+    // Le CNAME de l'ancien contexte ne revient jamais, même quand le nom résout de nouveau.
+    expect(await etatCname(source.id)).toEqual({ www: 'CIBLE_DETENTEUR' });
+    await transaction(pool, (c) => changerNom(c, ctx(), a.id, 'suspendre'));
+    await transaction(pool, (c) => changerNom(c, ctx(), a.id, 'reactiver'));
+    expect(await etatCname(source.id)).toEqual({ www: 'CIBLE_DETENTEUR' });
+    const publies = (await transaction(pool, (c) => lireRegistre(c)))
+      .get(ext)
+      ?.find((n) => n.etiquette === source.etiquette);
+    expect(publies?.enregistrements.map((e) => e.sousDomaine)).toEqual([]);
+  });
 });

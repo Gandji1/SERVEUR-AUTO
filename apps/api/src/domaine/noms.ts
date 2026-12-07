@@ -171,7 +171,11 @@ export async function changerNom(
   const resolvaitAvant = ETATS_RESOLUS_DETENTEUR.has(n.etat);
   const resoutApres = ETATS_RESOLUS_DETENTEUR.has(r.etat);
   if (detenteurChange) await basculerCnameVers(c, x, apres, 'desactiver', 'CIBLE_DETENTEUR');
-  else if (resolvaitAvant && !resoutApres) await basculerCnameVers(c, x, apres, 'desactiver', 'CIBLE_ETAT');
+  // Nom libéré (fin de quarantaine) ou changement de détenteur : ce qui était désactivé pour l'état du nom le
+  // devient pour de bon — le nom repris est un autre contexte, même si le même locataire le reprend.
+  if (detenteurChange || r.etat === 'DISPONIBLE') await rendreDefinitif(c, apres);
+  if (detenteurChange) return apres;
+  if (resolvaitAvant && !resoutApres) await basculerCnameVers(c, x, apres, 'desactiver', 'CIBLE_ETAT');
   else if (!resolvaitAvant && resoutApres) await basculerCnameVers(c, x, apres, 'reactiver', 'CIBLE_ETAT');
   return apres;
 }
@@ -186,6 +190,25 @@ const ETATS_RESOLUS_DETENTEUR: ReadonlySet<string> = new Set(
     .map(([nom]) => nom),
 );
 
+/** Désignation d'un CNAME visant un nom (ou l'un de ses sous-domaines) : partagée par la bascule et le définitif. */
+const VISE_LE_NOM = `(rtrim(lower(e.valeur), '.') = f.fqdn OR right(rtrim(lower(e.valeur), '.'), length(f.fqdn) + 1) = '.' || f.fqdn)`;
+const FQDN_DU_NOM = `WITH f AS (SELECT n.etiquette || '.' || x.nom AS fqdn FROM noms n JOIN extensions x ON x.id = n.extension_id
+                 WHERE n.id = $1)`;
+
+/**
+ * E-15 §3 : un CNAME désactivé pour l'état du nom (CIBLE_ETAT) devient définitif (CIBLE_DETENTEUR) quand le nom
+ * est libéré ou change de détenteur ; il ne sera plus jamais réactivé. Le propriétaire a déjà été averti.
+ */
+async function rendreDefinitif(c: Client, cible: Nom): Promise<void> {
+  await c.query(
+    `${FQDN_DU_NOM}
+     UPDATE enregistrements_dns e SET motif_desactivation = 'CIBLE_DETENTEUR', version = e.version + 1
+       FROM f
+      WHERE e.type = 'CNAME' AND e.nom_id <> $1 AND e.motif_desactivation = 'CIBLE_ETAT' AND ${VISE_LE_NOM}`,
+    [cible.id],
+  );
+}
+
 /**
  * E-15 §3, D36 : les CNAME d'AUTRES noms qui visent ce nom (ou l'un de ses sous-domaines) sont désactivés —
  * retirés de la zone publiée — ou réactivés ; le propriétaire de chacun est averti par un événement sur son nom.
@@ -199,8 +222,7 @@ async function basculerCnameVers(
   motif: 'CIBLE_ETAT' | 'CIBLE_DETENTEUR',
 ): Promise<void> {
   const d = await c.query<{ nom_id: string; sous_domaine: string; valeur: string }>(
-    `WITH f AS (SELECT n.etiquette || '.' || x.nom AS fqdn FROM noms n JOIN extensions x ON x.id = n.extension_id
-                 WHERE n.id = $1)
+    `${FQDN_DU_NOM}
      UPDATE enregistrements_dns e
         SET desactive_le = CASE WHEN $3 THEN now() END,
             motif_desactivation = CASE WHEN $3 THEN $2 END,
@@ -208,7 +230,7 @@ async function basculerCnameVers(
        FROM f
       WHERE e.type = 'CNAME' AND e.nom_id <> $1
         AND (CASE WHEN $3 THEN e.desactive_le IS NULL ELSE e.motif_desactivation = $2 END)
-        AND (rtrim(lower(e.valeur), '.') = f.fqdn OR right(rtrim(lower(e.valeur), '.'), length(f.fqdn) + 1) = '.' || f.fqdn)
+        AND ${VISE_LE_NOM}
      RETURNING e.nom_id, e.sous_domaine, e.valeur`,
     [cible.id, motif, sens === 'desactiver'],
   );
