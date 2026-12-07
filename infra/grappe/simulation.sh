@@ -83,6 +83,12 @@ case ${1:-etat} in
     mkdir -p .outils/grappe
     # La configuration des serveurs est celle du banc (lab/banc/k3s-config.yaml), aux écarts Docker près.
     node infra/grappe/config-simulation.mjs "$CONFIG.neuf" "$AGENT.neuf"
+    # Grappe listée mais réseau Docker disparu (redémarrage de Docker) : irréparable, k3d plante à la création
+    # (« nil pointer » dans GetIP, constat du 2026-12-07). Elle est supprimée, avec ses restes, puis recréée.
+    if k3d cluster list "$NOM" >/dev/null 2>&1 && ! docker network inspect "k3d-$NOM" >/dev/null 2>&1; then
+      k3d cluster delete "$NOM" >/dev/null 2>&1 || true
+      docker ps -a --format '{{.Names}}' | grep -E "^k3d-$NOM-" | xargs -r docker rm -f >/dev/null 2>&1 || true
+    fi
     if k3d cluster list "$NOM" >/dev/null 2>&1; then
       # Grappe présente : réutilisée si sa configuration est inchangée et ses 3 serveurs prêts ; sinon recréée.
       # Après un redémarrage de Docker, les conteneurs repartent dans le désordre : l'agent (adresse attribuée
