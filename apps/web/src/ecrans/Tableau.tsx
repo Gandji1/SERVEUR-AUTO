@@ -68,7 +68,10 @@ export function Tableau(props: {
         <Tuile
           titre={t('tableau.capacite')}
           valeur={go(bilan.memoire.restanteApresPerte)}
-          detail={`${t('tableau.capacite.aide')} ${t('tableau.capacite.maintenance', { valeur: go(bilan.memoire.restanteMaintenance) })} ${t(`tableau.capacite.niveau.${bilan.niveau}`)}`}
+          detail={t('tableau.capacite.detail', {
+            maintenance: go(bilan.memoire.restanteMaintenance),
+            niveau: t(`tableau.capacite.niveau.${bilan.niveau}`),
+          })}
           ton={bilan.insuffisante ? 'danger' : bilan.niveau === 'normal' ? 'ok' : 'alerte'}
         />
         <Tuile titre={t('tableau.disque')} valeur="31 %" detail={t('tableau.disque.demo')} />

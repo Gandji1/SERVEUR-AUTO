@@ -14,8 +14,8 @@ const fr = {
   'app.deconnexion': 'Se déconnecter',
   'nav.principale': 'Navigation principale',
   'tableau.capacite': 'Capacité après perte du plus grand domaine de panne',
-  'tableau.capacite.aide': 'Mémoire encore disponible si le plus grand nœud tombe (CLU-17).',
-  'tableau.capacite.maintenance': 'Pendant une maintenance en plus : {valeur}.',
+  'tableau.capacite.detail':
+    'Mémoire encore disponible si le plus grand nœud tombe (CLU-17). Pendant une maintenance en plus : {maintenance}. {niveau}',
   'tableau.capacite.niveau.normal': 'Occupation sous 70 %.',
   'tableau.capacite.niveau.alerte': 'Alerte : occupation d’au moins 70 % de la capacité après perte.',
   'tableau.capacite.niveau.blocage': 'Occupation d’au moins 80 % : nouvelles allocations bloquées.',
