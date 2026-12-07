@@ -3,7 +3,8 @@
  * recopie ce fragment dans chaque pod ; les PriorityClass sont déclarées dans
  * infra/platform/capacite/priorites.yaml, que tests/infra/capacite.test.ts garde identiques à ce module.
  */
-import { octets, millicoeurs, type Manifeste } from './manifeste.js';
+import type { Manifeste } from './manifeste.js';
+import { octets, millicoeurs } from './unites.js';
 import type { ClasseCharge } from './reservation.js';
 
 export type NiveauPriorite = 'controle-donnees' | 'or' | 'argent' | 'bronze' | 'differable';

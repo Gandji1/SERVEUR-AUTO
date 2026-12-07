@@ -72,21 +72,9 @@ export interface Erreur {
 const ajv = new Ajv2020({ allErrors: true, strict: true });
 const valider = ajv.compile(schema);
 
-const UNITES: Readonly<Record<string, number>> = { Mi: 2 ** 20, Gi: 2 ** 30, Ti: 2 ** 40 };
+import { octets, millicoeurs } from './unites.js';
 
-export function octets(taille: string): number {
-  const m = /^([1-9][0-9]{0,5})(Mi|Gi|Ti)$/.exec(taille);
-  const unite = m?.[2] === undefined ? undefined : UNITES[m[2]];
-  if (m?.[1] === undefined || unite === undefined) throw new RangeError(`taille invalide : ${taille}`);
-  return Number(m[1]) * unite;
-}
-
-export function millicoeurs(cpu: string): number {
-  const m = /^(?:([1-9][0-9]{0,5})m|([1-9][0-9]{0,2}))$/.exec(cpu);
-  if (m?.[1] !== undefined) return Number(m[1]);
-  if (m?.[2] !== undefined) return Number(m[2]) * 1000;
-  throw new RangeError(`processeur invalide : ${cpu}`);
-}
+export { octets, millicoeurs };
 
 /** Valide un manifeste : schéma (APP-04, APP-16), règles sémantiques (DAT-07, CLU-15, E-23) et quotas (APP-16). */
 export function validerManifeste(document: unknown, contexte: Contexte): Erreur[] {

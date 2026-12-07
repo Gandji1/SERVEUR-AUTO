@@ -8,7 +8,8 @@
  * - réservations ET limites sont jugées sur la capacité APRÈS perte du plus grand domaine ;
  * - les seuils sont atteints dès qu'ils sont égalés (70 % = alerte, 80 % = blocage, 85 % = urgence).
  */
-import { octets, millicoeurs, type Manifeste } from './manifeste.js';
+import type { Manifeste } from './manifeste.js';
+import { octets, millicoeurs } from './unites.js';
 import { INSTANCES_PAR_CLASSE, type ClasseCharge } from './reservation.js';
 
 /** DAT-18 : seuils d'occupation, en pour cent. */
