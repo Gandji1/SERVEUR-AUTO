@@ -241,6 +241,15 @@ beforeAll(async () => {
       (r) => r.reponses.length > 0,
       60_000,
     );
+  // Contrôles de santé (DNS-13, DNS-14) : PowerDNS ne lance le contrôle d'une passerelle qu'à la PREMIÈRE question
+  // qui la cite, et la tient pour absente tant qu'il n'a pas abouti ; chaque secondaire a ses propres contrôles.
+  // Une question par branche de l'enregistrement (réseau local, région proche, ailleurs) et par secondaire les
+  // lance tous, puis on attend deux intervalles (lua-health-checks-interval=5, pdns-secondaire.conf). Attente
+  // FIXE, sans condition : les essais n'interrogent qu'une fois et un mauvais ordre reste détecté.
+  for (const ip of Object.values(SECONDAIRES))
+    for (const sousReseau of ['172.31.54.9/32', '172.31.53.9/32', '198.51.100.7/32'])
+      await udp(ip, { nom: noms.site.fqdn, type: 'A', sousReseau });
+  await new Promise((ok) => setTimeout(ok, 2 * 5_000 + 1_000));
 }, 600_000);
 
 afterAll(async () => {

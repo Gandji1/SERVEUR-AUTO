@@ -57,12 +57,18 @@ détecté).
 | Domaine d'amorçage réel (`@DOMAINE_AMORCAGE@`) | D2 : domaine à acquérir | Acquisition |
 | DNSSEC (DNS-16) | Analyse : `preuves/DNS-16.md`, à valider par le MOA | Validation MOA |
 
-## DNS-14 : échec intermittent de l'essai — reste « en cours » (2026-12-06)
+## DNS-14 : échec intermittent de l'essai — cause et correction (2026-12-07)
 
-L'essai a reçu plusieurs fois une vue fausse : la région B, ou une seule passerelle de A, au lieu de l'ordre
-déclaré. Une fois aussi, le client local a reçu les adresses publiques au lieu des adresses locales. Piste établie
-pour le premier cas : chaque secondaire contrôle la santé des passerelles (`ifportup`) de façon asynchrone, et une
-passerelle encore non contrôlée est tenue pour absente. Une précondition d'attente a été essayée puis retirée : elle
-reprenait la requête même de l'assertion et pouvait masquer un mauvais ordre passager. Le cas « client local » n'est
-pas expliqué. Plusieurs échecs ont eu lieu pendant qu'une autre exécution utilisait le même banc. À établir sur un
-banc utilisé par un seul processus.
+Constat : l'essai recevait parfois une vue fausse, par exemple la région A pour un client distant (2026-12-07) ou
+les adresses publiques pour un client local. Cause : PowerDNS ne lance le contrôle de santé (`ifportup`) d'une
+passerelle qu'à la première question qui la cite. Tant que ce contrôle n'a pas abouti, il tient la passerelle pour
+absente et saute à l'ensemble suivant. Chaque secondaire a ses propres contrôles, et le frontal répartit les
+questions entre les deux. Les deux cas observés en découlent.
+
+Correction : le banc est neuf à chaque exécution. La préparation de l'essai pose une question par branche de
+l'enregistrement (réseau local, région proche, ailleurs) à chaque secondaire, puis attend deux intervalles
+(`lua-health-checks-interval=5`). C'est une attente fixe, sans condition : chaque assertion n'interroge qu'une fois.
+Résultat : 3 exécutions de suite, 9/9 à chaque fois.
+
+En exploitation : juste après le démarrage d'un secondaire, la première réponse pour un nom peut sauter une région
+saine pendant au plus un intervalle (5 s).
