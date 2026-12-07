@@ -488,6 +488,21 @@ export async function transfererDOffice(
 }
 
 /**
+ * E-15 §4 (D37) : un nom débloqué reste en REVUE jusqu'à une décision motivée d'un super-administrateur, qui le
+ * rend à la quarantaine. Le rôle est contrôlé par la machine ; le motif écrit, ici puis par la base
+ * (`journal_noms_revue_motivee`).
+ */
+export async function cloreRevue(c: Client, x: Contexte, nomId: string, motif: string, role: string): Promise<Nom> {
+  if (motif.trim().length < 10)
+    throw new ErreurMetier('REVIEW_REASON_REQUIRED', 422, 'clore une revue exige une décision motivée');
+  return changerNom(c, x, nomId, 'clore_revue', { motif, role }).catch((e: unknown) => {
+    if ((e as { constraint?: string }).constraint === 'journal_noms_revue_motivee')
+      throw new ErreurMetier('REVIEW_REASON_REQUIRED', 422, 'clore une revue exige une décision motivée');
+    throw e;
+  });
+}
+
+/**
  * DNS-01 : la liste des extensions est une donnée de configuration SIGNÉE ; aucune extension n'est codée en dur.
  * Le fichier (`{"version":1,"extensions":[...]}`) n'est accepté que signé par une clé de confiance
  * (configuration-signee.ts) ; son empreinte, recalculée sur ses octets, est tracée. Extensions ajoutées

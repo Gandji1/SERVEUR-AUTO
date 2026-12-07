@@ -120,6 +120,17 @@ describe('DNS-04 — cycle de vie d’un nom (§9.3, E-21)', () => {
     expect(evenementsPermis(nom, 'BLOQUE')).toEqual(['fin_blocage']);
   });
 
+  it('E-15 §4 (D37) : la fin du blocage mène en revue ; seule une décision du super-administrateur en sort', () => {
+    expect(parcours(nom, ['reserver', 'attribuer', 'supprimer_pour_abus', 'fin_blocage'])).toBe('REVUE');
+    expect(evenementsPermis(nom, 'REVUE')).toEqual(['clore_revue']);
+    const clore = appliquer(nom, 'REVUE', 'clore_revue');
+    expect(clore.ok && clore.etat).toBe('QUARANTAINE');
+    expect(clore.ok && clore.transition.role).toBe('super_administrateur');
+    // Pas d'échéance : la revue ne se termine jamais seule.
+    expect(nom.etats['REVUE']?.['duree']).toBeUndefined();
+    expect(nom.etats['REVUE']?.['resolution']).toBe('non');
+  });
+
   it('DNS-04 : seuls ACTIF, EXPIRATION_PROCHE, GRÂCE et un transfert en attente résolvent', () => {
     const resolus = Object.entries(nom.etats)
       .filter(([, e]) => e['resolution'] === 'oui')

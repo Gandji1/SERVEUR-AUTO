@@ -1,7 +1,7 @@
 {
   "machine": "nom",
   "version": 1,
-  "source": "TDR §9.3, corrigé par l'erratum E-21 (et E-15 pour la génération)",
+  "source": "TDR §9.3, corrigé par l'erratum E-21 (et E-15 pour la génération) ; D37 : revue après la fin du blocage",
   "initial": "DISPONIBLE",
   "etats": {
     "DISPONIBLE": { "resolution": "non", "terminal": false },
@@ -14,7 +14,8 @@
     "SUSPENDU": { "resolution": "information", "terminal": false },
     "GRACE_SUSPENDUE": { "resolution": "information", "terminal": false, "duree": "P30D" },
     "TRANSFERT_EN_ATTENTE": { "resolution": "oui", "terminal": false, "duree": "P7D" },
-    "BLOQUE": { "resolution": "non", "terminal": false, "duree": "P12M" }
+    "BLOQUE": { "resolution": "non", "terminal": false, "duree": "P12M" },
+    "REVUE": { "resolution": "non", "terminal": false }
   },
   "transitions": [
     { "de": ["DISPONIBLE"], "evenement": "reserver", "vers": "RESERVE" },
@@ -62,6 +63,7 @@
       "evenement": "supprimer_pour_abus",
       "vers": "BLOQUE"
     },
-    { "de": ["BLOQUE"], "evenement": "fin_blocage", "vers": "QUARANTAINE" }
+    { "de": ["BLOQUE"], "evenement": "fin_blocage", "vers": "REVUE" },
+    { "de": ["REVUE"], "evenement": "clore_revue", "vers": "QUARANTAINE", "role": "super_administrateur" }
   ]
 }

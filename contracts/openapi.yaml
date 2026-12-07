@@ -1156,6 +1156,7 @@ components:
         - GRACE_SUSPENDUE
         - TRANSFERT_EN_ATTENTE
         - BLOQUE
+        - REVUE
     Domaine:
       type: object
       required: [id, etiquette, extension, organisationId, etat, generation, version]

@@ -16,6 +16,7 @@ import {
   ajouterEnregistrement,
   attribuer,
   chargerExtensions,
+  cloreRevue,
   demanderTransfert,
   transfererDOffice,
   TYPES_PLATEFORME,
@@ -708,5 +709,39 @@ describe('E-15 et DNS-04 — reprise d’un nom : CNAME d’autrui, suspension, 
     await expect(transaction(pool, (c) => changerNom(c, ctx(), a.id, 'reactiver'))).rejects.toMatchObject({
       code: 'TRANSITION_FORBIDDEN',
     });
+    // E-15 §4 (D37) : à la fin des 12 mois (échéance avancée), le nom passe en REVUE, sans échéance.
+    await pool.query("UPDATE noms SET echeance = now() - interval '1 second' WHERE id = $1", [a.id]);
+    await transaction(pool, (c) => avancerEcheances(c, ctx()));
+    const revue = (
+      await pool.query<{ etat: string; echeance: Date | null }>('SELECT etat, echeance FROM noms WHERE id = $1', [a.id])
+    ).rows[0];
+    expect(revue).toEqual({ etat: 'REVUE', echeance: null });
+    expect(await transaction(pool, (c) => disponible(c, a.etiquette, extensionId))).toBe(false);
+    // Elle ne se termine jamais seule…
+    await transaction(pool, (c) => avancerEcheances(c, ctx()));
+    expect((await pool.query<{ etat: string }>('SELECT etat FROM noms WHERE id = $1', [a.id])).rows[0]?.etat).toBe(
+      'REVUE',
+    );
+    // … ni par un autre rôle, ni sans motif écrit — refusé aussi par la base, quel que soit le code appelant.
+    await expect(
+      transaction(pool, (c) => cloreRevue(c, ctx(), a.id, 'abus non renouvelé après examen', 'administrateur')),
+    ).rejects.toMatchObject({ code: 'ROLE_REQUIRED', statut: 403 });
+    await expect(
+      transaction(pool, (c) => cloreRevue(c, ctx(), a.id, 'court', 'super_administrateur')),
+    ).rejects.toMatchObject({ code: 'REVIEW_REASON_REQUIRED', statut: 422 });
+    await expect(
+      transaction(pool, (c) => changerNom(c, ctx(), a.id, 'clore_revue', { role: 'super_administrateur' })),
+    ).rejects.toMatchObject({ constraint: 'journal_noms_revue_motivee' });
+    const motif = 'abus non renouvelé après examen du dossier';
+    const q = await transaction(pool, (c) => cloreRevue(c, ctx(), a.id, motif, 'super_administrateur'));
+    expect(q.etat).toBe('QUARANTAINE');
+    const journal = await pool.query<{ evenement: string; etat_avant: string; etat_apres: string; motif: string }>(
+      "SELECT evenement, etat_avant, etat_apres, motif FROM journal_noms WHERE nom_id = $1 AND evenement IN ('fin_blocage', 'clore_revue') ORDER BY date",
+      [a.id],
+    );
+    expect(journal.rows).toMatchObject([
+      { evenement: 'fin_blocage', etat_avant: 'BLOQUE', etat_apres: 'REVUE' },
+      { evenement: 'clore_revue', etat_avant: 'REVUE', etat_apres: 'QUARANTAINE', motif },
+    ]);
   });
 });
