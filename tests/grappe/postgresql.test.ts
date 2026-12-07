@@ -75,6 +75,46 @@ const psql = (
 };
 const psqlEssai = executer;
 
+/** Attribue une base et un rôle à une application par la procédure réelle (infra/platform/cnpg/attribuer-base.sql). */
+const attribuer = (pod: string, app: string, mdp: string): void => {
+  const r = spawnSync(
+    'docker',
+    [
+      'exec',
+      '-i',
+      `k3d-${NOM}-server-1`,
+      'kubectl',
+      '-n',
+      NS,
+      'exec',
+      '-i',
+      pod,
+      '--',
+      'psql',
+      '-U',
+      'postgres',
+      '-d',
+      'postgres',
+      '-v',
+      'ON_ERROR_STOP=1',
+      '-v',
+      `app=${app}`,
+      '-v',
+      `mdp=${mdp}`,
+      '-v',
+      'limite_connexions=3',
+      '-v',
+      'duree_requete_ms=1000',
+      '-v',
+      'taille_mo=512',
+      '-f',
+      '-',
+    ],
+    { input: readFileSync(join(R, 'infra/platform/cnpg/attribuer-base.sql'), 'utf8'), encoding: 'utf8' },
+  );
+  expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+};
+
 const attendre = async (quoi: string, essais: number, cond: () => boolean): Promise<void> => {
   for (let i = 0; i < essais; i++) {
     if (cond()) return;
@@ -107,7 +147,10 @@ beforeAll(async () => {
     }
   });
   kubectl('create', 'namespace', NS);
-  const manifeste = readFileSync(join(R, 'infra/platform/cnpg/grappe-mutualisee.yaml'), 'utf8');
+  // DAT-04 : le mutualiseur (Pooler) est déployé avec la grappe, d'après son propre manifeste.
+  const manifeste = ['grappe-mutualisee.yaml', 'pooler-mutualisee.yaml']
+    .map((f) => readFileSync(join(R, 'infra/platform/cnpg', f), 'utf8'))
+    .join('\n---\n');
   execFileSync('docker', ['exec', '-i', `k3d-${NOM}-server-1`, 'kubectl', 'apply', '-f', '-'], { input: manifeste });
   await attendre('3 instances prêtes', 450, () => prets() === 3);
 }, 2_400_000);
@@ -242,42 +285,7 @@ describe('T2-06 — grappe PostgreSQL mutualisée', () => {
     const p = primaire();
     const app = `app${randomBytes(3).toString('hex')}`;
     const mdp = randomBytes(12).toString('hex');
-    const r = spawnSync(
-      'docker',
-      [
-        'exec',
-        '-i',
-        `k3d-${NOM}-server-1`,
-        'kubectl',
-        '-n',
-        NS,
-        'exec',
-        '-i',
-        p,
-        '--',
-        'psql',
-        '-U',
-        'postgres',
-        '-d',
-        'postgres',
-        '-v',
-        'ON_ERROR_STOP=1',
-        '-v',
-        `app=${app}`,
-        '-v',
-        `mdp=${mdp}`,
-        '-v',
-        'limite_connexions=3',
-        '-v',
-        'duree_requete_ms=1000',
-        '-v',
-        'taille_mo=512',
-        '-f',
-        '-',
-      ],
-      { input: readFileSync(join(R, 'infra/platform/cnpg/attribuer-base.sql'), 'utf8'), encoding: 'utf8' },
-    );
-    expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+    attribuer(p, app, mdp);
     expect(Number(psql(p, `SELECT rolconnlimit FROM pg_roles WHERE rolname = '${app}'`))).toBe(3);
     // La durée de requête est portée par le RÔLE : elle est d'abord posée, puis constatée à l'œuvre.
     expect(psql(p, `SELECT array_to_string(rolconfig, ',') FROM pg_roles WHERE rolname = '${app}'`)).toContain(
@@ -293,6 +301,41 @@ describe('T2-06 — grappe PostgreSQL mutualisée', () => {
       `SELECT l.limite_mo > (pg_database_size(l.base) / 1024 / 1024) FROM plateforme.limites_bases l WHERE l.base = '${app}'`,
     );
     expect(limite).toBe('t');
+  }, 600_000);
+
+  it('DAT-04 : un mutualiseur PgBouncer précède la grappe — l’application s’y connecte, en mode transaction', async () => {
+    const p = primaire();
+    const pooler = `${GRAPPE}-pooler-rw`;
+    await attendre('2 instances du mutualiseur prêtes', 150, () => {
+      try {
+        return kubectl('-n', NS, 'get', 'deployment', pooler, '-o', 'jsonpath={.status.readyReplicas}') === '2';
+      } catch {
+        return false;
+      }
+    });
+    expect(kubectl('-n', NS, 'get', 'pooler', pooler, '-o', 'jsonpath={.spec.pgbouncer.poolMode}')).toBe('transaction');
+    const app = `app${randomBytes(3).toString('hex')}`;
+    const mdp = randomBytes(12).toString('hex');
+    attribuer(p, app, mdp);
+    // Connexion par le service du mutualiseur : côté serveur, le client vu est le mutualiseur, pas l'application.
+    const commande = `PGPASSWORD='${mdp}' psql -v ON_ERROR_STOP=1 -h ${pooler} -U ${app} -d ${app} -t -A -c "SELECT host(client_addr) FROM pg_stat_activity WHERE pid = pg_backend_pid()"`;
+    const r = spawnSync(
+      'docker',
+      ['exec', '-i', `k3d-${NOM}-server-1`, 'kubectl', '-n', NS, 'exec', p, '--', 'sh', '-c', commande],
+      { encoding: 'utf8' },
+    );
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+    const vu = r.stdout.trim();
+    const ipsMutualiseur = (
+      JSON.parse(kubectl('-n', NS, 'get', 'pods', '-l', `cnpg.io/poolerName=${pooler}`, '-o', 'json')) as {
+        items: { status: { podIP: string } }[];
+      }
+    ).items.map((x) => x.status.podIP);
+    const ipPrimaire = (JSON.parse(kubectl('-n', NS, 'get', 'pod', p, '-o', 'json')) as { status: { podIP: string } })
+      .status.podIP;
+    expect(ipsMutualiseur).toHaveLength(2);
+    expect(ipsMutualiseur, `client vu par le serveur : ${vu}`).toContain(vu);
+    expect(vu).not.toBe(ipPrimaire);
   }, 600_000);
 
   it('DAT-03 : un nœud perdu — les écritures continuent ; deux perdus — elles s’interrompent, sans perdre une écriture confirmée', async () => {

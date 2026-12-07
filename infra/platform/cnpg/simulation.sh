@@ -27,7 +27,8 @@ noeuds() { docker ps --format '{{.Names}}' | grep -E "^k3d-$NOM-(server|agent)-[
 . infra/platform/images.sh
 importer_cnpg() {
   importer "cloudnative-pg=ghcr.io/cloudnative-pg/cloudnative-pg:1.30.2" \
-    "postgresql=ghcr.io/cloudnative-pg/postgresql:18.6"
+    "postgresql=ghcr.io/cloudnative-pg/postgresql:18.6" \
+    "pgbouncer=ghcr.io/cloudnative-pg/pgbouncer:1.26.1"
 }
 
 # Retire les images de l'opérateur et de PostgreSQL de chaque nœud, pour qu'un essai reparte d'un nœud
