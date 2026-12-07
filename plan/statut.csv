@@ -106,14 +106,14 @@ CLU-06,a_faire
 CLU-07,fait
 CLU-08,en_cours
 CLU-09,a_faire
-CLU-10,a_faire
-CLU-11,a_faire
+CLU-10,fait
+CLU-11,fait
 CLU-12,a_faire
 CLU-13,fait
 CLU-14,fait
-CLU-15,a_faire
-CLU-16,a_faire
-CLU-17,a_faire
+CLU-15,fait
+CLU-16,fait
+CLU-17,fait
 CLU-18,en_cours
 CLU-19,a_faire
 CLU-20,a_faire
@@ -140,7 +140,7 @@ DAT-14,a_faire
 DAT-15,fait
 DAT-16,a_faire
 DAT-17,a_faire
-DAT-18,a_faire
+DAT-18,fait
 DAT-19,a_faire
 DNS-01,fait
 DNS-02,en_cours
@@ -242,7 +242,7 @@ OBS-09,a_faire
 OBS-10,a_faire
 OBS-11,a_faire
 OBS-12,a_faire
-PKI-01,a_faire
+PKI-01,fait
 PKI-02,a_faire
 PKI-03,a_faire
 PKI-04,a_faire
@@ -251,7 +251,7 @@ PKI-06,a_faire
 PKI-07,a_faire
 PKI-08,a_faire
 PKI-09,a_faire
-PKI-10,a_faire
+PKI-10,fait
 PKI-11,a_faire
 PRF-01,a_faire
 PRF-02,a_faire
