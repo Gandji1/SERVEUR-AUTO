@@ -1,0 +1,1 @@
+racine: 0 1953521664 crypt aes-xts-plain64 :64:logon:cryptsetup:aaaaaaaa-0 0 259:3 32768

@@ -115,12 +115,31 @@ const attribuer = (pod: string, app: string, mdp: string): void => {
   expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
 };
 
+const pretPod = (nom: string): boolean => {
+  try {
+    return kubectl('-n', NS, 'get', 'pod', nom, '-o', 'jsonpath={.status.containerStatuses[0].ready}') === 'true';
+  } catch {
+    return false;
+  }
+};
+
 const attendre = async (quoi: string, essais: number, cond: () => boolean): Promise<void> => {
   for (let i = 0; i < essais; i++) {
     if (cond()) return;
     await new Promise((r) => setTimeout(r, 2000));
   }
-  throw new Error(`délai dépassé : ${quoi}`);
+  // L'état de la grappe est joint à l'erreur : un délai dépassé sans lui ne dit rien de sa cause.
+  let etat: string;
+  try {
+    etat = kubectl('-n', NS, 'get', 'pods,cluster', '-o', 'wide');
+    // Journaux des instances qui ne sont pas prêtes : c'est là que se trouve la cause d'un délai.
+    for (const p of instances().filter((x) => x.status.phase !== 'Running' || !pretPod(x.metadata.name))) {
+      etat += `\n--- ${p.metadata.name}\n${kubectl('-n', NS, 'logs', p.metadata.name, '-c', 'postgres', '--tail=40')}`;
+    }
+  } catch (e) {
+    etat = String(e);
+  }
+  throw new Error(`délai dépassé : ${quoi}\n${etat}`);
 };
 
 beforeAll(async () => {
@@ -317,15 +336,20 @@ describe('T2-06 — grappe PostgreSQL mutualisée', () => {
     const app = `app${randomBytes(3).toString('hex')}`;
     const mdp = randomBytes(12).toString('hex');
     attribuer(p, app, mdp);
-    // Connexion par le service du mutualiseur : côté serveur, le client vu est le mutualiseur, pas l'application.
-    const commande = `PGPASSWORD='${mdp}' psql -v ON_ERROR_STOP=1 -h ${pooler} -U ${app} -d ${app} -t -A -c "SELECT host(client_addr) FROM pg_stat_activity WHERE pid = pg_backend_pid()"`;
+    // Connexion par le service du mutualiseur. Le rôle applicatif ne lit pas pg_stat_activity (durcissement) :
+    // le client que le SERVEUR voit pour cette application est relevé par le super-utilisateur ; ce doit être
+    // le mutualiseur, pas l'application ni le pod où l'essai s'exécute.
+    const commande = `PGPASSWORD='${mdp}' psql -v ON_ERROR_STOP=1 -h ${pooler} -U ${app} -d ${app} -t -A -c "SELECT 1"`;
     const r = spawnSync(
       'docker',
       ['exec', '-i', `k3d-${NOM}-server-1`, 'kubectl', '-n', NS, 'exec', p, '--', 'sh', '-c', commande],
       { encoding: 'utf8' },
     );
     expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
-    const vu = r.stdout.trim();
+    const vus = psql(p, `SELECT DISTINCT host(client_addr) FROM pg_stat_activity WHERE usename = '${app}'`)
+      .split('\n')
+      .filter((l) => l !== '');
+    expect(vus, 'aucune connexion de l’application vue par le serveur').not.toHaveLength(0);
     const ipsMutualiseur = (
       JSON.parse(kubectl('-n', NS, 'get', 'pods', '-l', `cnpg.io/poolerName=${pooler}`, '-o', 'json')) as {
         items: { status: { podIP: string } }[];
@@ -334,8 +358,8 @@ describe('T2-06 — grappe PostgreSQL mutualisée', () => {
     const ipPrimaire = (JSON.parse(kubectl('-n', NS, 'get', 'pod', p, '-o', 'json')) as { status: { podIP: string } })
       .status.podIP;
     expect(ipsMutualiseur).toHaveLength(2);
-    expect(ipsMutualiseur, `client vu par le serveur : ${vu}`).toContain(vu);
-    expect(vu).not.toBe(ipPrimaire);
+    for (const vu of vus) expect(ipsMutualiseur, `client vu par le serveur : ${vu}`).toContain(vu);
+    expect(vus).not.toContain(ipPrimaire);
   }, 600_000);
 
   it('DAT-03 : un nœud perdu — les écritures continuent ; deux perdus — elles s’interrompent, sans perdre une écriture confirmée', async () => {

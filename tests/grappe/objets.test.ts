@@ -7,6 +7,17 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { AnalyseurAntivirus } from '../../apps/api/src/domaine/antivirus.js';
+import { dechiffrerObjet } from '../../apps/api/src/domaine/chiffrement-objets.js';
+import {
+  configurationCycleDeVie,
+  REGLE_ENVOIS_INACHEVES,
+  REGLE_PREFIXE_TEMPORAIRE,
+} from '../../apps/api/src/domaine/cycle-de-vie.js';
+import { deposerMedia, lireMedia } from '../../apps/api/src/domaine/depot-medias.js';
+import type { Limites } from '../../apps/api/src/domaine/medias.js';
+import { urlPresignee, type MethodePresignee } from '../../apps/api/src/domaine/urls-presignees.js';
+import { DepotGarage } from '../../apps/api/src/infra/depot-garage.js';
 
 const R = new URL('../../', import.meta.url).pathname;
 const NOM = 'souverain-grappe-essai';
@@ -250,5 +261,285 @@ describe('T2-08 — objets et médias (Garage)', () => {
       .filter(Boolean);
     expect(sousCommandes.length, 'aucune sous-commande lue').toBeGreaterThan(3);
     expect(sousCommandes.filter((c) => /version|lock/.test(c))).toEqual([]);
+  }, 300_000);
+});
+
+/* ------------- T2-08 (reprise) : URL présignées, cycle de vie, quotas, dépôt réel, chiffrement ------------- */
+const dormir = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+describe('T2-08 — DAT-10 : URL présignées de courte durée, sur Garage réel', () => {
+  const presigner = (
+    cle: Cle,
+    compartiment: string,
+    methode: MethodePresignee,
+    objet: string,
+    expireS: number,
+    parametres?: Record<string, string>,
+  ): string =>
+    urlPresignee({
+      methode,
+      base: s3Base,
+      compartiment,
+      cle: objet,
+      region: REGION,
+      acces: cle,
+      expireS,
+      ...(parametres ? { parametres } : {}),
+    });
+  const envoyer = (methode: string, url: string, corps?: string): Promise<Response> =>
+    fetch(url, { method: methode, ...(corps === undefined ? {} : { body: corps }) });
+
+  it('DAT-10 : le PUT par URL présignée réussit avant l’expiration, ÉCHOUE après (expiration réelle de 2 s)', async () => {
+    const app = `p${randomBytes(3).toString('hex')}`;
+    const cle = attribuer(app);
+    const c = `c-${app}`;
+    // Avant l'expiration : l'objet est écrit, et relisible avec la clé.
+    const avant = await envoyer('PUT', presigner(cle, c, 'PUT', 'avant.txt', 2), 'avant');
+    expect(avant.status, await avant.text()).toBe(200);
+    expect((await s3(cle, 'GET', `/${c}/avant.txt`)).corps).toBe('avant');
+    // Une URL de 2 s, utilisée après 2 s : refusée, et l'objet n'existe pas.
+    const url = presigner(cle, c, 'PUT', 'apres.txt', 2);
+    await dormir(4000);
+    const apres = await envoyer('PUT', url, 'apres');
+    const corps = await apres.text();
+    // Garage refuse une URL échue par « 400 Bad request: Date is too old » (constat sur v2.6.0).
+    expect([400, 403], corps).toContain(apres.status);
+    expect(corps, 'le refus doit venir de l’expiration').toMatch(/too old|expire/i);
+    expect((await s3(cle, 'HEAD', `/${c}/apres.txt`)).statut).toBe(404);
+  }, 300_000);
+
+  it('DAT-10 : une URL altérée est refusée (clé d’objet, méthode, durée, signature, secret) ; l’intacte est acceptée', async () => {
+    const app = `t${randomBytes(3).toString('hex')}`;
+    const cle = attribuer(app);
+    const c = `c-${app}`;
+    await s3(cle, 'PUT', `/${c}/cible.txt`, { corps: new TextEncoder().encode('secret') });
+    const bonne = presigner(cle, c, 'GET', 'cible.txt', 60);
+    const temoin = await envoyer('GET', bonne);
+    expect(temoin.status).toBe(200);
+    expect(await temoin.text()).toBe('secret');
+
+    const u = new URL(bonne);
+    const altere = (f: (x: URL) => void): string => {
+      const x = new URL(bonne);
+      f(x);
+      return x.toString();
+    };
+    const sig = u.searchParams.get('X-Amz-Signature') ?? '';
+    const cas: [string, string, string][] = [
+      [
+        'autre objet',
+        altere((x) => {
+          x.pathname = `/${c}/autre.txt`;
+        }),
+        'GET',
+      ],
+      [
+        'autre compartiment',
+        altere((x) => {
+          x.pathname = `/c-autre/cible.txt`;
+        }),
+        'GET',
+      ],
+      [
+        'durée allongée',
+        altere((x) => {
+          x.searchParams.set('X-Amz-Expires', '900');
+        }),
+        'GET',
+      ],
+      [
+        'signature modifiée',
+        altere((x) => {
+          x.searchParams.set('X-Amz-Signature', (sig[0] === '0' ? '1' : '0') + sig.slice(1));
+        }),
+        'GET',
+      ],
+      [
+        'signature retirée',
+        altere((x) => {
+          x.searchParams.delete('X-Amz-Signature');
+        }),
+        'GET',
+      ],
+      ['méthode changée (URL de lecture utilisée en suppression)', bonne, 'DELETE'],
+      [
+        'signée avec un autre secret',
+        presigner({ id: cle.id, secret: '0'.repeat(64) }, c, 'GET', 'cible.txt', 60),
+        'GET',
+      ],
+    ];
+    for (const [nom, url, methode] of cas) {
+      const r = await envoyer(methode, url);
+      expect([400, 403], `${nom} : ${String(r.status)}`).toContain(r.status);
+    }
+    // L'objet est toujours là : la suppression « par URL de lecture » n'a pas eu lieu.
+    expect((await s3(cle, 'HEAD', `/${c}/cible.txt`)).statut).toBe(200);
+  }, 300_000);
+
+  it('DAT-10 : envoi fractionné ENTIÈREMENT par URL présignées (ouverture, partie, achèvement)', async () => {
+    const app = `f${randomBytes(3).toString('hex')}`;
+    const cle = attribuer(app);
+    const c = `c-${app}`;
+    const debut = await envoyer('POST', presigner(cle, c, 'POST', 'gros.bin', 60, { uploads: '' }));
+    const xml = await debut.text();
+    expect(debut.status, xml).toBe(200);
+    const id = /<UploadId>([^<]+)<\/UploadId>/.exec(xml)?.[1] ?? '';
+    expect(id).not.toBe('');
+    const partie = await fetch(presigner(cle, c, 'PUT', 'gros.bin', 60, { partNumber: '1', uploadId: id }), {
+      method: 'PUT',
+      body: new Uint8Array(5 * 1024 * 1024 + 1).fill(7),
+    });
+    expect(partie.status, await partie.text()).toBe(200);
+    const etag = (partie.headers.get('etag') ?? '').replaceAll('"', '');
+    expect(etag).not.toBe('');
+    const fin = await envoyer(
+      'POST',
+      presigner(cle, c, 'POST', 'gros.bin', 60, { uploadId: id }),
+      `<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>"${etag}"</ETag></Part></CompleteMultipartUpload>`,
+    );
+    expect(fin.status, await fin.text()).toBe(200);
+    expect((await s3(cle, 'HEAD', `/${c}/gros.bin`)).statut).toBe(200);
+  }, 300_000);
+});
+
+describe('T2-08 — DAT-12 : cycle de vie et quotas de compartiment, sur Garage réel', () => {
+  it('DAT-12 : la règle (envois inachevés + préfixe temporaire) est posée sur Garage et relue à l’identique', async () => {
+    const app = `l${randomBytes(3).toString('hex')}`;
+    const cle = attribuer(app);
+    const c = `c-${app}`;
+    // La configuration d'un compartiment exige la permission « propriétaire » : elle est posée par
+    // l'approvisionnement, jamais par la clé de données d'une application (refus 403 sinon, constaté).
+    garage('bucket', 'allow', '--owner', c, '--key', `cle-${app}`);
+    const depot = new DepotGarage({ base: s3Base, region: REGION, compartiment: c, acces: cle });
+    // La permission se propage entre instances : 403 transitoire possible juste après l'attribution.
+    let avant: string | null | undefined;
+    for (let i = 0; i < 15 && avant === undefined; i++) {
+      try {
+        avant = await depot.lireCycleDeVie();
+      } catch {
+        await dormir(1000);
+      }
+    }
+    expect(avant, 'aucune règle avant la pose').toBeNull();
+    await depot.poserCycleDeVie(configurationCycleDeVie());
+    const relue = (await depot.lireCycleDeVie()) ?? '';
+    expect(relue).toContain(`<ID>${REGLE_ENVOIS_INACHEVES}</ID>`);
+    expect(relue).toContain(`<ID>${REGLE_PREFIXE_TEMPORAIRE}</ID>`);
+    expect(relue).toMatch(/<DaysAfterInitiation>1<\/DaysAfterInitiation>/);
+    expect(relue).toMatch(/<Prefix>tmp\/<\/Prefix>/);
+    expect(relue).toMatch(/<Expiration>\s*<Days>1<\/Days>\s*<\/Expiration>/);
+    expect(relue).not.toContain('Disabled');
+    // LIMITE CONSIGNÉE : Garage applique ces règles par un passage quotidien, au jour près. L'effet (abandon
+    // réel, suppression réelle) n'est pas observable dans la durée d'un essai : seule la POSE est prouvée.
+  }, 300_000);
+
+  it('DAT-12 : Garage offre des quotas de compartiment ; posés, ils sont relus et refusent le dépassement', async () => {
+    const app = `q${randomBytes(3).toString('hex')}`;
+    const cle = attribuer(app);
+    const c = `c-${app}`;
+    garage('bucket', 'set-quotas', '--max-size', '200KiB', '--max-objects', '1000', c);
+    const info = garage('bucket', 'info', c);
+    expect(info, info).toMatch(/200\.0? ?KiB|204800|200 KiB/i);
+    // Écritures de 60 Kio jusqu'au refus : Garage applique le quota de façon approchée, d'où une boucle bornée.
+    let refus: number | null = null;
+    for (let i = 0; i < 20 && refus === null; i++) {
+      const r = await s3(cle, 'PUT', `/${c}/q${String(i)}.bin`, { corps: new Uint8Array(60 * 1024).fill(i) });
+      if (r.statut !== 200) refus = r.statut;
+      else await dormir(500);
+    }
+    expect(refus, 'le quota de taille n’a jamais refusé une écriture').not.toBeNull();
+    expect([403, 413, 507]).toContain(refus);
+  }, 300_000);
+});
+
+describe('T2-08 — DAT-11 et DAT-14 : dépôt réel — un refus n’atteint jamais Garage ; le sensible est chiffré', () => {
+  const limites: Limites = {
+    fichierOctets: 1 << 20,
+    applicationUtiliseOctets: 0,
+    applicationOctets: 1 << 30,
+    locataireUtiliseOctets: 0,
+    locataireOctets: 1 << 30,
+  };
+  const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+  const sain: AnalyseurAntivirus = { analyser: () => Promise.resolve({ etat: 'sain' }) };
+  const infecte: AnalyseurAntivirus = {
+    analyser: () => Promise.resolve({ etat: 'infecte', signature: 'Eicar-Test-Signature' }),
+  };
+
+  it('DAT-11 : exécutable déguisé, type faux, trop grand, infecté, analyseur absent : AUCUN objet n’est créé', async () => {
+    const app = `d${randomBytes(3).toString('hex')}`;
+    const cle = attribuer(app);
+    const c = `c-${app}`;
+    const depot = new DepotGarage({ base: s3Base, region: REGION, compartiment: c, acces: cle });
+    // Témoin d'abord : un envoi conforme et analysé est écrit (la clé et le compartiment sont opérationnels,
+    // donc un 404 ci-dessous signifie bien « jamais écrit »).
+    const ok = await deposerMedia({
+      depot,
+      analyseur: sain,
+      cle: 'ok.jpg',
+      octets: JPEG,
+      typeDeclare: 'image/jpeg',
+      limites,
+    });
+    expect(ok).toEqual({ type: 'image/jpeg', chiffre: false });
+    const lu = await s3(cle, 'HEAD', `/${c}/ok.jpg`);
+    expect(lu.statut).toBe(200);
+    expect(lu.entetes.get('content-type')).toBe('image/jpeg');
+    const elf = new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]);
+    const essais: [string, Parameters<typeof deposerMedia>[0]][] = [
+      ['elf', { depot, analyseur: sain, cle: 'elf.png', octets: elf, typeDeclare: 'image/png', limites }],
+      ['type-faux', { depot, analyseur: sain, cle: 'faux.png', octets: JPEG, typeDeclare: 'image/png', limites }],
+      [
+        'trop-grand',
+        {
+          depot,
+          analyseur: sain,
+          cle: 'grand.jpg',
+          octets: JPEG,
+          typeDeclare: 'image/jpeg',
+          limites: { ...limites, fichierOctets: 4 },
+        },
+      ],
+      ['infecte', { depot, analyseur: infecte, cle: 'virus.jpg', octets: JPEG, typeDeclare: 'image/jpeg', limites }],
+      [
+        'sans-analyseur',
+        { depot, analyseur: undefined, cle: 'sans.jpg', octets: JPEG, typeDeclare: 'image/jpeg', limites },
+      ],
+    ];
+    for (const [nom, d] of essais) {
+      const r = await deposerMedia(d);
+      expect(r, nom).toHaveProperty('refus');
+      expect((await s3(cle, 'HEAD', `/${c}/${d.cle}`)).statut, `${nom} : l'objet existe sur Garage`).toBe(404);
+    }
+  }, 300_000);
+
+  it('DAT-14 : un fichier sensible est chiffré par l’application AVANT Garage — Garage ne stocke que du chiffré', async () => {
+    const app = `s${randomBytes(3).toString('hex')}`;
+    const cle = attribuer(app);
+    const c = `c-${app}`;
+    const depot = new DepotGarage({ base: s3Base, region: REGION, compartiment: c, acces: cle });
+    const cleDonnees = randomBytes(32); // clé d'essai éphémère
+    const clair = new TextEncoder().encode('dossier médical de test 0451, strictement confidentiel');
+    const r = await deposerMedia({
+      depot,
+      analyseur: sain,
+      cle: 'sensible.txt',
+      octets: clair,
+      typeDeclare: 'text/plain',
+      limites,
+      cleChiffrement: cleDonnees,
+    });
+    expect(r).toEqual({ type: 'text/plain', chiffre: true });
+    // Ce que Garage détient réellement : relu SANS passer par le déchiffrement.
+    const brut = await s3(cle, 'GET', `/${c}/sensible.txt`);
+    expect(brut.statut).toBe(200);
+    expect(brut.corps).not.toContain('confidentiel');
+    expect(brut.corps).not.toContain('0451');
+    // L'application, elle, relit le clair ; une autre clé échoue.
+    expect(await lireMedia(depot, 'sensible.txt', cleDonnees)).toEqual(clair);
+    await expect(lireMedia(depot, 'sensible.txt', randomBytes(32))).rejects.toThrow();
+    // Copié sous un autre nom, l'objet ne se laisse pas déchiffrer (identité liée au chiffrement).
+    const octetsBruts = (await depot.lire('sensible.txt')) ?? new Uint8Array();
+    expect(() => dechiffrerObjet(octetsBruts, cleDonnees, 'autre.txt')).toThrow();
   }, 300_000);
 });

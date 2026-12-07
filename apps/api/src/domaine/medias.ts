@@ -5,7 +5,8 @@
  *
  * DAT-11 : « les fichiers reçus ne sont jamais exécutés » se tient à deux niveaux. Ici, à l'entrée : un
  * exécutable est refusé quoi qu'il déclare. Et au service : les objets sont servis avec un type sûr et une
- * disposition de téléchargement, jamais interprétés (T2-13).
+ * disposition de téléchargement, jamais interprétés (service-medias.ts). Les contrôles sont appliqués au dépôt
+ * par depot-medias.ts, avant toute écriture, avec l'analyse antivirus (antivirus.ts).
  */
 
 export type TypeMedia =
@@ -112,7 +113,9 @@ export function controlerEnvoi(
 /** DAT-12 : âge au-delà duquel un envoi fractionné inachevé est abandonné, et un préfixe temporaire effacé. */
 export const EXPIRATION_ENVOI_INACHEVE_H = 24;
 
-/** Envois inachevés à abandonner : ceux commencés avant la limite. Fonction pure, essayée sur Garage réel. */
+/** Envois inachevés à abandonner : ceux commencés avant la limite. Fonction pure, essayée seulement sur des listes
+ * fabriquées (tests/contracts) : elle n'a jamais été jouée sur Garage. Le nettoyage effectif sur Garage est assuré
+ * par la règle de cycle de vie de compartiment (cycle-de-vie.ts, DAT-12), pas par cette fonction. */
 export function envoisAAbandonner(
   envois: readonly { readonly cle: string; readonly identifiant: string; readonly debut: Date }[],
   maintenant: Date,

@@ -16,6 +16,10 @@ kube-apiserver-arg:
     default-not-ready-toleration-seconds=60,
     default-unreachable-toleration-seconds=60,
   ]
-kubelet-arg: [max-pods=200]
+# APP-15 : au plus 1024 processus par pod (le noyau refuse le suivant : un pod qui se duplique sans fin ne
+# prive pas les autres de processus). Valeur provisoire, à faire trancher par le MOA (infra/platform/admission/README.md).
+# cpu-cfs-quota=true : les limites de processeur sont appliquées (quota CFS), explicitement, pour qu'une détection
+# erronée de k3s ne les désactive pas sans bruit (constat sur le banc k3d : « Disabling CPU quotas »).
+kubelet-arg: [max-pods=200, pod-max-pids=1024, cpu-cfs-quota=true]
 etcd-snapshot-schedule-cron: '0 */6 * * *'
 etcd-snapshot-retention: 56

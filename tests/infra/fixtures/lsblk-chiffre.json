@@ -1,0 +1,36 @@
+{
+  "blockdevices": [
+    {
+      "name": "nvme0n1",
+      "type": "disk",
+      "fstype": null,
+      "mountpoints": [null],
+      "children": [
+        { "name": "nvme0n1p1", "type": "part", "fstype": "vfat", "mountpoints": ["/boot/efi"] },
+        { "name": "nvme0n1p2", "type": "part", "fstype": "ext4", "mountpoints": ["/boot"] },
+        {
+          "name": "nvme0n1p3",
+          "type": "part",
+          "fstype": "crypto_LUKS",
+          "mountpoints": [null],
+          "children": [{ "name": "racine", "type": "crypt", "fstype": "ext4", "mountpoints": ["/"] }]
+        }
+      ]
+    },
+    {
+      "name": "nvme1n1",
+      "type": "disk",
+      "fstype": "crypto_LUKS",
+      "mountpoints": [null],
+      "children": [
+        {
+          "name": "donnees",
+          "type": "crypt",
+          "fstype": "LVM2_member",
+          "mountpoints": [null],
+          "children": [{ "name": "vg-garage", "type": "lvm", "fstype": "xfs", "mountpoints": ["/var/lib/garage"] }]
+        }
+      ]
+    }
+  ]
+}
