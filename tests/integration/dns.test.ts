@@ -261,7 +261,7 @@ afterAll(async () => {
       // conteneur absent : le banc n'a pas démarré jusque-là
     }
   await b.fermer();
-});
+}, 60_000);
 
 describe('T2-02 — service de résolution', () => {
   it('INV-05, INV-07 : le réconciliateur projette le registre et un second passage n’écrit rien', async () => {
