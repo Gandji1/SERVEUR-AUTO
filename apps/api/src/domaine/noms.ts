@@ -168,36 +168,57 @@ export async function changerNom(
     correlation: x.correlation,
   });
   await journaliser(c, x, n, evenement, r.etat, options.motif);
+  // D36 (E-15 §3) : un CNAME d'autrui qui vise ce nom suit la résolution du nom POUR SON DÉTENTEUR.
   const detenteurChange = options.titulaireId !== undefined && options.titulaireId !== n.titulaire_id;
-  if (detenteurChange || r.etat !== n.etat)
-    await desactiverCnameVers(c, x, apres, detenteurChange ? 'CIBLE_DETENTEUR' : 'CIBLE_ETAT');
+  const resolvaitAvant = ETATS_RESOLUS_DETENTEUR.has(n.etat);
+  const resoutApres = ETATS_RESOLUS_DETENTEUR.has(r.etat);
+  if (detenteurChange) await basculerCnameVers(c, x, apres, 'desactiver', 'CIBLE_DETENTEUR');
+  else if (resolvaitAvant && !resoutApres) await basculerCnameVers(c, x, apres, 'desactiver', 'CIBLE_ETAT');
+  else if (!resolvaitAvant && resoutApres) await basculerCnameVers(c, x, apres, 'reactiver', 'CIBLE_ETAT');
   return apres;
 }
 
 /**
- * E-15 §3 : les CNAME d'AUTRES noms qui visent ce nom (ou l'un de ses sous-domaines) sont désactivés — retirés
- * de la zone publiée — et le propriétaire de chacun est averti par un événement sur son nom.
+ * D36 : états où le nom résout pour son détenteur — lus dans la machine (`resolution: oui`), une seule source ;
+ * les CNAME d'autrui qui visent le nom restent actifs dans ces états.
  */
-async function desactiverCnameVers(
+const ETATS_RESOLUS_DETENTEUR: ReadonlySet<string> = new Set(
+  Object.entries(MACHINES.nom.etats)
+    .filter(([, e]) => e['resolution'] === 'oui')
+    .map(([nom]) => nom),
+);
+
+/**
+ * E-15 §3, D36 : les CNAME d'AUTRES noms qui visent ce nom (ou l'un de ses sous-domaines) sont désactivés —
+ * retirés de la zone publiée — ou réactivés ; le propriétaire de chacun est averti par un événement sur son nom.
+ * Seul un CNAME désactivé pour CIBLE_ETAT se réactive : un changement de détenteur est définitif.
+ */
+async function basculerCnameVers(
   c: Client,
   x: Contexte,
   cible: Nom,
+  sens: 'desactiver' | 'reactiver',
   motif: 'CIBLE_ETAT' | 'CIBLE_DETENTEUR',
 ): Promise<void> {
   const d = await c.query<{ nom_id: string; sous_domaine: string; valeur: string }>(
     `WITH f AS (SELECT n.etiquette || '.' || x.nom AS fqdn FROM noms n JOIN extensions x ON x.id = n.extension_id
                  WHERE n.id = $1)
-     UPDATE enregistrements_dns e SET desactive_le = now(), motif_desactivation = $2, version = e.version + 1
+     UPDATE enregistrements_dns e
+        SET desactive_le = CASE WHEN $3 THEN now() END,
+            motif_desactivation = CASE WHEN $3 THEN $2 END,
+            version = e.version + 1
        FROM f
-      WHERE e.type = 'CNAME' AND e.desactive_le IS NULL AND e.nom_id <> $1
+      WHERE e.type = 'CNAME' AND e.nom_id <> $1
+        AND (CASE WHEN $3 THEN e.desactive_le IS NULL ELSE e.motif_desactivation = $2 END)
         AND (rtrim(lower(e.valeur), '.') = f.fqdn OR right(rtrim(lower(e.valeur), '.'), length(f.fqdn) + 1) = '.' || f.fqdn)
      RETURNING e.nom_id, e.sous_domaine, e.valeur`,
-    [cible.id, motif],
+    [cible.id, motif, sens === 'desactiver'],
   );
   const parNom = new Map<string, { sousDomaine: string; valeur: string }[]>();
   for (const l of d.rows)
     parNom.set(l.nom_id, [...(parNom.get(l.nom_id) ?? []), { sousDomaine: l.sous_domaine, valeur: l.valeur }]);
-  for (const [nomId, desactives] of parNom) {
+  const type = sens === 'desactiver' ? 'nom.cname_desactive' : 'nom.cname_reactive';
+  for (const [nomId, touches] of parNom) {
     const v = await c.query<{ version: string }>(
       'UPDATE noms SET version = version + 1 WHERE id = $1 RETURNING version',
       [nomId],
@@ -206,11 +227,11 @@ async function desactiverCnameVers(
       agregatType: 'nom',
       agregatId: nomId,
       version: Number(v.rows[0]?.version),
-      type: 'nom.cname_desactive',
-      donnees: { motif, cibleId: cible.id, enregistrements: desactives },
+      type,
+      donnees: { motif, cibleId: cible.id, enregistrements: touches },
       correlation: x.correlation,
     });
-    await auditer(c, { auteur: x.auteur, action: 'nom.cname_desactive', ressource: `nom/${nomId}` });
+    await auditer(c, { auteur: x.auteur, action: type, ressource: `nom/${nomId}` });
   }
 }
 

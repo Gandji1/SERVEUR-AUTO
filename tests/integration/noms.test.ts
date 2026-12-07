@@ -643,34 +643,48 @@ describe('E-15 et DNS-04 — reprise d’un nom : CNAME d’autrui, suspension, 
     await cname(titulaireId, source.id, 'api', `x.${fqdn}`);
     await cname(titulaireId, source.id, 'non', `pas${fqdn}`);
     await cname(titulaireId, source.id, 'deux', `${cible2.etiquette}.${ext}`);
-    // Renouvellement : ni changement d'état ni de détenteur — rien n'est désactivé.
+    // D36 : renouvellement, et demande de transfert (le nom résout encore) — rien n'est désactivé.
     await transaction(pool, (c) => renouveler(c, ctx(), cible.id));
+    const demande = await transaction(pool, (c) => demanderTransfert(c, ctx(), cible.id, autre, titulaireId));
+    expect(demande).toBeTruthy();
+    expect((await pool.query<{ etat: string }>('SELECT etat FROM noms WHERE id = $1', [cible.id])).rows[0]?.etat).toBe(
+      'TRANSFERT_EN_ATTENTE',
+    );
     expect(await etatCname(source.id)).toEqual({ www: null, api: null, non: null, deux: null });
-    // Changement d'état de la cible (suspension) : les CNAME qui la visent, et seulement eux, sont désactivés.
+    await transaction(pool, (c) => changerNom(c, ctx(), cible.id, 'refuser_transfert'));
+    // Suspension : le nom ne résout plus pour son détenteur — les CNAME qui le visent, et eux seuls, sont désactivés.
     await transaction(pool, (c) => changerNom(c, ctx(), cible.id, 'suspendre'));
     expect(await etatCname(source.id)).toEqual({ www: 'CIBLE_ETAT', api: 'CIBLE_ETAT', non: null, deux: null });
-    // Changement de détenteur (transfert d'office) de l'autre cible.
+    // Réactivation chez le même détenteur : ils sont rétablis.
+    await transaction(pool, (c) => changerNom(c, ctx(), cible.id, 'reactiver'));
+    expect(await etatCname(source.id)).toEqual({ www: null, api: null, non: null, deux: null });
+    // Nouveau détenteur (transfert d'office) : désactivé, et définitivement (pas de réactivation).
     await transaction(pool, (c) =>
       transfererDOffice(c, ctx(), cible2.id, titulaireId, 'décision de justice du 2026-12-06', 'super_administrateur'),
     );
+    expect((await etatCname(source.id))['deux']).toBe('CIBLE_DETENTEUR');
+    await transaction(pool, (c) => changerNom(c, ctx(), cible2.id, 'suspendre'));
+    await transaction(pool, (c) => changerNom(c, ctx(), cible2.id, 'reactiver'));
     expect((await etatCname(source.id))['deux']).toBe('CIBLE_DETENTEUR');
     // Le propriétaire est averti : un événement sur SON nom, qui dit quoi et pourquoi.
     const ev = await pool.query<{
       type: string;
       donnees: { motif: string; enregistrements: { sousDomaine: string }[] };
-    }>(
-      "SELECT type, donnees FROM evenements_sortants WHERE agregat_id = $1 AND type = 'nom.cname_desactive' ORDER BY id",
-      [source.id],
-    );
-    expect(ev.rows.map((r) => [r.donnees.motif, r.donnees.enregistrements.map((e) => e.sousDomaine).sort()])).toEqual([
-      ['CIBLE_ETAT', ['api', 'www']],
-      ['CIBLE_DETENTEUR', ['deux']],
+    }>("SELECT type, donnees FROM evenements_sortants WHERE agregat_id = $1 AND type LIKE 'nom.cname_%' ORDER BY id", [
+      source.id,
+    ]);
+    expect(
+      ev.rows.map((r) => [r.type, r.donnees.motif, r.donnees.enregistrements.map((e) => e.sousDomaine).sort()]),
+    ).toEqual([
+      ['nom.cname_desactive', 'CIBLE_ETAT', ['api', 'www']],
+      ['nom.cname_reactive', 'CIBLE_ETAT', ['api', 'www']],
+      ['nom.cname_desactive', 'CIBLE_DETENTEUR', ['deux']],
     ]);
     // La zone publiée n'en contient plus aucun.
     const publies = (await transaction(pool, (c) => lireRegistre(c)))
       .get(ext)
       ?.find((n) => n.etiquette === source.etiquette);
-    expect(publies?.enregistrements.map((e) => e.sousDomaine)).toEqual(['non']);
+    expect(publies?.enregistrements.map((e) => e.sousDomaine).sort()).toEqual(['api', 'non', 'www']);
   });
 
   it('DNS-04 : suspension puis réactivation ; suppression ; suppression pour abus bloquée 12 mois', async () => {
