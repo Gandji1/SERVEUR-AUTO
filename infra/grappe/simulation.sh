@@ -29,6 +29,12 @@ SYSTEME=(
 # depuis le miroir (idempotent). « k3d image import » se dit réussi sans rien importer ici : import par ctr, vérifié.
 noeuds() { docker ps --format '{{.Names}}' | grep -E "^k3d-$NOM-(server|agent)-[0-9]+$" | sort; }
 importer() {
+  # Après un redémarrage, un nœud peut être encore marqué « Ready » (état périmé) alors que son containerd
+  # n'a pas redémarré : l'import échouerait. On attend le containerd de chaque nœud (2 min au plus).
+  for n in $(noeuds); do
+    for _ in $(seq 1 60); do docker exec "$n" ctr -n k8s.io version >/dev/null 2>&1 && break; sleep 2; done
+    docker exec "$n" ctr -n k8s.io version >/dev/null
+  done
   for ref in "$PAUSE_MIROIR=$PAUSE" "$BUSYBOX_MIROIR=$BUSYBOX" "${SYSTEME[@]}"; do
     miroir=${ref%%=*} local_=${ref#*=}
     docker pull -q "$miroir" >/dev/null
