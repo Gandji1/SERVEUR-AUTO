@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MACHINES } from '../../contracts/src/index.js';
 import { transaction } from '../../apps/api/src/donnees/base.js';
 import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
+import { creerTache, transitionner } from '../../apps/api/src/domaine/taches.js';
 import {
   accepterTransfert,
   ajouterEnregistrement,
@@ -130,10 +131,13 @@ describe('T2-01 — registre des noms', () => {
     expect(actif.etat).toBe('ACTIF');
     expect(actif.titulaire_id).toBe(titulaireId);
     expect(actif.generation, 'la génération doit changer à l’attribution (E-15)').toBe(1);
-    const avant = actif.echeance?.getTime() ?? 0;
+    // Échéance ramenée à 10 jours : le renouvellement la repousse d'une année entière (duree_active), pas d'un instant.
+    await b.proprietaire.query("UPDATE noms SET echeance = now() + interval '10 days' WHERE id = $1", [n.id]);
     const renouvele = await transaction(pool, (c) => renouveler(c, ctx(), n.id));
     expect(renouvele.etat).toBe('ACTIF');
-    expect((renouvele.echeance?.getTime() ?? 0) >= avant, 'le renouvellement repousse l’échéance').toBe(true);
+    const jours = ((renouvele.echeance?.getTime() ?? 0) - Date.now()) / 86_400_000;
+    expect(jours, 'le renouvellement repousse l’échéance d’une année').toBeGreaterThan(364);
+    expect(jours).toBeLessThan(367);
   });
 
   it('DNS-05 : les durées viennent des paramètres, et chaque transition est horodatée, attribuée et journalisée', async () => {
@@ -802,5 +806,129 @@ describe('E-15 et DNS-04 — reprise d’un nom : CNAME d’autrui, suspension, 
       .get(ext)
       ?.find((n) => n.etiquette === source.etiquette);
     expect(publies?.enregistrements.map((e) => e.sousDomaine)).toEqual([]);
+  });
+});
+
+describe('DNS-04 — durées, suspension, libération et garde de la machine du nom', () => {
+  const nomActif = async (): Promise<Nom> => {
+    const n = await transaction(pool, (c) => reserver(c, ctx(), etiquette(), extensionId));
+    return transaction(pool, (c) => attribuer(c, ctx(), n.id, titulaireId));
+  };
+  const lire = async (id: string): Promise<{ etat: string; echeance: Date | null }> =>
+    (await pool.query<{ etat: string; echeance: Date | null }>('SELECT etat, echeance FROM noms WHERE id = $1', [id]))
+      .rows[0] ?? { etat: '', echeance: null };
+  const echu = (id: string): Promise<unknown> =>
+    b.proprietaire.query("UPDATE noms SET echeance = now() - interval '1 second' WHERE id = $1", [id]);
+  const cycle = (): Promise<number> => transaction(pool, (c) => avancerEcheances(c, ctx()));
+  /** L'échéance de l'état courant égale la durée PARAMÉTRÉE de cet état (à une minute près). */
+  const duree = async (id: string, cle: string): Promise<boolean> =>
+    (
+      await pool.query<{ ok: boolean }>(
+        `SELECT (n.echeance BETWEEN now() + p.valeur - interval '1 minute' AND now() + p.valeur + interval '1 minute') AS ok
+           FROM noms n, parametres_registre p WHERE n.id = $1 AND p.cle = $2`,
+        [id, cle],
+      )
+    ).rows[0]?.ok ?? false;
+
+  it('DNS-04 : chaque état à durée prend sa durée dans les paramètres, jamais dans le code', async () => {
+    // Une durée modifiée s'applique à la transition suivante (grâce portée à 2 jours), puis est remise.
+    await b.proprietaire.query("UPDATE parametres_registre SET valeur = interval 'P2D' WHERE cle = 'duree_grace'");
+    try {
+      const n = await nomActif();
+      expect(await duree(n.id, 'duree_active')).toBe(true);
+      for (const [attendu, cle] of [
+        ['EXPIRATION_PROCHE', 'duree_expiration_proche'],
+        ['GRACE', 'duree_grace'],
+        ['RETENTION', 'duree_retention'],
+        ['QUARANTAINE', 'duree_quarantaine'],
+      ] as const) {
+        await echu(n.id);
+        await cycle();
+        expect((await lire(n.id)).etat).toBe(attendu);
+        expect(await duree(n.id, cle), `${attendu} : durée de ${cle}`).toBe(true);
+      }
+      const grace = await pool.query<{ valeur: string }>(
+        "SELECT valeur::text AS valeur FROM parametres_registre WHERE cle = 'duree_grace'",
+      );
+      expect(grace.rows[0]?.valeur).toContain('2 days');
+    } finally {
+      await b.proprietaire.query("UPDATE parametres_registre SET valeur = interval 'P30D' WHERE cle = 'duree_grace'");
+    }
+  });
+
+  it('DNS-04 et E-21 : un nom suspendu suit son échéance — ni effacée, ni prolongée, jusqu’à la rétention', async () => {
+    const n = await nomActif();
+    const e0 = (await lire(n.id)).echeance?.getTime();
+    await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'suspendre'));
+    expect(await lire(n.id)).toMatchObject({ etat: 'SUSPENDU', echeance: new Date(e0 ?? 0) });
+    // Réactivée avant l'échéance : elle n'est pas renouvelée pour autant.
+    await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'reactiver'));
+    expect(await lire(n.id)).toMatchObject({ etat: 'ACTIF', echeance: new Date(e0 ?? 0) });
+    // Suspendue puis échue : grâce suspendue (durée de grâce), puis rétention.
+    await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'suspendre'));
+    await echu(n.id);
+    expect(await cycle()).toBeGreaterThanOrEqual(1);
+    expect((await lire(n.id)).etat).toBe('GRACE_SUSPENDUE');
+    expect(await duree(n.id, 'duree_grace')).toBe(true);
+    // Le renouvellement en grâce suspendue repousse l'échéance d'une année et garde le nom suspendu.
+    await transaction(pool, (c) => renouveler(c, ctx(), n.id));
+    expect(await lire(n.id)).toMatchObject({ etat: 'SUSPENDU' });
+    expect(await duree(n.id, 'duree_active')).toBe(true);
+    await echu(n.id);
+    await cycle();
+    expect((await lire(n.id)).etat).toBe('GRACE_SUSPENDUE');
+    // Réactivation depuis la grâce suspendue : retour en grâce ordinaire, qui résout de nouveau.
+    await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'reactiver'));
+    expect((await lire(n.id)).etat).toBe('GRACE');
+    // Suspendu en grâce suspendue jusqu'au bout : rétention.
+    await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'suspendre'));
+    await echu(n.id);
+    await cycle();
+    expect((await lire(n.id)).etat).toBe('GRACE_SUSPENDUE');
+    await echu(n.id);
+    await cycle();
+    expect((await lire(n.id)).etat).toBe('RETENTION');
+  });
+
+  it('DNS-04 : libération volontaire d’une réservation ; expiration d’une réservation retenue par une tâche active', async () => {
+    const e = etiquette();
+    const n = await transaction(pool, (c) => reserver(c, ctx(), e, extensionId));
+    expect((await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'liberer'))).etat).toBe('DISPONIBLE');
+    expect(await transaction(pool, (c) => disponible(c, e, extensionId))).toBe(true);
+    // Reprise, puis tâche de création en cours : la réservation échue n'est pas libérée (garde de la machine).
+    const r = await transaction(pool, (c) => reserver(c, ctx(), e, extensionId));
+    const tache = await transaction(pool, (c) =>
+      creerTache(c, ctx(), { organisationId: titulaireId, type: 'site.creer', ressourceId: r.id }),
+    );
+    await echu(r.id);
+    await cycle();
+    expect((await lire(r.id)).etat, 'une tâche active retient la réservation').toBe('RESERVE');
+    await expect(transaction(pool, (c) => changerNom(c, ctx(), r.id, 'expirer_reservation'))).rejects.toMatchObject({
+      code: 'GUARD_REFUSED',
+      statut: 409,
+    });
+    // Les autres noms ne sont pas bloqués par celui-ci ; la tâche terminée, la réservation expire.
+    await transaction(pool, (c) => transitionner(c, ctx(), tache, 'demarrer'));
+    await transaction(pool, (c) => transitionner(c, ctx(), tache, 'reussir'));
+    await cycle();
+    expect((await lire(r.id)).etat).toBe('DISPONIBLE');
+  });
+
+  it('DNS-04 et DNS-05 : le rôle applicatif ne peut ni changer l’état d’un nom sans le journaliser, ni réécrire le journal', async () => {
+    const n = await nomActif();
+    // Écriture directe de l'état : refusée au COMMIT, l'état est inchangé.
+    await expect(
+      transaction(pool, (c) => c.query("UPDATE noms SET etat = 'QUARANTAINE' WHERE id = $1", [n.id])),
+    ).rejects.toMatchObject({ constraint: 'noms_transition_journalisee' });
+    expect((await lire(n.id)).etat).toBe('ACTIF');
+    // Journal en ajout seul : ni modification ni effacement par l'application.
+    await expect(
+      pool.query("UPDATE journal_noms SET motif = 'réécrit' WHERE nom_id = $1", [n.id]),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(pool.query('DELETE FROM journal_noms WHERE nom_id = $1', [n.id])).rejects.toMatchObject({
+      code: '42501',
+    });
+    // La voie normale, qui journalise dans la même transaction, passe.
+    expect((await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'suspendre'))).etat).toBe('SUSPENDU');
   });
 });

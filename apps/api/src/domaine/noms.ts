@@ -50,6 +50,20 @@ const PARAMETRE_ETAT: Readonly<Record<string, string>> = {
   BLOQUE: 'duree_blocage',
 };
 
+/**
+ * Gardes nommées par contracts/machines/nom.json. `aucune_tache_active` : une réservation qui expire ne libère pas
+ * un nom sur lequel une tâche (création de site, etc.) est encore en file, en cours ou en compensation.
+ */
+const GARDES: Readonly<Record<string, (c: Client, n: Nom) => Promise<boolean>>> = {
+  aucune_tache_active: async (c, n) =>
+    (
+      await c.query(
+        "SELECT 1 FROM taches WHERE ressource_id = $1 AND etat IN ('EN_FILE', 'EN_COURS', 'COMPENSATION') LIMIT 1",
+        [n.id],
+      )
+    ).rowCount === 0,
+};
+
 /** DNS-05 : toute transition est horodatée, attribuée à un auteur et journalisée (journal du nom + audit). */
 async function journaliser(
   c: Client,
@@ -136,14 +150,26 @@ export async function changerNom(
   // Un rôle exigé par la machine (transfert d'office) n'est pas une formalité : il est contrôlé ici.
   if (r.transition.role !== undefined && r.transition.role !== options.role)
     throw new ErreurMetier('ROLE_REQUIRED', 403, `transition réservée au rôle ${r.transition.role}`);
+  // Une garde de la machine n'est pas décorative : inconnue, elle refuse (échec fermé) ; connue, elle est évaluée ici.
+  const garde = r.transition.garde;
+  if (garde !== undefined) {
+    const evaluer = GARDES[garde];
+    if (evaluer === undefined) throw new Error(`garde de la machine « nom » non implémentée : ${garde}`);
+    if (!(await evaluer(c, n)))
+      throw new ErreurMetier('GUARD_REFUSED', 409, `transition refusée par la garde « ${garde} »`);
+  }
   const effets = r.transition.effets ?? [];
-  const parametre = PARAMETRE_ETAT[r.etat];
+  // E-21 : un nom suspendu SUIT son échéance (la suspension ne l'efface ni ne la prolonge ; la réactivation non plus).
+  // Le renouvellement d'un nom en grâce suspendue repousse l'échéance comme celui d'un nom actif.
+  const conserve = evenement === 'suspendre' || (n.etat === 'SUSPENDU' && evenement === 'reactiver');
+  const parametre = r.etat === 'SUSPENDU' && evenement === 'renouveler' ? 'duree_active' : PARAMETRE_ETAT[r.etat];
   const colonnes: string[] = ['etat = $2', 'version = version + 1'];
   const valeurs: unknown[] = [id, r.etat];
-  colonnes.push(
-    parametre === undefined ? 'echeance = NULL' : `echeance = now() + $${String(valeurs.length + 1)}::interval`,
-  );
-  if (parametre !== undefined) valeurs.push(await duree(c, parametre));
+  if (!conserve)
+    colonnes.push(
+      parametre === undefined ? 'echeance = NULL' : `echeance = now() + $${String(valeurs.length + 1)}::interval`,
+    );
+  if (!conserve && parametre !== undefined) valeurs.push(await duree(c, parametre));
   if (effets.includes('incrementer_generation')) colonnes.push('generation = generation + 1');
   if (options.titulaireId !== undefined) {
     valeurs.push(options.titulaireId);
@@ -274,6 +300,7 @@ const SUITE_ECHEANCE: Readonly<Record<string, string>> = {
   ACTIF: 'approcher_echeance',
   EXPIRATION_PROCHE: 'echoir',
   GRACE: 'fin_grace',
+  SUSPENDU: 'echoir',
   GRACE_SUSPENDUE: 'fin_grace',
   RETENTION: 'fin_retention',
   QUARANTAINE: 'fin_quarantaine',
@@ -290,7 +317,14 @@ export async function avancerEcheances(c: Client, x: Contexte, limite = 500): Pr
   for (const n of echus.rows) {
     const evenement = SUITE_ECHEANCE[n.etat];
     if (evenement === undefined) continue;
-    await changerNom(c, x, n.id, evenement);
+    try {
+      await changerNom(c, x, n.id, evenement);
+    } catch (e) {
+      // Une garde de la machine retient ce nom (ex. tâche encore active) : il sera revu au cycle suivant, et un
+      // nom retenu ne bloque jamais les autres.
+      if (e instanceof ErreurMetier && e.code === 'GUARD_REFUSED') continue;
+      throw e;
+    }
     faits += 1;
   }
   return faits;
