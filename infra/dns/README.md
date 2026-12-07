@@ -72,3 +72,11 @@ Résultat : 3 exécutions de suite, 9/9 à chaque fois.
 
 En exploitation : juste après le démarrage d'un secondaire, la première réponse pour un nom peut sauter une région
 saine pendant au plus un intervalle (5 s).
+
+## DNS-01 : liste signée des extensions — réserve ouverte (2026-12-07)
+
+Vérifiée de façon indépendante : conforme. Réserve : le document signé (`{"version":1,"extensions":[...]}`) n'a ni
+numéro de série ni date ; une ancienne liste valablement signée peut donc être rechargée et redevenir « la
+dernière chargée ». Limites : le chargement exige le rôle super-administrateur et ne crée aucune extension.
+Corriger suppose de changer le format signé (numéro de série monotone refusant tout retour en arrière) : décision
+à faire trancher par le MOA (ENG-11), avec un essai de rejeu. Non traité ici.
