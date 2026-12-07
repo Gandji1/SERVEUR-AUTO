@@ -57,7 +57,7 @@ détecté).
 | Domaine d'amorçage réel (`@DOMAINE_AMORCAGE@`) | D2 : domaine à acquérir | Acquisition |
 | DNSSEC (DNS-16) | Analyse : `preuves/DNS-16.md`, à valider par le MOA | Validation MOA |
 
-## DNS-14 : échec intermittent de l'essai — cause et correction (2026-12-07)
+## DNS-14 : échec intermittent de l'essai — cause et correction (2026-12-07) — fait
 
 Constat : l'essai recevait parfois une vue fausse, par exemple la région A pour un client distant (2026-12-07) ou
 les adresses publiques pour un client local. Cause : PowerDNS ne lance le contrôle de santé (`ifportup`) d'une
@@ -80,3 +80,10 @@ numéro de série ni date ; une ancienne liste valablement signée peut donc êt
 dernière chargée ». Limites : le chargement exige le rôle super-administrateur et ne crée aucune extension.
 Corriger suppose de changer le format signé (numéro de série monotone refusant tout retour en arrière) : décision
 à faire trancher par le MOA (ENG-11), avec un essai de rejeu. Non traité ici.
+
+## DNS-14 : réserves de la vérification indépendante (2026-12-07)
+
+Conforme avec réserve : 9/9 à l'exécution (4 exécutions de suite sans échec, avec la correction). Réserves, sans
+effet sur l'exigence : le cas « ailleurs » (ordre déclaré) interroge directement le secondaire, sans passer par le
+frontal ; le cas local ne forge pas de sous-réseau distant sur le port 53 du réseau local (le frontal remplace
+de toute façon le sous-réseau client par l'adresse réelle). Le vérificateur a jugé l'essai, non relu le code source.
