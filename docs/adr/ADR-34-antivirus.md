@@ -1,6 +1,6 @@
 # ADR-34 — Antivirus des envois
 
-Statut : BROUILLON — proposition de l'ingénieur, en attente de décision du MOA (ENG-01, ENG-11)
+Statut : proposé — proposition de l'ingénieur, en attente de décision du MOA (ENG-01, ENG-11)
 Date : 2026-12-07
 Source : TDR ADR-34 (tableau §fonctions), SEC-13, DAT-11 ; ticket T2-08
 
