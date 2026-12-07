@@ -831,8 +831,33 @@ describe('DNS-04 — durées, suspension, libération et garde de la machine du 
     ).rows[0]?.ok ?? false;
 
   it('DNS-04 : chaque état à durée prend sa durée dans les paramètres, jamais dans le code', async () => {
-    // Une durée modifiée s'applique à la transition suivante (grâce portée à 2 jours), puis est remise.
-    await b.proprietaire.query("UPDATE parametres_registre SET valeur = interval 'P2D' WHERE cle = 'duree_grace'");
+    // Chaque durée est portée à une valeur DIFFÉRENTE de son défaut : une durée codée en dur serait démasquée.
+    const essai = {
+      duree_active: 'P200D',
+      duree_expiration_proche: 'P11D',
+      duree_grace: 'P2D',
+      duree_retention: 'P13D',
+      duree_quarantaine: 'P17D',
+      duree_transfert: 'P3D',
+      duree_blocage: 'P100D',
+    } as const;
+    const defauts = {
+      duree_active: 'P1Y',
+      duree_expiration_proche: 'P30D',
+      duree_grace: 'P30D',
+      duree_retention: 'P30D',
+      duree_quarantaine: 'P30D',
+      duree_transfert: 'P7D',
+      duree_blocage: 'P12M',
+    } as const;
+    const regler = async (v: Readonly<Record<string, string>>): Promise<void> => {
+      for (const [cle, valeur] of Object.entries(v))
+        await b.proprietaire.query('UPDATE parametres_registre SET valeur = $2::interval WHERE cle = $1', [
+          cle,
+          valeur,
+        ]);
+    };
+    await regler(essai);
     try {
       const n = await nomActif();
       expect(await duree(n.id, 'duree_active')).toBe(true);
@@ -847,12 +872,19 @@ describe('DNS-04 — durées, suspension, libération et garde de la machine du 
         expect((await lire(n.id)).etat).toBe(attendu);
         expect(await duree(n.id, cle), `${attendu} : durée de ${cle}`).toBe(true);
       }
-      const grace = await pool.query<{ valeur: string }>(
-        "SELECT valeur::text AS valeur FROM parametres_registre WHERE cle = 'duree_grace'",
+      // Transfert en attente et blocage pour abus : mêmes règles.
+      const t = await nomActif();
+      const autre = await transaction(pool, (c) =>
+        creerOrganisation(c, ctx(), `o${randomBytes(5).toString('hex')}`, 'Org T'),
       );
-      expect(grace.rows[0]?.valeur).toContain('2 days');
+      await transaction(pool, (c) => demanderTransfert(c, ctx(), t.id, titulaireId, autre));
+      expect((await lire(t.id)).etat).toBe('TRANSFERT_EN_ATTENTE');
+      expect(await duree(t.id, 'duree_transfert')).toBe(true);
+      const a = await nomActif();
+      await transaction(pool, (c) => changerNom(c, ctx(), a.id, 'supprimer_pour_abus'));
+      expect(await duree(a.id, 'duree_blocage')).toBe(true);
     } finally {
-      await b.proprietaire.query("UPDATE parametres_registre SET valeur = interval 'P30D' WHERE cle = 'duree_grace'");
+      await regler(defauts);
     }
   });
 
@@ -912,6 +944,24 @@ describe('DNS-04 — durées, suspension, libération et garde de la machine du 
     await transaction(pool, (c) => transitionner(c, ctx(), tache, 'reussir'));
     await cycle();
     expect((await lire(r.id)).etat).toBe('DISPONIBLE');
+  });
+
+  it('DNS-04 : des noms retenus par la garde, plus nombreux que la page, n’empêchent pas les autres d’avancer', async () => {
+    const retenus: Nom[] = [];
+    for (let i = 0; i < 3; i++) {
+      const r = await transaction(pool, (c) => reserver(c, ctx(), etiquette(), extensionId));
+      await transaction(pool, (c) =>
+        creerTache(c, ctx(), { organisationId: titulaireId, type: 'site.creer', ressourceId: r.id }),
+      );
+      await echu(r.id);
+      retenus.push(r);
+    }
+    const libre = await transaction(pool, (c) => reserver(c, ctx(), etiquette(), extensionId));
+    // Échéance du libre postérieure à celles des retenus : sans curseur, la page de 2 serait pleine de retenus.
+    await b.proprietaire.query("UPDATE noms SET echeance = now() - interval '1 millisecond' WHERE id = $1", [libre.id]);
+    await transaction(pool, (c) => avancerEcheances(c, ctx(), 2));
+    expect((await lire(libre.id)).etat).toBe('DISPONIBLE');
+    for (const r of retenus) expect((await lire(r.id)).etat).toBe('RESERVE');
   });
 
   it('DNS-04 et DNS-05 : le rôle applicatif ne peut ni changer l’état d’un nom sans le journaliser, ni réécrire le journal', async () => {

@@ -309,25 +309,33 @@ const SUITE_ECHEANCE: Readonly<Record<string, string>> = {
 };
 
 export async function avancerEcheances(c: Client, x: Contexte, limite = 500): Promise<number> {
-  const echus = await c.query<{ id: string; etat: string }>(
-    `SELECT id, etat FROM noms WHERE echeance IS NOT NULL AND echeance <= now() ORDER BY echeance LIMIT $1`,
-    [limite],
-  );
   let faits = 0;
-  for (const n of echus.rows) {
-    const evenement = SUITE_ECHEANCE[n.etat];
-    if (evenement === undefined) continue;
-    try {
-      await changerNom(c, x, n.id, evenement);
-    } catch (e) {
-      // Une garde de la machine retient ce nom (ex. tâche encore active) : il sera revu au cycle suivant, et un
-      // nom retenu ne bloque jamais les autres.
-      if (e instanceof ErreurMetier && e.code === 'GUARD_REFUSED') continue;
-      throw e;
+  // Parcours par curseur (échéance, id) : un nom retenu par une garde ne reste jamais en tête de la sélection,
+  // donc ne peut pas empêcher les suivants d'avancer, quel que soit leur nombre.
+  let curseur: { echeance: Date; id: string } | undefined;
+  for (;;) {
+    const page = await c.query<{ id: string; etat: string; echeance: Date }>(
+      `SELECT id, etat, echeance FROM noms
+        WHERE echeance IS NOT NULL AND echeance <= now()
+          AND ($2::timestamptz IS NULL OR (echeance, id) > ($2, $3::uuid))
+        ORDER BY echeance, id LIMIT $1`,
+      [limite, curseur?.echeance ?? null, curseur?.id ?? null],
+    );
+    for (const n of page.rows) {
+      curseur = { echeance: n.echeance, id: n.id };
+      const evenement = SUITE_ECHEANCE[n.etat];
+      if (evenement === undefined) continue;
+      try {
+        await changerNom(c, x, n.id, evenement);
+      } catch (e) {
+        // Une garde de la machine retient ce nom (ex. tâche encore active) : revu au cycle suivant.
+        if (e instanceof ErreurMetier && e.code === 'GUARD_REFUSED') continue;
+        throw e;
+      }
+      faits += 1;
     }
-    faits += 1;
+    if (page.rows.length < limite) return faits;
   }
-  return faits;
 }
 
 /* ------------------------------------------------------------------------------------------------------

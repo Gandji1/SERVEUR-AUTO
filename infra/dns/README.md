@@ -87,3 +87,12 @@ Conforme avec réserve : 9/9 à l'exécution (4 exécutions de suite sans échec
 effet sur l'exigence : le cas « ailleurs » (ordre déclaré) interroge directement le secondaire, sans passer par le
 frontal ; le cas local ne forge pas de sous-réseau distant sur le port 53 du réseau local (le frontal remplace
 de toute façon le sous-réseau client par l'adresse réelle). Le vérificateur a jugé l'essai, non relu le code source.
+
+## DNS-04 : limites connues du registre des noms (2026-12-07)
+
+- La base exige qu'un changement d'état d'un nom soit journalisé dans la même transaction (migration 0018) et que
+  le journal soit en ajout seul. Elle ne recopie pas la machine : un rôle applicatif compromis pourrait écrire à
+  la fois une ligne de journal et l'état. La machine reste écrite à un seul endroit (`contracts/machines/nom.json`) ;
+  la trace du faux serait visible dans le journal et l'audit.
+- Réactivation d'un nom en grâce suspendue : il retrouve une grâce ordinaire NEUVE (durée de grâce paramétrée),
+  la machine ne disant rien d'un reliquat. À confirmer par le MOA si un reliquat est voulu.
