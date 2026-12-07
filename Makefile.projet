@@ -67,9 +67,11 @@ typecheck:
 # Deux phases, toutes deux dans la porte : les simulations de grappe (redémarrages de serveurs k3s, 200 pods) et
 # de socle passent
 # après les autres essais, seule, pour ne pas affamer ceux qui ont des délais réels (connexions Keycloak).
+# Fichiers en SÉRIE : ils partagent l'unique grappe simulée (chacun appelle « creer », certains redémarrent des
+# serveurs) ; en parallèle, l'un la recréait pendant qu'un autre l'utilisait (constat du 2026-12-07).
 test:
 	@$(NPX) vitest run --coverage --reporter=dot --exclude 'tests/grappe/**' --exclude 'tests/socle/**'
-	@$(NPX) vitest run --reporter=dot tests/grappe tests/socle
+	@$(NPX) vitest run --reporter=dot --no-file-parallelism tests/grappe tests/socle
 
 secrets:
 	@$(OUTILS)/gitleaks dir . --no-banner --redact --log-level warn --config .gitleaks.toml
