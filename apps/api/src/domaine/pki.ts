@@ -125,7 +125,7 @@ function lireDer(b: Buffer, pos: number): Der {
 
 function enfants(b: Buffer, parent: Der): Der[] {
   const r: Der[] = [];
-  for (let p = parent.debut; p < parent.fin; ) {
+  for (let p = parent.debut; p < parent.fin;) {
     const e = lireDer(b, p);
     r.push(e);
     p = e.fin;
@@ -371,7 +371,8 @@ export function controlerConfigurationRegionale(ca: unknown, hotesRegion: readon
     dnsNames?: unknown;
     authority?: { provisioners?: unknown };
   };
-  if (typeof cfg.crt !== 'string' || typeof cfg.key !== 'string') m.push("intermédiaire (crt, key) absent de la région");
+  if (typeof cfg.crt !== 'string' || typeof cfg.key !== 'string')
+    m.push('intermédiaire (crt, key) absent de la région');
   const noms = Array.isArray(cfg.dnsNames) ? (cfg.dnsNames as unknown[]) : [];
   if (noms.length === 0 || !noms.every((n) => typeof n === 'string' && hotesRegion.includes(n)))
     m.push("dnsNames de l'autorité hors de la région");
