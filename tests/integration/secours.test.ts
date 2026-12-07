@@ -11,6 +11,7 @@ import { transaction } from '../../apps/api/src/donnees/base.js';
 import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
 import { VerificateurOidc } from '../../apps/api/src/http/oidc.js';
 import { banc, requete, type Banc } from './api-base.js';
+import { autoriserExtensions, listeExtensions, signataire } from './liste-signee.js';
 
 const graine = Number(process.env['FC_SEED']);
 let b: Banc;
@@ -71,6 +72,16 @@ describe('SEC-07 et E-31 — activation sans fournisseur d’identité', () => {
     expect(duree).toBeLessThanOrEqual(3_600_000);
     expect(alertes.some((a) => a.includes('compte de secours ACTIVÉ'))).toBe(true);
     const nom = `secours${randomBytes(3).toString('hex')}`;
+    // DNS-01 (D34) : ce banc n'a aucune clé de confiance ; la liste ne peut y être chargée par l'API (503)…
+    const s = signataire();
+    const contenu = listeExtensions([nom]);
+    const refus = await requete(b.serveur, 'POST', '/api/v1/extensions/configuration', {
+      jeton,
+      corps: { contenu: contenu.toString('base64'), signature: s.signer(contenu) },
+    });
+    expect({ statut: refus.statut, code: refus.corps['code'] }).toEqual({ statut: 503, code: 'CONFIG_KEYS_MISSING' });
+    // … elle l'est ici par la voie du domaine, pour autoriser la création faite avec le compte de secours.
+    await autoriserExtensions(b.pool, [nom], s);
     const c = await requete(b.serveur, 'POST', '/api/v1/extensions', { jeton, corps: { nom } });
     expect(c.statut).toBe(201);
     const u = await b.pool.query<{ n: number }>(

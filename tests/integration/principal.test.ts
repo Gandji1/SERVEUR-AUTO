@@ -2,7 +2,10 @@
  * API-04, ADM-08, E-31, ADM-05 — point d'entrée du plan de contrôle : l'exécutant des tâches 202 tourne et
  * applique les actions demandées ; la configuration d'identité vient de l'environnement.
  */
-import { randomBytes } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type pg from 'pg';
 import { Redis } from 'iovalkey';
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
@@ -14,6 +17,7 @@ import { transaction } from '../../apps/api/src/donnees/base.js';
 import {
   AUDIENCE_API,
   CLIENT_PANNEAU,
+  clesConfigurationDeLEnvironnement,
   configurationCollecte,
   configurationIdentite,
   demarrerExecutant,
@@ -172,6 +176,32 @@ describe('ADM-06 — configuration du journal des connexions', () => {
       client: 'souverain-collecteur-audit',
       secret: 's',
     });
+  });
+});
+
+describe('DNS-01 (D34) — clés de confiance de la liste signée lues au démarrage', () => {
+  it('DNS-01 : plusieurs clés Ed25519 lues d’un fichier PEM ; absentes en prod, le démarrage est refusé', () => {
+    expect(clesConfigurationDeLEnvironnement({}, 'dev')).toBeUndefined();
+    expect(() => clesConfigurationDeLEnvironnement({}, 'prod')).toThrow('SOUVERAIN_CLES_CONFIGURATION');
+    const dossier = mkdtempSync(join(tmpdir(), 'cles-config-'));
+    const pem = (type: 'ed25519' | 'rsa'): string =>
+      (type === 'rsa'
+        ? generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey
+        : generateKeyPairSync('ed25519').publicKey
+      ).export({ type: 'spki', format: 'pem' });
+    const fichier = (nom: string, contenu: string): string => {
+      const f = join(dossier, nom);
+      writeFileSync(f, contenu);
+      return f;
+    };
+    const deux = fichier('deux.pem', `${pem('ed25519')}\n${pem('ed25519')}`);
+    expect(clesConfigurationDeLEnvironnement({ SOUVERAIN_CLES_CONFIGURATION: deux }, 'prod')).toHaveLength(2);
+    expect(() =>
+      clesConfigurationDeLEnvironnement({ SOUVERAIN_CLES_CONFIGURATION: fichier('vide.pem', 'rien') }, 'prod'),
+    ).toThrow('aucune clé publique');
+    expect(() =>
+      clesConfigurationDeLEnvironnement({ SOUVERAIN_CLES_CONFIGURATION: fichier('rsa.pem', pem('rsa')) }, 'prod'),
+    ).toThrow('Ed25519');
   });
 });
 

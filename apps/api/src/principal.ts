@@ -23,7 +23,7 @@ import { readFileSync } from 'node:fs';
  *                              obligatoire en prod)
  *   SOUVERAIN_ALERTES_URL      adresse des astreintes : toute alerte y est POSTée (SEC-07 ; obligatoire en prod)
  */
-import { randomBytes } from 'node:crypto';
+import { randomBytes, type KeyObject } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Redis } from 'iovalkey';
 import { creerJeton, PORTEES } from './domaine/jetons-api.js';
@@ -34,6 +34,7 @@ import { collecterConnexions, type ConfigCollecte } from './domaine/connexions-i
 import { creerPool, transaction } from './donnees/base.js';
 import { enregistrerEvenement } from './donnees/evenements.js';
 import { recontrolerExtensions } from './domaine/extensions.js';
+import { clesDeConfiance } from './domaine/configuration-signee.js';
 import { sceller } from './donnees/audit.js';
 import { purgerIdempotence } from './donnees/idempotence.js';
 import { migrer } from './donnees/migrations.js';
@@ -101,6 +102,25 @@ export function dnsDeLEnvironnement(env: Env, profil: Profil): PorteDns | undefi
     secondaires: secondaires.map((api) => ({ api, cle })),
     cleTsig: exiger(env, 'SOUVERAIN_DNS_CLE_TSIG'),
   });
+}
+
+/**
+ * DNS-01 (D34) : clés publiques de confiance de la liste signée des extensions, lues dans le fichier PEM désigné
+ * par SOUVERAIN_CLES_CONFIGURATION (une ou plusieurs clés Ed25519 : rotation sans interruption). Obligatoire en
+ * production ; absent en dev : aucun chargement possible, donc aucune création d'extension.
+ */
+export function clesConfigurationDeLEnvironnement(env: Env, profil: Profil): KeyObject[] | undefined {
+  const fichier = env['SOUVERAIN_CLES_CONFIGURATION'];
+  if (fichier === undefined || fichier === '') {
+    if (profil === 'prod')
+      throw new Error(
+        'profil prod refusé : SOUVERAIN_CLES_CONFIGURATION requise (liste signée des extensions, DNS-01)',
+      );
+    return undefined;
+  }
+  const pems = readFileSync(fichier, 'utf8').match(/-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/g);
+  if (pems === null) throw new Error('SOUVERAIN_CLES_CONFIGURATION : aucune clé publique PEM');
+  return clesDeConfiance(pems);
 }
 
 const exiger = (env: Env, nom: string): string => {
@@ -391,10 +411,12 @@ export async function demarrer(
   const proxy = env['SOUVERAIN_PROXY_SORTIE'];
   const [hoteProxy, portProxy] = proxy?.split(':') ?? [];
   const grappe = grappeDeLEnvironnement(env);
+  const clesConfiguration = clesConfigurationDeLEnvironnement(env, profil);
   const config: ConfigApi = {
     profil,
     pool,
     ...(grappe !== undefined ? { grappe } : {}),
+    ...(clesConfiguration !== undefined ? { clesConfiguration } : {}),
     ...configurationIdentite(env),
     ...(valkey !== undefined && abonne !== undefined ? { valkey, abonneValkey: abonne } : {}),
     curseurs: { courante: { id: 'k1', cle: cle(env, 'SOUVERAIN_CLE_CURSEURS', profil) } },

@@ -19,6 +19,7 @@ import { VerificateurOidc } from '../../apps/api/src/http/oidc.js';
 import { demarrerExecutant, demarrerPublieur, EXECUTANTS } from '../../apps/api/src/principal.js';
 import { connect } from 'node:net';
 import { banc, type Banc } from '../integration/api-base.js';
+import { autoriserExtensions } from '../integration/liste-signee.js';
 
 const KC = inject('keycloakUrl');
 const REALM = `plateforme-web-${randomBytes(4).toString('hex')}`;
@@ -165,6 +166,8 @@ beforeAll(async () => {
       },
     },
   });
+  // DNS-01 (D34) : l'extension créée depuis le panneau figure dans la liste signée chargée.
+  await autoriserExtensions(b.pool, ['essaiweb']);
   await transaction(b.pool, async (c) => {
     const r = await c.query<{ id: string }>(
       "INSERT INTO utilisateurs (sujet_oidc, realm) VALUES ($1, 'plateforme') RETURNING id",

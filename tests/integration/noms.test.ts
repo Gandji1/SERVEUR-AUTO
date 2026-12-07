@@ -15,7 +15,6 @@ import {
   accepterTransfert,
   ajouterEnregistrement,
   attribuer,
-  chargerExtensions,
   cloreRevue,
   demanderTransfert,
   transfererDOffice,
@@ -38,6 +37,7 @@ const PLAGES = {
 };
 import { baseDeTest } from './base.js';
 import { clesDeConfiance } from '../../apps/api/src/domaine/configuration-signee.js';
+import { chargerListeExtensions } from '../../apps/api/src/domaine/extensions.js';
 
 let b: Awaited<ReturnType<typeof baseDeTest>>;
 let pool: pg.Pool;
@@ -533,8 +533,6 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
   });
 
   it('DNS-01 : la liste des extensions n’est acceptée que signée par une clé de confiance ; rotation possible', async () => {
-    const creePar =
-      (await pool.query<{ id: string }>('SELECT cree_par AS id FROM extensions LIMIT 1')).rows[0]?.id ?? '';
     // Clés d'essai générées à la volée (jamais stockées) : l'actuelle, la suivante (rotation), une étrangère.
     const paire = (): { pub: string; priv: KeyObject } => {
       const k = generateKeyPairSync('ed25519');
@@ -545,8 +543,15 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
     const signer = (contenu: Buffer, priv: KeyObject): string => sign(null, contenu, priv).toString('base64');
     const extensions = [`y${randomBytes(4).toString('hex')}`, `y${randomBytes(4).toString('hex')}`];
     const contenu = Buffer.from(JSON.stringify({ version: 1, extensions }));
-    const charger = (c: Buffer, signature: string): Promise<number> =>
-      transaction(pool, (t) => chargerExtensions(t, ctx(), { contenu: c, signature, cles: confiance }, creePar));
+    const charger = (c: Buffer, signature: string): Promise<{ empreinte: string; extensions: readonly string[] }> =>
+      transaction(pool, (t) => chargerListeExtensions(t, ctx(), { contenu: c, signature, cles: confiance }));
+    const tracee = async (): Promise<{ empreinte: string; extensions: string[] } | undefined> =>
+      (
+        await pool.query<{ empreinte: string; extensions: string[] }>(
+          'SELECT empreinte, extensions FROM configuration_extensions',
+        )
+      ).rows[0];
+    const avant = await tracee();
     // Liste altérée APRÈS signature (une extension ajoutée) : refusée, même si l'appelant fournit sa nouvelle empreinte.
     const alteree = Buffer.from(JSON.stringify({ version: 1, extensions: [...extensions, 'zzpirate'] }));
     await expect(charger(alteree, signer(contenu, actuelle.priv))).rejects.toMatchObject({
@@ -566,13 +571,21 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
       const c = Buffer.from(JSON.stringify(doc));
       await expect(charger(c, signer(c, actuelle.priv))).rejects.toMatchObject({ code: 'CONFIG_INVALID' });
     }
-    expect((await pool.query('SELECT 1 FROM extensions WHERE nom = ANY($1)', [extensions])).rowCount).toBe(0);
+    // Aucun refus n'a changé la liste tracée.
+    expect(await tracee()).toEqual(avant);
     // Signée par la clé SUIVANTE (rotation) : acceptée ; l'empreinte tracée est recalculée sur les octets reçus.
-    expect(await charger(contenu, signer(contenu, suivante.priv))).toBe(2);
-    const trace = await pool.query<{ empreinte: string }>('SELECT empreinte FROM configuration_extensions');
-    expect(trace.rows[0]?.empreinte).toBe(createHash('sha256').update(contenu).digest('hex'));
-    // Rechargée par la clé actuelle : idempotent (INV-07), rien de nouveau.
-    expect(await charger(contenu, signer(contenu, actuelle.priv))).toBe(0);
+    const empreinte = createHash('sha256').update(contenu).digest('hex');
+    expect(await charger(contenu, signer(contenu, suivante.priv))).toEqual({ empreinte, extensions });
+    expect(await tracee()).toEqual({ empreinte, extensions });
+    // D34 : le chargement autorise, il ne crée rien — la création reste l'unique voie (creerExtension).
+    expect((await pool.query('SELECT 1 FROM extensions WHERE nom = ANY($1)', [extensions])).rowCount).toBe(0);
+    // Rechargée par la clé actuelle : idempotent (INV-07), un seul acte d'audit pour cette empreinte.
+    expect(await charger(contenu, signer(contenu, actuelle.priv))).toEqual({ empreinte, extensions });
+    const audits = await pool.query(
+      "SELECT 1 FROM journal_audit WHERE action = 'extension.liste_chargee' AND apres->>'empreinte' = $1",
+      [empreinte],
+    );
+    expect(audits.rowCount).toBe(1);
   });
 
   it('DNS-01 : une clé de confiance qui n’est pas Ed25519 est refusée', () => {

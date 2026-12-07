@@ -13,9 +13,13 @@ import { VerificateurOidc } from '../../apps/api/src/http/oidc.js';
 import { executantsOrganisation, routesPlateforme } from '../../apps/api/src/http/serveur.js';
 import { autoriser, type Role } from '../../contracts/src/droits.js';
 import { banc, requete, type Banc } from './api-base.js';
+import { autoriserExtensions, listeExtensions, signataire } from './liste-signee.js';
 
 const KC = inject('keycloakUrl');
 const suffixe = randomBytes(4).toString('hex');
+// DNS-01 (D34) : signataire de la liste des extensions de cet essai ; ses noms sont seuls autorisés à la création.
+const LISTE = signataire();
+const AUTORISEES = [`bni${suffixe}`, `recheck${suffixe}`, `audit${suffixe}`];
 const REALM = `plateforme-${suffixe}`;
 const AUTRE = `locataires-${suffixe}`;
 const AUDIENCE = 'souverain-api';
@@ -144,7 +148,8 @@ beforeAll(async () => {
     { issuer: `${KC}/realms/${REALM}`, realm: 'plateforme', audience: AUDIENCE },
     { issuer: `${KC}/realms/${AUTRE}`, realm: 'locataires', audience: AUDIENCE },
   ]);
-  b = await banc({ config: { oidc } });
+  b = await banc({ config: { oidc, clesConfiguration: LISTE.cles } });
+  await autoriserExtensions(b.pool, AUTORISEES, LISTE);
   for (const [login, roles] of [
     ['sa1', ['super_administrateur']],
     ['op1', ['operateur']],
@@ -286,6 +291,40 @@ describe('ADM-01 et E-32 — droits de la plateforme', () => {
       const r = await requete(b.serveur, m, url, { jeton: j(qui), ...(corps !== undefined ? { corps } : {}) });
       expect({ qui, m, url, statut: r.statut }).toEqual({ qui, m, url, statut });
     }
+  });
+
+  it('DNS-01 (D34) : seule la dernière liste signée chargée autorise la création d’une extension', async () => {
+    const nom = `d34${suffixe}`;
+    const creer = async (): Promise<{ statut: number; code: unknown }> => {
+      const r = await requete(b.serveur, 'POST', '/api/v1/extensions', { jeton: j('sa1'), corps: { nom } });
+      return { statut: r.statut, code: r.corps['code'] };
+    };
+    // Absente de la liste chargée : refusée, même pour le super-administrateur.
+    expect(await creer()).toEqual({ statut: 422, code: 'EXTENSION_NOT_AUTHORIZED' });
+    const contenu = listeExtensions([...AUTORISEES, nom]);
+    const charger = (qui: string, signature: string, corps = contenu) =>
+      requete(b.serveur, 'POST', '/api/v1/extensions/configuration', {
+        jeton: j(qui),
+        corps: { contenu: corps.toString('base64'), signature },
+      });
+    // Réservé au super-administrateur ; signature d'une autre clé ou liste altérée : refusées, rien ne change.
+    expect((await charger('op1', LISTE.signer(contenu))).statut).toBe(403);
+    expect((await charger('sa1', signataire().signer(contenu))).corps['code']).toBe('CONFIG_SIGNATURE_INVALID');
+    const alteree = listeExtensions([...AUTORISEES, nom, 'pirate']);
+    expect((await charger('sa1', LISTE.signer(contenu), alteree)).corps['code']).toBe('CONFIG_SIGNATURE_INVALID');
+    expect(await creer()).toEqual({ statut: 422, code: 'EXTENSION_NOT_AUTHORIZED' });
+    // Bien signée : chargée (empreinte recalculée), sans créer d'extension ; rechargée : idempotent.
+    const ok = await charger('sa1', LISTE.signer(contenu));
+    expect(ok.statut).toBe(200);
+    expect(ok.corps['extensions']).toEqual([...AUTORISEES, nom]);
+    expect((await b.pool.query('SELECT 1 FROM extensions WHERE nom = $1', [nom])).rowCount).toBe(0);
+    expect((await charger('sa1', LISTE.signer(contenu))).corps['empreinte']).toBe(ok.corps['empreinte']);
+    const audits = await b.pool.query(
+      "SELECT 1 FROM journal_audit WHERE action = 'extension.liste_chargee' AND apres->>'empreinte' = $1",
+      [ok.corps['empreinte']],
+    );
+    expect(audits.rowCount).toBe(1);
+    expect((await creer()).statut).toBe(201);
   });
 
   it('DNS-02 et D1 : le super-administrateur crée une extension ; collision publique 422, doublon 409', async () => {
@@ -508,6 +547,7 @@ describe('ADM-01 — matrice rôles × routes de la plateforme, éprouvée contr
     'POST /api/v1/deconnexion': 'session.gerer',
     'GET /api/v1/extensions': 'extension.lire',
     'POST /api/v1/extensions': 'extension.gerer',
+    'POST /api/v1/extensions/configuration': 'extension.gerer',
     'GET /api/v1/organizations': 'organisation.lire',
     'POST /api/v1/organizations': 'organisation.creer',
     'POST /api/v1/organizations/:organisationId/actions/suspendre': 'organisation.suspendre',
