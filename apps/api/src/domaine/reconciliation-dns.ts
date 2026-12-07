@@ -91,7 +91,7 @@ export async function lireRegistre(c: Client): Promise<Map<string, NomRegistre[]
                      '[]'::jsonb) AS enregistrements
        FROM noms n
        JOIN extensions x ON x.id = n.extension_id AND x.etat = 'ACTIVE'
-       LEFT JOIN enregistrements_dns e ON e.nom_id = n.id
+       LEFT JOIN enregistrements_dns e ON e.nom_id = n.id AND e.desactive_le IS NULL
       WHERE n.etat = ANY($1::text[])
       GROUP BY x.nom, n.etiquette, n.etat
       ORDER BY x.nom, n.etiquette`,

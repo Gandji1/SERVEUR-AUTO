@@ -168,7 +168,50 @@ export async function changerNom(
     correlation: x.correlation,
   });
   await journaliser(c, x, n, evenement, r.etat, options.motif);
+  const detenteurChange = options.titulaireId !== undefined && options.titulaireId !== n.titulaire_id;
+  if (detenteurChange || r.etat !== n.etat)
+    await desactiverCnameVers(c, x, apres, detenteurChange ? 'CIBLE_DETENTEUR' : 'CIBLE_ETAT');
   return apres;
+}
+
+/**
+ * E-15 §3 : les CNAME d'AUTRES noms qui visent ce nom (ou l'un de ses sous-domaines) sont désactivés — retirés
+ * de la zone publiée — et le propriétaire de chacun est averti par un événement sur son nom.
+ */
+async function desactiverCnameVers(
+  c: Client,
+  x: Contexte,
+  cible: Nom,
+  motif: 'CIBLE_ETAT' | 'CIBLE_DETENTEUR',
+): Promise<void> {
+  const d = await c.query<{ nom_id: string; sous_domaine: string; valeur: string }>(
+    `WITH f AS (SELECT n.etiquette || '.' || x.nom AS fqdn FROM noms n JOIN extensions x ON x.id = n.extension_id
+                 WHERE n.id = $1)
+     UPDATE enregistrements_dns e SET desactive_le = now(), motif_desactivation = $2, version = e.version + 1
+       FROM f
+      WHERE e.type = 'CNAME' AND e.desactive_le IS NULL AND e.nom_id <> $1
+        AND (rtrim(lower(e.valeur), '.') = f.fqdn OR right(rtrim(lower(e.valeur), '.'), length(f.fqdn) + 1) = '.' || f.fqdn)
+     RETURNING e.nom_id, e.sous_domaine, e.valeur`,
+    [cible.id, motif],
+  );
+  const parNom = new Map<string, { sousDomaine: string; valeur: string }[]>();
+  for (const l of d.rows)
+    parNom.set(l.nom_id, [...(parNom.get(l.nom_id) ?? []), { sousDomaine: l.sous_domaine, valeur: l.valeur }]);
+  for (const [nomId, desactives] of parNom) {
+    const v = await c.query<{ version: string }>(
+      'UPDATE noms SET version = version + 1 WHERE id = $1 RETURNING version',
+      [nomId],
+    );
+    await enregistrerEvenement(c, {
+      agregatType: 'nom',
+      agregatId: nomId,
+      version: Number(v.rows[0]?.version),
+      type: 'nom.cname_desactive',
+      donnees: { motif, cibleId: cible.id, enregistrements: desactives },
+      correlation: x.correlation,
+    });
+    await auditer(c, { auteur: x.auteur, action: 'nom.cname_desactive', ressource: `nom/${nomId}` });
+  }
 }
 
 /** DNS-04 : attribution — le nom passe au titulaire, et sa génération change (E-15). */

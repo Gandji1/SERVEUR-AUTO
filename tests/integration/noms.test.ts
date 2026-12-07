@@ -28,6 +28,7 @@ import {
 } from '../../apps/api/src/domaine/noms.js';
 import { creerOrganisation, type Contexte } from '../../apps/api/src/domaine/organisations.js';
 import { politiqueSortie } from '../../apps/api/src/http/sortie.js';
+import { lireRegistre } from '../../apps/api/src/domaine/reconciliation-dns.js';
 
 /** E-14 : plages publiques déclarées du MOA (exemple d'essai) ; plages internes de la grappe et de la gestion. */
 const PLAGES = {
@@ -605,5 +606,93 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
       }
     }
     expect(fautifs).toEqual([]);
+  });
+});
+
+describe('E-15 et DNS-04 — reprise d’un nom : CNAME d’autrui, suspension, suppression, abus', () => {
+  const nomActif = async (titulaire: string): Promise<Nom> => {
+    const n = await transaction(pool, (c) => reserver(c, ctx(), etiquette(), extensionId));
+    return transaction(pool, (c) => attribuer(c, ctx(), n.id, titulaire));
+  };
+  const extension = async (): Promise<string> =>
+    (await pool.query<{ nom: string }>('SELECT nom FROM extensions WHERE id = $1', [extensionId])).rows[0]?.nom ?? '';
+  const cname = (titulaire: string, nomId: string, sousDomaine: string, valeur: string): Promise<unknown> =>
+    transaction(pool, (c) =>
+      ajouterEnregistrement(c, ctx(), titulaire, { nomId, sousDomaine, type: 'CNAME', valeur }, PLAGES),
+    );
+  const etatCname = async (nomId: string): Promise<Record<string, string | null>> =>
+    Object.fromEntries(
+      (
+        await pool.query<{ sous_domaine: string; motif_desactivation: string | null }>(
+          "SELECT sous_domaine, motif_desactivation FROM enregistrements_dns WHERE nom_id = $1 AND type = 'CNAME'",
+          [nomId],
+        )
+      ).rows.map((r) => [r.sous_domaine, r.motif_desactivation]),
+    );
+
+  it('DNS-04 et DNS-07 (E-15 §3) : les CNAME d’autrui qui visent un nom sont désactivés quand il change d’état ou de détenteur ; leur propriétaire est averti', async () => {
+    const ext = await extension();
+    const autre = await transaction(pool, (c) =>
+      creerOrganisation(c, ctx(), `o${randomBytes(5).toString('hex')}`, 'Org B'),
+    );
+    const source = await nomActif(titulaireId);
+    const cible = await nomActif(autre);
+    const cible2 = await nomActif(autre);
+    const fqdn = `${cible.etiquette}.${ext}`;
+    await cname(titulaireId, source.id, 'www', `${fqdn}.`);
+    await cname(titulaireId, source.id, 'api', `x.${fqdn}`);
+    await cname(titulaireId, source.id, 'non', `pas${fqdn}`);
+    await cname(titulaireId, source.id, 'deux', `${cible2.etiquette}.${ext}`);
+    // Renouvellement : ni changement d'état ni de détenteur — rien n'est désactivé.
+    await transaction(pool, (c) => renouveler(c, ctx(), cible.id));
+    expect(await etatCname(source.id)).toEqual({ www: null, api: null, non: null, deux: null });
+    // Changement d'état de la cible (suspension) : les CNAME qui la visent, et seulement eux, sont désactivés.
+    await transaction(pool, (c) => changerNom(c, ctx(), cible.id, 'suspendre'));
+    expect(await etatCname(source.id)).toEqual({ www: 'CIBLE_ETAT', api: 'CIBLE_ETAT', non: null, deux: null });
+    // Changement de détenteur (transfert d'office) de l'autre cible.
+    await transaction(pool, (c) =>
+      transfererDOffice(c, ctx(), cible2.id, titulaireId, 'décision de justice du 2026-12-06', 'super_administrateur'),
+    );
+    expect((await etatCname(source.id))['deux']).toBe('CIBLE_DETENTEUR');
+    // Le propriétaire est averti : un événement sur SON nom, qui dit quoi et pourquoi.
+    const ev = await pool.query<{
+      type: string;
+      donnees: { motif: string; enregistrements: { sousDomaine: string }[] };
+    }>(
+      "SELECT type, donnees FROM evenements_sortants WHERE agregat_id = $1 AND type = 'nom.cname_desactive' ORDER BY id",
+      [source.id],
+    );
+    expect(ev.rows.map((r) => [r.donnees.motif, r.donnees.enregistrements.map((e) => e.sousDomaine).sort()])).toEqual([
+      ['CIBLE_ETAT', ['api', 'www']],
+      ['CIBLE_DETENTEUR', ['deux']],
+    ]);
+    // La zone publiée n'en contient plus aucun.
+    const publies = (await transaction(pool, (c) => lireRegistre(c)))
+      .get(ext)
+      ?.find((n) => n.etiquette === source.etiquette);
+    expect(publies?.enregistrements.map((e) => e.sousDomaine)).toEqual(['non']);
+  });
+
+  it('DNS-04 : suspension puis réactivation ; suppression ; suppression pour abus bloquée 12 mois', async () => {
+    const n = await nomActif(titulaireId);
+    expect((await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'suspendre'))).etat).toBe('SUSPENDU');
+    expect((await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'reactiver'))).etat).toBe('ACTIF');
+    const s = await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'supprimer'));
+    expect(s.etat).toBe('RETENTION');
+    // Supprimé : il n'est pas disponible pour un autre (rétention puis quarantaine).
+    expect(await transaction(pool, (c) => disponible(c, n.etiquette, extensionId))).toBe(false);
+    const a = await nomActif(titulaireId);
+    const b2 = await transaction(pool, (c) => changerNom(c, ctx(), a.id, 'supprimer_pour_abus'));
+    expect(b2.etat).toBe('BLOQUE');
+    const mois = await pool.query<{ m: string }>(
+      'SELECT round(extract(epoch FROM (echeance - now())) / 86400 / 30.44) AS m FROM noms WHERE id = $1',
+      [a.id],
+    );
+    expect(Number(mois.rows[0]?.m)).toBe(12);
+    expect(await transaction(pool, (c) => disponible(c, a.etiquette, extensionId))).toBe(false);
+    // Un nom bloqué ne se réactive pas.
+    await expect(transaction(pool, (c) => changerNom(c, ctx(), a.id, 'reactiver'))).rejects.toMatchObject({
+      code: 'TRANSITION_FORBIDDEN',
+    });
   });
 });
