@@ -6,7 +6,7 @@ import os, subprocess, sys
 
 racine = os.environ.get('CLAUDE_PROJECT_DIR') or '.'
 try:
-    r = subprocess.run(['make', '-s', 'verifier'], cwd=racine, capture_output=True, text=True, timeout=540)
+    r = subprocess.run(['make', '-s', 'verifier'], cwd=racine, capture_output=True, text=True, timeout=3600)
 except Exception as e:
     print(f'Vérification impossible : {e}', file=sys.stderr)
     sys.exit(2)

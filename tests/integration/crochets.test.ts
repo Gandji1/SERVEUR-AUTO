@@ -16,6 +16,7 @@ import WebSocket from 'ws';
 import {
   ABANDONS_AVANT_DESACTIVATION,
   DELAIS_S,
+  jitter,
   livrerCrochets,
   planifierLivraisons,
   TENTATIVES_MAX,
@@ -184,6 +185,20 @@ const livraisonDe = async (crochet: string) =>
       [crochet],
     )
   ).rows;
+
+describe('API-06 — délai de reprise', () => {
+  it('API-06 : la gigue reste dans ±10 % du délai prévu et varie aussi pour les petits délais', () => {
+    for (const d of DELAIS_S) {
+      const tirages = Array.from({ length: 2000 }, () => jitter(d));
+      for (const t of tirages) {
+        expect(t).toBeGreaterThanOrEqual(d * 0.9);
+        expect(t).toBeLessThanOrEqual(d * 1.1);
+      }
+      // Arrondie à la seconde, la gigue d'un délai de 5 s ne prenait que deux valeurs (5 et 6).
+      expect(new Set(tirages).size).toBeGreaterThan(50);
+    }
+  });
+});
 
 describe('API-06 — crochets sortants signés', () => {
   it('API-06 : essai de bout en bout — 202, tâche, événement, remise signée vérifiable par le destinataire', async () => {

@@ -191,10 +191,12 @@ describe('ADM-02 et E-31 — second facteur obligatoire (clé de sécurité), pa
     expect(await page.locator('#registerWebAuthn').count()).toBe(0);
     await page.fill('#codeInvitation', codeInvitation);
     await page.click('#kc-login');
-    await page.waitForSelector('#registerWebAuthn', { timeout: 20_000 });
+    await page.waitForSelector('#registerWebAuthn', { timeout: 60_000 });
     await page.click('#registerWebAuthn');
+    // Sous la charge de la porte complète, Keycloak met plus de 20 s à enregistrer la clé et à générer les codes
+    // (constat du 2026-12-07 : échec en porte, 7/7 seul) : attente allongée, aucune assertion changée.
     // E-24 §2 : codes de secours à usage unique remis à l'enrôlement, affichés une seule fois.
-    await page.waitForSelector('#kc-recovery-codes-list', { timeout: 20_000 });
+    await page.waitForSelector('#kc-recovery-codes-list', { timeout: 60_000 });
     codes = (await page.locator('#kc-recovery-codes-list li').allInnerTexts()).map((c) =>
       c.replace(/^\d+:\s*/, '').trim(),
     );

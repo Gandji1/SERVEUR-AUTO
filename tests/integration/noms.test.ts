@@ -3,7 +3,7 @@
  * sous concurrence réelle (DNS-06), fonctions du cycle de vie (DNS-04), durées paramétrables et transitions
  * journalisées (DNS-05), et instance unique en écriture dans la région mère (CLU-02).
  */
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import type pg from 'pg';
@@ -11,11 +11,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MACHINES } from '../../contracts/src/index.js';
 import { transaction } from '../../apps/api/src/donnees/base.js';
 import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
+import { creerTache, transitionner } from '../../apps/api/src/domaine/taches.js';
 import {
   accepterTransfert,
   ajouterEnregistrement,
   attribuer,
-  chargerExtensions,
+  cloreRevue,
   demanderTransfert,
   transfererDOffice,
   TYPES_PLATEFORME,
@@ -27,7 +28,17 @@ import {
   type Nom,
 } from '../../apps/api/src/domaine/noms.js';
 import { creerOrganisation, type Contexte } from '../../apps/api/src/domaine/organisations.js';
+import { politiqueSortie } from '../../apps/api/src/http/sortie.js';
+import { lireRegistre } from '../../apps/api/src/domaine/reconciliation-dns.js';
+
+/** E-14 : plages publiques déclarées du MOA (exemple d'essai) ; plages internes de la grappe et de la gestion. */
+const PLAGES = {
+  publiquesMoa: ['41.79.0.0/16', '2c0f:f7a8::/32'],
+  refus: politiqueSortie(['10.70.0.0/16', '10.42.0.0/16']),
+};
 import { baseDeTest } from './base.js';
+import { clesDeConfiance } from '../../apps/api/src/domaine/configuration-signee.js';
+import { chargerListeExtensions } from '../../apps/api/src/domaine/extensions.js';
 
 let b: Awaited<ReturnType<typeof baseDeTest>>;
 let pool: pg.Pool;
@@ -72,10 +83,6 @@ beforeAll(async () => {
   });
   titulaireId = await transaction(pool, (c) =>
     creerOrganisation(c, ctx(), `o${randomBytes(5).toString('hex')}`, 'Org'),
-  );
-  // E-14 : plages publiques déclarées du MOA (table administrée) ; données d'essai.
-  await b.proprietaire.query(
-    "INSERT INTO plages_moa (plage, motif) VALUES ('100.1.2.0/24', 'essai'), ('2a10:1234::/32', 'essai')",
   );
 }, 180_000);
 afterAll(async () => {
@@ -124,10 +131,13 @@ describe('T2-01 — registre des noms', () => {
     expect(actif.etat).toBe('ACTIF');
     expect(actif.titulaire_id).toBe(titulaireId);
     expect(actif.generation, 'la génération doit changer à l’attribution (E-15)').toBe(1);
-    const avant = actif.echeance?.getTime() ?? 0;
+    // Échéance ramenée à 10 jours : le renouvellement la repousse d'une année entière (duree_active), pas d'un instant.
+    await b.proprietaire.query("UPDATE noms SET echeance = now() + interval '10 days' WHERE id = $1", [n.id]);
     const renouvele = await transaction(pool, (c) => renouveler(c, ctx(), n.id));
     expect(renouvele.etat).toBe('ACTIF');
-    expect((renouvele.echeance?.getTime() ?? 0) >= avant, 'le renouvellement repousse l’échéance').toBe(true);
+    const jours = ((renouvele.echeance?.getTime() ?? 0) - Date.now()) / 86_400_000;
+    expect(jours, 'le renouvellement repousse l’échéance d’une année').toBeGreaterThan(364);
+    expect(jours).toBeLessThan(367);
   });
 
   it('DNS-05 : les durées viennent des paramètres, et chaque transition est horodatée, attribuée et journalisée', async () => {
@@ -269,22 +279,28 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
     const n = await actifPourTitulaire();
     const apex = await fqdnDe(n.id);
     const ajouts: [string, Record<string, unknown>][] = [
-      ['A', { sousDomaine: 'a', type: 'A', valeur: '100.1.2.11' }],
-      ['AAAA', { sousDomaine: 'b', type: 'AAAA', valeur: '2a10:1234::1' }],
+      ['A', { sousDomaine: 'a', type: 'A', valeur: '41.79.1.11' }],
+      ['AAAA', { sousDomaine: 'b', type: 'AAAA', valeur: '2c0f:f7a8:70::1' }],
       ['CNAME', { sousDomaine: 'c', type: 'CNAME', valeur: apex }],
       ['MX', { sousDomaine: '', type: 'MX', valeur: 'courriel.exemple.bni', priorite: 10 }],
       ['TXT', { sousDomaine: '', type: 'TXT', valeur: 'v=spf1 -all' }],
     ];
     for (const [nomType, e] of ajouts) {
       const r = await transaction(pool, (c) =>
-        ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, ...e } as never),
+        ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, ...e } as never, PLAGES),
       );
       expect(r.type, nomType).toBe(nomType);
     }
     for (const type of TYPES_PLATEFORME) {
       await expect(
         transaction(pool, (c) =>
-          ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, sousDomaine: 'z', type, valeur: 'x' } as never),
+          ajouterEnregistrement(
+            c,
+            ctx(),
+            titulaireId,
+            { nomId: n.id, sousDomaine: 'z', type, valeur: 'x' } as never,
+            PLAGES,
+          ),
         ),
       ).rejects.toMatchObject({ code: 'RECORD_TYPE_RESERVED' });
     }
@@ -295,53 +311,115 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
     const refus: [string, Record<string, unknown>][] = [
       ['adresse A invalide', { sousDomaine: 'x1', type: 'A', valeur: '999.1.1.1' }],
       ['adresse AAAA invalide', { sousDomaine: 'x2', type: 'AAAA', valeur: 'pas-une-adresse' }],
-      ['CNAME à l’apex', { sousDomaine: '', type: 'CNAME', valeur: `a.${await fqdnDe(n.id)}` }],
-      ['MX vers une adresse', { sousDomaine: 'x3', type: 'MX', valeur: '100.1.2.11', priorite: 10 }],
+      ['CNAME à l’apex', { sousDomaine: '', type: 'CNAME', valeur: 'ailleurs.exemple.bni' }],
+      ['MX vers une adresse', { sousDomaine: 'x3', type: 'MX', valeur: '41.79.1.11', priorite: 10 }],
       ['MX sans priorité', { sousDomaine: 'x4', type: 'MX', valeur: 'courriel.exemple.bni' }],
-      ['durée de vie trop courte', { sousDomaine: 'x5', type: 'A', valeur: '100.1.2.11', ttl: 10 }],
-      ['durée de vie trop longue', { sousDomaine: 'x6', type: 'A', valeur: '100.1.2.11', ttl: 90_000 }],
+      ['durée de vie trop courte', { sousDomaine: 'x5', type: 'A', valeur: '41.79.1.11', ttl: 10 }],
+      ['durée de vie trop longue', { sousDomaine: 'x6', type: 'A', valeur: '41.79.1.11', ttl: 90_000 }],
     ];
     for (const [quoi, e] of refus) {
       await expect(
-        transaction(pool, (c) => ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, ...e } as never)),
+        transaction(pool, (c) => ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, ...e } as never, PLAGES)),
         quoi,
       ).rejects.toMatchObject({ code: 'RECORD_INVALID', statut: 422 });
     }
+  });
+
+  it('DNS-09 et E-14 : un A/AAAA vers une adresse interne, réservée ou hors des plages du MOA est refusé', async () => {
+    const n = await actifPourTitulaire();
+    const refus: [string, string, string][] = [
+      ['grappe', 'A', '10.42.0.5'],
+      ['gestion', 'A', '10.70.1.11'],
+      ['boucle locale', 'A', '127.0.0.1'],
+      ['métadonnées de nuage', 'A', '169.254.169.254'],
+      ['privée', 'A', '192.168.1.1'],
+      ['publique hors MOA', 'A', '8.8.8.8'],
+      ['ULA', 'AAAA', 'fd70:5a1b:c3d4:70::1'],
+      ['IPv4 projetée interne', 'AAAA', '::ffff:10.70.1.11'],
+      ['IPv6 hors MOA', 'AAAA', '2001:4860:4860::8888'],
+    ];
+    for (const [quoi, type, valeur] of refus)
+      await expect(
+        transaction(pool, (c) =>
+          ajouterEnregistrement(
+            c,
+            ctx(),
+            titulaireId,
+            { nomId: n.id, sousDomaine: 'e14', type: type as 'A', valeur },
+            PLAGES,
+          ),
+        ),
+        quoi,
+      ).rejects.toMatchObject({ code: 'RECORD_INVALID', statut: 422 });
+    const ok = await transaction(pool, (c) =>
+      ajouterEnregistrement(
+        c,
+        ctx(),
+        titulaireId,
+        { nomId: n.id, sousDomaine: 'e14', type: 'A', valeur: '41.79.1.12' },
+        PLAGES,
+      ),
+    );
+    expect(ok.valeur).toBe('41.79.1.12');
   });
 
   it('DNS-09 : le CNAME est exclusif sur son sous-domaine, dans les deux sens', async () => {
     const n = await actifPourTitulaire();
     const cible = await fqdnDe(n.id);
     await transaction(pool, (c) =>
-      ajouterEnregistrement(c, ctx(), titulaireId, {
-        nomId: n.id,
-        sousDomaine: 'w',
-        type: 'CNAME',
-        valeur: cible,
-      }),
+      ajouterEnregistrement(
+        c,
+        ctx(),
+        titulaireId,
+        {
+          nomId: n.id,
+          sousDomaine: 'w',
+          type: 'CNAME',
+          valeur: cible,
+        },
+        PLAGES,
+      ),
     );
     await expect(
       transaction(pool, (c) =>
-        ajouterEnregistrement(c, ctx(), titulaireId, {
-          nomId: n.id,
-          sousDomaine: 'w',
-          type: 'A',
-          valeur: '100.1.2.11',
-        }),
+        ajouterEnregistrement(
+          c,
+          ctx(),
+          titulaireId,
+          {
+            nomId: n.id,
+            sousDomaine: 'w',
+            type: 'A',
+            valeur: '41.79.1.11',
+          },
+          PLAGES,
+        ),
       ),
     ).rejects.toMatchObject({ code: 'RECORD_INVALID' });
     const m = await actifPourTitulaire();
     await transaction(pool, (c) =>
-      ajouterEnregistrement(c, ctx(), titulaireId, { nomId: m.id, sousDomaine: 'w', type: 'A', valeur: '100.1.2.11' }),
+      ajouterEnregistrement(
+        c,
+        ctx(),
+        titulaireId,
+        { nomId: m.id, sousDomaine: 'w', type: 'A', valeur: '41.79.1.11' },
+        PLAGES,
+      ),
     );
     await expect(
       transaction(pool, (c) =>
-        ajouterEnregistrement(c, ctx(), titulaireId, {
-          nomId: m.id,
-          sousDomaine: 'w',
-          type: 'CNAME',
-          valeur: cible,
-        }),
+        ajouterEnregistrement(
+          c,
+          ctx(),
+          titulaireId,
+          {
+            nomId: m.id,
+            sousDomaine: 'w',
+            type: 'CNAME',
+            valeur: cible,
+          },
+          PLAGES,
+        ),
       ),
     ).rejects.toMatchObject({ code: 'RECORD_INVALID' });
   });
@@ -355,14 +433,46 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
     const fqdn = `boucle.${x.rows[0]?.nom ?? ''}`;
     await expect(
       transaction(pool, (c) =>
-        ajouterEnregistrement(c, ctx(), titulaireId, {
-          nomId: n.id,
-          sousDomaine: 'boucle',
-          type: 'CNAME',
-          valeur: fqdn,
-        }),
+        ajouterEnregistrement(
+          c,
+          ctx(),
+          titulaireId,
+          {
+            nomId: n.id,
+            sousDomaine: 'boucle',
+            type: 'CNAME',
+            valeur: fqdn,
+          },
+          PLAGES,
+        ),
       ),
     ).rejects.toMatchObject({ code: 'RECORD_INVALID' });
+  });
+
+  it('DNS-09 : aucune boucle, quelle qu’en soit la longueur — a → b → c → a est refusé, la chaîne ouverte est admise', async () => {
+    const n = await actifPourTitulaire();
+    const x = await pool.query<{ nom: string }>(
+      'SELECT n.etiquette || $2 || x.nom AS nom FROM noms n JOIN extensions x ON x.id = n.extension_id WHERE n.id = $1',
+      [n.id, '.'],
+    );
+    const base = x.rows[0]?.nom ?? '';
+    const cname = (sousDomaine: string, cible: string): Promise<unknown> =>
+      transaction(pool, (c) =>
+        ajouterEnregistrement(
+          c,
+          ctx(),
+          titulaireId,
+          { nomId: n.id, sousDomaine, type: 'CNAME', valeur: `${cible}.${base}` },
+          PLAGES,
+        ),
+      );
+    // Chaîne ouverte a → b → c : admise (c ne porte encore rien).
+    await cname('a', 'b');
+    await cname('b', 'c');
+    // Fermer la chaîne en trois maillons : refusé. Le contrôle d'avant ne voyait que les cycles à un ou deux.
+    await expect(cname('c', 'a')).rejects.toMatchObject({ code: 'RECORD_INVALID' });
+    // Témoin : prolonger la chaîne sans la fermer reste admis.
+    await cname('c', 'd');
   });
 
   it('DNS-09 : un locataire n’écrit que sous SES noms', async () => {
@@ -372,62 +482,59 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
     const n = await actifPourTitulaire();
     await expect(
       transaction(pool, (c) =>
-        ajouterEnregistrement(c, ctx(), autre, { nomId: n.id, sousDomaine: 'vol', type: 'A', valeur: '100.1.2.11' }),
+        ajouterEnregistrement(
+          c,
+          ctx(),
+          autre,
+          { nomId: n.id, sousDomaine: 'vol', type: 'A', valeur: '41.79.1.11' },
+          PLAGES,
+        ),
       ),
     ).rejects.toMatchObject({ code: 'NAME_NOT_OWNED', statut: 403 });
   });
 
-  it('DNS-09 (E-14) : A/AAAA bornés aux plages du MOA — internes, réservées, métadonnées et apex refusés', async () => {
+  it('DNS-09 (E-14 §2) : apex géré par la plateforme ; la BASE refuse aussi une adresse fausse, sans le domaine', async () => {
     const n = await actifPourTitulaire();
-    const refus: [string, string, string][] = [
-      ['boucle locale', 'A', '127.0.0.1'],
-      ['grappe (10.x)', 'A', '10.70.1.11'],
-      ['métadonnées de nuage', 'A', '169.254.169.254'],
-      ['privée', 'A', '192.168.1.1'],
-      ['partagée opérateur', 'A', '100.64.0.1'],
-      ['documentation', 'A', '198.51.100.7'],
-      ['publique non déclarée', 'A', '100.1.3.1'],
-      ['IPv6 boucle', 'AAAA', '::1'],
-      ['IPv6 locale unique (plateforme)', 'AAAA', 'fd70:5a1b:c3d4:70::1'],
-      ['IPv6 non déclarée', 'AAAA', '2a11::1'],
-      ['IPv6 invalide (base)', 'AAAA', '::::'],
-      ['IPv4 dans un AAAA', 'AAAA', '100.1.2.9'],
-    ];
-    for (const [quoi, type, valeur] of refus)
+    // L'apex est géré par la plateforme, même vers une plage déclarée du MOA.
+    for (const [type, valeur] of [
+      ['A', '41.79.1.9'],
+      ['AAAA', '2c0f:f7a8::9'],
+    ] as const)
       await expect(
-        transaction(pool, (c) =>
-          ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, sousDomaine: 'r', type: type as 'A', valeur }),
-        ),
-        quoi,
-      ).rejects.toMatchObject({ code: 'RECORD_INVALID' });
-    // Insertion directe, sans le domaine : la BASE refuse aussi.
-    await expect(
-      pool.query(
-        "INSERT INTO enregistrements_dns (nom_id, sous_domaine, type, valeur) VALUES ($1, 'd', 'A', '169.254.169.254')",
-        [n.id],
-      ),
-    ).rejects.toMatchObject({ code: '23000' });
-    // L'apex est géré par la plateforme, même vers une plage déclarée.
-    await expect(
-      transaction(pool, (c) =>
-        ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, type: 'A', valeur: '100.1.2.9' }),
-      ),
-    ).rejects.toMatchObject({ code: 'RECORD_INVALID' });
-    // Une plage déclarée du MOA est admise.
-    await transaction(pool, (c) =>
-      ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, sousDomaine: 'ok', type: 'A', valeur: '100.1.2.9' }),
-    );
+        transaction(pool, (c) => ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, type, valeur }, PLAGES)),
+        `${type} à l’apex`,
+      ).rejects.toMatchObject({ code: 'RECORD_INVALID', statut: 422 });
+    // Insertion directe, sans le domaine (écriture qui contournerait le code) : la base refuse l'apex, une
+    // adresse de la mauvaise famille, un réseau au lieu d'une adresse, une valeur qui n'est pas une adresse.
+    const direct = (sous: string, type: string, valeur: string): Promise<unknown> =>
+      pool.query('INSERT INTO enregistrements_dns (nom_id, sous_domaine, type, valeur) VALUES ($1, $2, $3, $4)', [
+        n.id,
+        sous,
+        type,
+        valeur,
+      ]);
+    for (const [quoi, sous, type, valeur] of [
+      ['apex', '', 'A', '41.79.1.9'],
+      ['IPv4 dans un AAAA', 'd1', 'AAAA', '41.79.1.9'],
+      ['IPv6 dans un A', 'd2', 'A', '2c0f:f7a8::9'],
+      ['réseau', 'd3', 'A', '41.79.1.0/24'],
+      ['pas une adresse', 'd4', 'AAAA', '::::'],
+    ] as const)
+      await expect(direct(sous, type, valeur), quoi).rejects.toSatisfy(
+        (e: { code?: string }) => e.code === '23000' || e.code === '23514',
+      );
+    await expect(direct('d5', 'A', '41.79.1.9')).resolves.toBeDefined();
   });
 
   it('DNS-09 (E-21, E-18) : « _ » réservé au TXT ; _acme-challenge réservé à la plateforme', async () => {
     const n = await actifPourTitulaire();
     const ajout = (sousDomaine: string, type: 'A' | 'TXT', valeur: string): Promise<unknown> =>
       transaction(pool, (c) =>
-        ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, sousDomaine, type, valeur }),
+        ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, sousDomaine, type, valeur }, PLAGES),
       );
     await expect(ajout('_acme-challenge', 'TXT', 'jeton')).rejects.toMatchObject({ code: 'RECORD_INVALID' });
     await expect(ajout('_acme-challenge.www', 'TXT', 'jeton')).rejects.toMatchObject({ code: 'RECORD_INVALID' });
-    await expect(ajout('_service', 'A', '100.1.2.9')).rejects.toMatchObject({ code: 'RECORD_INVALID' });
+    await expect(ajout('_service', 'A', '41.79.1.9')).rejects.toMatchObject({ code: 'RECORD_INVALID' });
     await expect(ajout('_dmarc', 'TXT', 'v=DMARC1; p=reject')).resolves.toBeDefined();
   });
 
@@ -440,7 +547,7 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
     const etranger = await actifPourTitulaire(autre);
     const cname = (sousDomaine: string, valeur: string): Promise<unknown> =>
       transaction(pool, (c) =>
-        ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, sousDomaine, type: 'CNAME', valeur }),
+        ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, sousDomaine, type: 'CNAME', valeur }, PLAGES),
       );
     await expect(cname('x', 'exemple.com'), 'hors écosystème').rejects.toMatchObject({ code: 'RECORD_INVALID' });
     await expect(cname('y', await fqdnDe(etranger.id)), 'autre organisation').rejects.toMatchObject({
@@ -459,13 +566,19 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
     const r = await Promise.allSettled(
       Array.from({ length: 1000 }, (_, i) =>
         transaction(pool, (c) =>
-          ajouterEnregistrement(c, ctx(), titulaireId, {
-            nomId: n.id,
-            sousDomaine: 'course',
-            ...(i % 2 === 0
-              ? { type: 'CNAME' as const, valeur: apex }
-              : { type: 'A' as const, valeur: `100.1.2.${String(1 + (i % 200))}` }),
-          }),
+          ajouterEnregistrement(
+            c,
+            ctx(),
+            titulaireId,
+            {
+              nomId: n.id,
+              sousDomaine: 'course',
+              ...(i % 2 === 0
+                ? { type: 'CNAME' as const, valeur: apex }
+                : { type: 'A' as const, valeur: `41.79.1.${String(1 + (i % 200))}` }),
+            },
+            PLAGES,
+          ),
         ),
       ),
     );
@@ -487,7 +600,13 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
   it('DNS-09 : un enregistrement supprimé disparaît vraiment (aucun déclencheur ne l’annule en silence)', async () => {
     const n = await actifPourTitulaire();
     const e = await transaction(pool, (c) =>
-      ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n.id, sousDomaine: 'sup', type: 'TXT', valeur: 'v' }),
+      ajouterEnregistrement(
+        c,
+        ctx(),
+        titulaireId,
+        { nomId: n.id, sousDomaine: 'sup', type: 'TXT', valeur: 'v' },
+        PLAGES,
+      ),
     );
     const d = await pool.query('DELETE FROM enregistrements_dns WHERE id = $1', [e.id]);
     expect(d.rowCount).toBe(1);
@@ -500,22 +619,34 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
     try {
       for (const s of ['q1', 'q2']) {
         await transaction(pool, (c) =>
-          ajouterEnregistrement(c, ctx(), titulaireId, {
-            nomId: n.id,
-            sousDomaine: s,
-            type: 'A',
-            valeur: '100.1.2.11',
-          }),
+          ajouterEnregistrement(
+            c,
+            ctx(),
+            titulaireId,
+            {
+              nomId: n.id,
+              sousDomaine: s,
+              type: 'A',
+              valeur: '41.79.1.11',
+            },
+            PLAGES,
+          ),
         );
       }
       await expect(
         transaction(pool, (c) =>
-          ajouterEnregistrement(c, ctx(), titulaireId, {
-            nomId: n.id,
-            sousDomaine: 'q3',
-            type: 'A',
-            valeur: '100.1.2.11',
-          }),
+          ajouterEnregistrement(
+            c,
+            ctx(),
+            titulaireId,
+            {
+              nomId: n.id,
+              sousDomaine: 'q3',
+              type: 'A',
+              valeur: '41.79.1.11',
+            },
+            PLAGES,
+          ),
         ),
       ).rejects.toMatchObject({ code: 'RECORD_INVALID' });
     } finally {
@@ -526,13 +657,19 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
   it('DNS-10 : un MX est un enregistrement, pas une boîte — aucune messagerie n’est créée', async () => {
     const n = await actifPourTitulaire();
     await transaction(pool, (c) =>
-      ajouterEnregistrement(c, ctx(), titulaireId, {
-        nomId: n.id,
-        sousDomaine: '',
-        type: 'MX',
-        valeur: 'relais.exemple.bni',
-        priorite: 10,
-      }),
+      ajouterEnregistrement(
+        c,
+        ctx(),
+        titulaireId,
+        {
+          nomId: n.id,
+          sousDomaine: '',
+          type: 'MX',
+          valeur: 'relais.exemple.bni',
+          priorite: 10,
+        },
+        PLAGES,
+      ),
     );
     // Le registre ne porte aucune table de boîtes : l'hébergement de courriel est hors périmètre (§2.3).
     const tables = await pool.query<{ t: string }>(
@@ -592,27 +729,66 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
     expect(t.rows[0]).toEqual({ etat: 'OFFICE', motif: 'décision de justice du 2026-12-02' });
   });
 
-  it('DNS-01 : la liste des extensions est chargée depuis une configuration, et une configuration altérée est refusée', async () => {
-    const creePar =
-      (await pool.query<{ id: string }>('SELECT cree_par AS id FROM extensions LIMIT 1')).rows[0]?.id ?? '';
+  it('DNS-01 : la liste des extensions n’est acceptée que signée par une clé de confiance ; rotation possible', async () => {
+    // Clés d'essai générées à la volée (jamais stockées) : l'actuelle, la suivante (rotation), une étrangère.
+    const paire = (): { pub: string; priv: KeyObject } => {
+      const k = generateKeyPairSync('ed25519');
+      return { pub: k.publicKey.export({ type: 'spki', format: 'pem' }), priv: k.privateKey };
+    };
+    const [actuelle, suivante, etrangere] = [paire(), paire(), paire()];
+    const confiance = clesDeConfiance([actuelle.pub, suivante.pub]);
+    const signer = (contenu: Buffer, priv: KeyObject): string => sign(null, contenu, priv).toString('base64');
     const extensions = [`y${randomBytes(4).toString('hex')}`, `y${randomBytes(4).toString('hex')}`];
-    await expect(
-      transaction(pool, (c) =>
-        chargerExtensions(
-          c,
-          ctx(),
-          { extensions, empreinte: 'a'.repeat(64), empreinteAttendue: 'b'.repeat(64) },
-          creePar,
-        ),
-      ),
-    ).rejects.toMatchObject({ code: 'CONFIG_FINGERPRINT_MISMATCH' });
-    const empreinte = createHash('sha256').update(extensions.join('\n')).digest('hex');
-    const n = await transaction(pool, (c) =>
-      chargerExtensions(c, ctx(), { extensions, empreinte, empreinteAttendue: empreinte }, creePar),
+    const contenu = Buffer.from(JSON.stringify({ version: 1, extensions }));
+    const charger = (c: Buffer, signature: string): Promise<{ empreinte: string; extensions: readonly string[] }> =>
+      transaction(pool, (t) => chargerListeExtensions(t, ctx(), { contenu: c, signature, cles: confiance }));
+    const tracee = async (): Promise<{ empreinte: string; extensions: string[] } | undefined> =>
+      (
+        await pool.query<{ empreinte: string; extensions: string[] }>(
+          'SELECT empreinte, extensions FROM configuration_extensions',
+        )
+      ).rows[0];
+    const avant = await tracee();
+    // Liste altérée APRÈS signature (une extension ajoutée) : refusée, même si l'appelant fournit sa nouvelle empreinte.
+    const alteree = Buffer.from(JSON.stringify({ version: 1, extensions: [...extensions, 'zzpirate'] }));
+    await expect(charger(alteree, signer(contenu, actuelle.priv))).rejects.toMatchObject({
+      code: 'CONFIG_SIGNATURE_INVALID',
+    });
+    // Signée par une clé hors de la liste de confiance : refusée. Signature absente ou mal formée : refusée.
+    await expect(charger(contenu, signer(contenu, etrangere.priv))).rejects.toMatchObject({
+      code: 'CONFIG_SIGNATURE_INVALID',
+    });
+    await expect(charger(contenu, '')).rejects.toMatchObject({ code: 'CONFIG_SIGNATURE_INVALID' });
+    // Bien signée mais mal formée (étiquette invalide, champ inconnu) : refusée.
+    for (const doc of [
+      { version: 1, extensions: ['Pas-Valide!'] },
+      { version: 1, extensions, autre: true },
+      { version: 2, extensions },
+    ]) {
+      const c = Buffer.from(JSON.stringify(doc));
+      await expect(charger(c, signer(c, actuelle.priv))).rejects.toMatchObject({ code: 'CONFIG_INVALID' });
+    }
+    // Aucun refus n'a changé la liste tracée.
+    expect(await tracee()).toEqual(avant);
+    // Signée par la clé SUIVANTE (rotation) : acceptée ; l'empreinte tracée est recalculée sur les octets reçus.
+    const empreinte = createHash('sha256').update(contenu).digest('hex');
+    expect(await charger(contenu, signer(contenu, suivante.priv))).toEqual({ empreinte, extensions });
+    expect(await tracee()).toEqual({ empreinte, extensions });
+    // D34 : le chargement autorise, il ne crée rien — la création reste l'unique voie (creerExtension).
+    expect((await pool.query('SELECT 1 FROM extensions WHERE nom = ANY($1)', [extensions])).rowCount).toBe(0);
+    // Rechargée par la clé actuelle : idempotent (INV-07), un seul acte d'audit pour cette empreinte.
+    expect(await charger(contenu, signer(contenu, actuelle.priv))).toEqual({ empreinte, extensions });
+    const audits = await pool.query(
+      "SELECT 1 FROM journal_audit WHERE action = 'extension.liste_chargee' AND apres->>'empreinte' = $1",
+      [empreinte],
     );
-    expect(n).toBe(2);
-    const trace = await pool.query<{ empreinte: string }>('SELECT empreinte FROM configuration_extensions');
-    expect(trace.rows[0]?.empreinte).toBe(empreinte);
+    expect(audits.rowCount).toBe(1);
+  });
+
+  it('DNS-01 : une clé de confiance qui n’est pas Ed25519 est refusée', () => {
+    const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ type: 'spki', format: 'pem' });
+    expect(() => clesDeConfiance([rsa])).toThrow('Ed25519');
+    expect(() => clesDeConfiance([])).toThrow('aucune clé');
   });
 
   it('DNS-01 : aucune extension n’est codée en dur dans le produit', () => {
@@ -641,5 +817,364 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
       }
     }
     expect(fautifs).toEqual([]);
+  });
+});
+
+describe('E-15 et DNS-04 — reprise d’un nom : CNAME d’autrui, suspension, suppression, abus', () => {
+  const nomActif = async (titulaire: string): Promise<Nom> => {
+    const n = await transaction(pool, (c) => reserver(c, ctx(), etiquette(), extensionId));
+    return transaction(pool, (c) => attribuer(c, ctx(), n.id, titulaire));
+  };
+  const extension = async (): Promise<string> =>
+    (await pool.query<{ nom: string }>('SELECT nom FROM extensions WHERE id = $1', [extensionId])).rows[0]?.nom ?? '';
+  const cname = (titulaire: string, nomId: string, sousDomaine: string, valeur: string): Promise<unknown> =>
+    transaction(pool, (c) =>
+      ajouterEnregistrement(c, ctx(), titulaire, { nomId, sousDomaine, type: 'CNAME', valeur }, PLAGES),
+    );
+  const etatCname = async (nomId: string): Promise<Record<string, string | null>> =>
+    Object.fromEntries(
+      (
+        await pool.query<{ sous_domaine: string; motif_desactivation: string | null }>(
+          "SELECT sous_domaine, motif_desactivation FROM enregistrements_dns WHERE nom_id = $1 AND type = 'CNAME'",
+          [nomId],
+        )
+      ).rows.map((r) => [r.sous_domaine, r.motif_desactivation]),
+    );
+
+  it('DNS-04 et DNS-07 (E-15 §3) : les CNAME d’autrui qui visent un nom sont désactivés quand il change d’état ou de détenteur ; leur propriétaire est averti', async () => {
+    const ext = await extension();
+    const autre = await transaction(pool, (c) =>
+      creerOrganisation(c, ctx(), `o${randomBytes(5).toString('hex')}`, 'Org B'),
+    );
+    // E-14 §3 : un CNAME n'est ÉCRIT que vers un nom de la même organisation ; il devient « d'autrui » quand sa
+    // cible change de détenteur. Les cibles appartiennent donc d'abord au titulaire de la source.
+    const source = await nomActif(titulaireId);
+    const cible = await nomActif(titulaireId);
+    const cible2 = await nomActif(titulaireId);
+    // Nom dont l'étiquette prolonge celle de la cible : jamais confondu avec elle (comparaison exacte).
+    const voisin = await transaction(pool, (c) => reserver(c, ctx(), `pas${cible.etiquette}`, extensionId));
+    await transaction(pool, (c) => attribuer(c, ctx(), voisin.id, titulaireId));
+    const fqdn = `${cible.etiquette}.${ext}`;
+    await cname(titulaireId, source.id, 'www', `${fqdn}.`);
+    await cname(titulaireId, source.id, 'api', `x.${fqdn}`);
+    await cname(titulaireId, source.id, 'non', `pas${fqdn}`);
+    await cname(titulaireId, source.id, 'deux', `${cible2.etiquette}.${ext}`);
+    // D36 : renouvellement, et demande de transfert (le nom résout encore) — rien n'est désactivé.
+    await transaction(pool, (c) => renouveler(c, ctx(), cible.id));
+    const demande = await transaction(pool, (c) => demanderTransfert(c, ctx(), cible.id, titulaireId, autre));
+    expect(demande).toBeTruthy();
+    expect((await pool.query<{ etat: string }>('SELECT etat FROM noms WHERE id = $1', [cible.id])).rows[0]?.etat).toBe(
+      'TRANSFERT_EN_ATTENTE',
+    );
+    expect(await etatCname(source.id)).toEqual({ www: null, api: null, non: null, deux: null });
+    await transaction(pool, (c) => changerNom(c, ctx(), cible.id, 'refuser_transfert'));
+    // Suspension : le nom ne résout plus pour son détenteur — les CNAME qui le visent, et eux seuls, sont désactivés.
+    await transaction(pool, (c) => changerNom(c, ctx(), cible.id, 'suspendre'));
+    expect(await etatCname(source.id)).toEqual({ www: 'CIBLE_ETAT', api: 'CIBLE_ETAT', non: null, deux: null });
+    // Réactivation chez le même détenteur : ils sont rétablis.
+    await transaction(pool, (c) => changerNom(c, ctx(), cible.id, 'reactiver'));
+    expect(await etatCname(source.id)).toEqual({ www: null, api: null, non: null, deux: null });
+    // Nouveau détenteur (transfert d'office) : désactivé, et définitivement (pas de réactivation).
+    await transaction(pool, (c) =>
+      transfererDOffice(c, ctx(), cible2.id, autre, 'décision de justice du 2026-12-06', 'super_administrateur'),
+    );
+    expect((await etatCname(source.id))['deux']).toBe('CIBLE_DETENTEUR');
+    await transaction(pool, (c) => changerNom(c, ctx(), cible2.id, 'suspendre'));
+    await transaction(pool, (c) => changerNom(c, ctx(), cible2.id, 'reactiver'));
+    expect((await etatCname(source.id))['deux']).toBe('CIBLE_DETENTEUR');
+    // Le propriétaire est averti : un événement sur SON nom, qui dit quoi et pourquoi.
+    const ev = await pool.query<{
+      type: string;
+      donnees: { motif: string; enregistrements: { sousDomaine: string }[] };
+    }>("SELECT type, donnees FROM evenements_sortants WHERE agregat_id = $1 AND type LIKE 'nom.cname_%' ORDER BY id", [
+      source.id,
+    ]);
+    expect(
+      ev.rows.map((r) => [r.type, r.donnees.motif, r.donnees.enregistrements.map((e) => e.sousDomaine).sort()]),
+    ).toEqual([
+      ['nom.cname_desactive', 'CIBLE_ETAT', ['api', 'www']],
+      ['nom.cname_reactive', 'CIBLE_ETAT', ['api', 'www']],
+      ['nom.cname_desactive', 'CIBLE_DETENTEUR', ['deux']],
+    ]);
+    // La zone publiée n'en contient plus aucun.
+    const publies = (await transaction(pool, (c) => lireRegistre(c)))
+      .get(ext)
+      ?.find((n) => n.etiquette === source.etiquette);
+    expect(publies?.enregistrements.map((e) => e.sousDomaine).sort()).toEqual(['api', 'non', 'www']);
+  });
+
+  it('DNS-04 : suspension puis réactivation ; suppression ; suppression pour abus bloquée 12 mois', async () => {
+    const n = await nomActif(titulaireId);
+    expect((await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'suspendre'))).etat).toBe('SUSPENDU');
+    expect((await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'reactiver'))).etat).toBe('ACTIF');
+    const s = await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'supprimer'));
+    expect(s.etat).toBe('RETENTION');
+    // Supprimé : il n'est pas disponible pour un autre (rétention puis quarantaine).
+    expect(await transaction(pool, (c) => disponible(c, n.etiquette, extensionId))).toBe(false);
+    const a = await nomActif(titulaireId);
+    const b2 = await transaction(pool, (c) => changerNom(c, ctx(), a.id, 'supprimer_pour_abus'));
+    expect(b2.etat).toBe('BLOQUE');
+    const mois = await pool.query<{ m: string }>(
+      'SELECT round(extract(epoch FROM (echeance - now())) / 86400 / 30.44) AS m FROM noms WHERE id = $1',
+      [a.id],
+    );
+    expect(Number(mois.rows[0]?.m)).toBe(12);
+    expect(await transaction(pool, (c) => disponible(c, a.etiquette, extensionId))).toBe(false);
+    // Un nom bloqué ne se réactive pas.
+    await expect(transaction(pool, (c) => changerNom(c, ctx(), a.id, 'reactiver'))).rejects.toMatchObject({
+      code: 'TRANSITION_FORBIDDEN',
+    });
+    // E-15 §4 (D37) : à la fin des 12 mois (échéance avancée), le nom passe en REVUE, sans échéance.
+    await pool.query("UPDATE noms SET echeance = now() - interval '1 second' WHERE id = $1", [a.id]);
+    await transaction(pool, (c) => avancerEcheances(c, ctx()));
+    const revue = (
+      await pool.query<{ etat: string; echeance: Date | null }>('SELECT etat, echeance FROM noms WHERE id = $1', [a.id])
+    ).rows[0];
+    expect(revue).toEqual({ etat: 'REVUE', echeance: null });
+    expect(await transaction(pool, (c) => disponible(c, a.etiquette, extensionId))).toBe(false);
+    // Elle ne se termine jamais seule…
+    await transaction(pool, (c) => avancerEcheances(c, ctx()));
+    expect((await pool.query<{ etat: string }>('SELECT etat FROM noms WHERE id = $1', [a.id])).rows[0]?.etat).toBe(
+      'REVUE',
+    );
+    // … ni par un autre rôle, ni sans motif écrit — refusé aussi par la base, quel que soit le code appelant.
+    await expect(
+      transaction(pool, (c) => cloreRevue(c, ctx(), a.id, 'abus non renouvelé après examen', 'administrateur')),
+    ).rejects.toMatchObject({ code: 'ROLE_REQUIRED', statut: 403 });
+    await expect(
+      transaction(pool, (c) => cloreRevue(c, ctx(), a.id, 'court', 'super_administrateur')),
+    ).rejects.toMatchObject({ code: 'REVIEW_REASON_REQUIRED', statut: 422 });
+    await expect(
+      transaction(pool, (c) => changerNom(c, ctx(), a.id, 'clore_revue', { role: 'super_administrateur' })),
+    ).rejects.toMatchObject({ constraint: 'journal_noms_revue_motivee' });
+    const motif = 'abus non renouvelé après examen du dossier';
+    const q = await transaction(pool, (c) => cloreRevue(c, ctx(), a.id, motif, 'super_administrateur'));
+    expect(q.etat).toBe('QUARANTAINE');
+    const journal = await pool.query<{ evenement: string; etat_avant: string; etat_apres: string; motif: string }>(
+      "SELECT evenement, etat_avant, etat_apres, motif FROM journal_noms WHERE nom_id = $1 AND evenement IN ('fin_blocage', 'clore_revue') ORDER BY date",
+      [a.id],
+    );
+    expect(journal.rows).toMatchObject([
+      { evenement: 'fin_blocage', etat_avant: 'BLOQUE', etat_apres: 'REVUE' },
+      { evenement: 'clore_revue', etat_avant: 'REVUE', etat_apres: 'QUARANTAINE', motif },
+    ]);
+  });
+  it('E-15 (preuve, horloge avancée à la main) : un nom expire puis est repris par un autre locataire — nouvelle génération, CNAME d’autrui désactivés pour de bon', async () => {
+    const ext = await extension();
+    const repreneur = await transaction(pool, (c) =>
+      creerOrganisation(c, ctx(), `o${randomBytes(5).toString('hex')}`, 'Org C'),
+    );
+    const a = await nomActif(titulaireId);
+    const generationA = Number(
+      (await pool.query<{ g: number }>('SELECT generation AS g FROM noms WHERE id = $1', [a.id])).rows[0]?.g,
+    );
+    // E-14 §3 : le CNAME est écrit par le détenteur de la cible ; il devient « d'autrui » à la reprise du nom.
+    const source = await nomActif(titulaireId);
+    await cname(titulaireId, source.id, 'www', `${a.etiquette}.${ext}`);
+    const avancer = async (attendu: string): Promise<void> => {
+      await b.proprietaire.query("UPDATE noms SET echeance = now() - interval '1 second' WHERE id = $1", [a.id]);
+      await transaction(pool, (c) => avancerEcheances(c, ctx()));
+      const r = await pool.query<{ etat: string }>('SELECT etat FROM noms WHERE id = $1', [a.id]);
+      expect(r.rows[0]?.etat).toBe(attendu);
+    };
+    // Tant que le nom résout (échéance proche, grâce), le CNAME reste actif.
+    await avancer('EXPIRATION_PROCHE');
+    await avancer('GRACE');
+    expect(await etatCname(source.id)).toEqual({ www: null });
+    // Rétention : le nom ne résout plus, le CNAME est désactivé (retiré de la zone publiée).
+    await avancer('RETENTION');
+    expect(await etatCname(source.id)).toEqual({ www: 'CIBLE_ETAT' });
+    await avancer('QUARANTAINE');
+    // Le nom est libéré : plus rien ne le relie à l'ancien détenteur, la désactivation devient définitive.
+    await avancer('DISPONIBLE');
+    expect(await etatCname(source.id)).toEqual({ www: 'CIBLE_DETENTEUR' });
+    // Un autre locataire reprend le nom : nouvelle génération (donc nouvelle origine, accès renouvelés).
+    await transaction(pool, (c) => reserver(c, ctx(), a.etiquette, extensionId));
+    const repris = await transaction(pool, (c) => attribuer(c, ctx(), a.id, repreneur));
+    expect(repris.titulaire_id).toBe(repreneur);
+    expect(repris.generation).toBe(generationA + 1);
+    // Le CNAME de l'ancien contexte ne revient jamais, même quand le nom résout de nouveau.
+    expect(await etatCname(source.id)).toEqual({ www: 'CIBLE_DETENTEUR' });
+    await transaction(pool, (c) => changerNom(c, ctx(), a.id, 'suspendre'));
+    await transaction(pool, (c) => changerNom(c, ctx(), a.id, 'reactiver'));
+    expect(await etatCname(source.id)).toEqual({ www: 'CIBLE_DETENTEUR' });
+    const publies = (await transaction(pool, (c) => lireRegistre(c)))
+      .get(ext)
+      ?.find((n) => n.etiquette === source.etiquette);
+    expect(publies?.enregistrements.map((e) => e.sousDomaine)).toEqual([]);
+  });
+});
+
+describe('DNS-04 — durées, suspension, libération et garde de la machine du nom', () => {
+  const nomActif = async (): Promise<Nom> => {
+    const n = await transaction(pool, (c) => reserver(c, ctx(), etiquette(), extensionId));
+    return transaction(pool, (c) => attribuer(c, ctx(), n.id, titulaireId));
+  };
+  const lire = async (id: string): Promise<{ etat: string; echeance: Date | null }> =>
+    (await pool.query<{ etat: string; echeance: Date | null }>('SELECT etat, echeance FROM noms WHERE id = $1', [id]))
+      .rows[0] ?? { etat: '', echeance: null };
+  const echu = (id: string): Promise<unknown> =>
+    b.proprietaire.query("UPDATE noms SET echeance = now() - interval '1 second' WHERE id = $1", [id]);
+  const cycle = (): Promise<number> => transaction(pool, (c) => avancerEcheances(c, ctx()));
+  /** L'échéance de l'état courant égale la durée PARAMÉTRÉE de cet état (à une minute près). */
+  const duree = async (id: string, cle: string): Promise<boolean> =>
+    (
+      await pool.query<{ ok: boolean }>(
+        `SELECT (n.echeance BETWEEN now() + p.valeur - interval '1 minute' AND now() + p.valeur + interval '1 minute') AS ok
+           FROM noms n, parametres_registre p WHERE n.id = $1 AND p.cle = $2`,
+        [id, cle],
+      )
+    ).rows[0]?.ok ?? false;
+
+  it('DNS-04 : chaque état à durée prend sa durée dans les paramètres, jamais dans le code', async () => {
+    // Chaque durée est portée à une valeur DIFFÉRENTE de son défaut : une durée codée en dur serait démasquée.
+    const essai = {
+      duree_active: 'P200D',
+      duree_expiration_proche: 'P11D',
+      duree_grace: 'P2D',
+      duree_retention: 'P13D',
+      duree_quarantaine: 'P17D',
+      duree_transfert: 'P3D',
+      duree_blocage: 'P100D',
+    } as const;
+    const defauts = {
+      duree_active: 'P1Y',
+      duree_expiration_proche: 'P30D',
+      duree_grace: 'P30D',
+      duree_retention: 'P30D',
+      duree_quarantaine: 'P30D',
+      duree_transfert: 'P7D',
+      duree_blocage: 'P12M',
+    } as const;
+    const regler = async (v: Readonly<Record<string, string>>): Promise<void> => {
+      for (const [cle, valeur] of Object.entries(v))
+        await b.proprietaire.query('UPDATE parametres_registre SET valeur = $2::interval WHERE cle = $1', [
+          cle,
+          valeur,
+        ]);
+    };
+    await regler(essai);
+    try {
+      const n = await nomActif();
+      expect(await duree(n.id, 'duree_active')).toBe(true);
+      for (const [attendu, cle] of [
+        ['EXPIRATION_PROCHE', 'duree_expiration_proche'],
+        ['GRACE', 'duree_grace'],
+        ['RETENTION', 'duree_retention'],
+        ['QUARANTAINE', 'duree_quarantaine'],
+      ] as const) {
+        await echu(n.id);
+        await cycle();
+        expect((await lire(n.id)).etat).toBe(attendu);
+        expect(await duree(n.id, cle), `${attendu} : durée de ${cle}`).toBe(true);
+      }
+      // Transfert en attente et blocage pour abus : mêmes règles.
+      const t = await nomActif();
+      const autre = await transaction(pool, (c) =>
+        creerOrganisation(c, ctx(), `o${randomBytes(5).toString('hex')}`, 'Org T'),
+      );
+      await transaction(pool, (c) => demanderTransfert(c, ctx(), t.id, titulaireId, autre));
+      expect((await lire(t.id)).etat).toBe('TRANSFERT_EN_ATTENTE');
+      expect(await duree(t.id, 'duree_transfert')).toBe(true);
+      const a = await nomActif();
+      await transaction(pool, (c) => changerNom(c, ctx(), a.id, 'supprimer_pour_abus'));
+      expect(await duree(a.id, 'duree_blocage')).toBe(true);
+    } finally {
+      await regler(defauts);
+    }
+  });
+
+  it('DNS-04 et E-21 : un nom suspendu suit son échéance — ni effacée, ni prolongée, jusqu’à la rétention', async () => {
+    const n = await nomActif();
+    const e0 = (await lire(n.id)).echeance?.getTime();
+    await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'suspendre'));
+    expect(await lire(n.id)).toMatchObject({ etat: 'SUSPENDU', echeance: new Date(e0 ?? 0) });
+    // Réactivée avant l'échéance : elle n'est pas renouvelée pour autant.
+    await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'reactiver'));
+    expect(await lire(n.id)).toMatchObject({ etat: 'ACTIF', echeance: new Date(e0 ?? 0) });
+    // Suspendue puis échue : grâce suspendue (durée de grâce), puis rétention.
+    await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'suspendre'));
+    await echu(n.id);
+    expect(await cycle()).toBeGreaterThanOrEqual(1);
+    expect((await lire(n.id)).etat).toBe('GRACE_SUSPENDUE');
+    expect(await duree(n.id, 'duree_grace')).toBe(true);
+    // Le renouvellement en grâce suspendue repousse l'échéance d'une année et garde le nom suspendu.
+    await transaction(pool, (c) => renouveler(c, ctx(), n.id));
+    expect(await lire(n.id)).toMatchObject({ etat: 'SUSPENDU' });
+    expect(await duree(n.id, 'duree_active')).toBe(true);
+    await echu(n.id);
+    await cycle();
+    expect((await lire(n.id)).etat).toBe('GRACE_SUSPENDUE');
+    // Réactivation depuis la grâce suspendue : retour en grâce ordinaire, qui résout de nouveau.
+    await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'reactiver'));
+    expect((await lire(n.id)).etat).toBe('GRACE');
+    // Suspendu en grâce suspendue jusqu'au bout : rétention.
+    await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'suspendre'));
+    await echu(n.id);
+    await cycle();
+    expect((await lire(n.id)).etat).toBe('GRACE_SUSPENDUE');
+    await echu(n.id);
+    await cycle();
+    expect((await lire(n.id)).etat).toBe('RETENTION');
+  });
+
+  it('DNS-04 : libération volontaire d’une réservation ; expiration d’une réservation retenue par une tâche active', async () => {
+    const e = etiquette();
+    const n = await transaction(pool, (c) => reserver(c, ctx(), e, extensionId));
+    expect((await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'liberer'))).etat).toBe('DISPONIBLE');
+    expect(await transaction(pool, (c) => disponible(c, e, extensionId))).toBe(true);
+    // Reprise, puis tâche de création en cours : la réservation échue n'est pas libérée (garde de la machine).
+    const r = await transaction(pool, (c) => reserver(c, ctx(), e, extensionId));
+    const tache = await transaction(pool, (c) =>
+      creerTache(c, ctx(), { organisationId: titulaireId, type: 'site.creer', ressourceId: r.id }),
+    );
+    await echu(r.id);
+    await cycle();
+    expect((await lire(r.id)).etat, 'une tâche active retient la réservation').toBe('RESERVE');
+    await expect(transaction(pool, (c) => changerNom(c, ctx(), r.id, 'expirer_reservation'))).rejects.toMatchObject({
+      code: 'GUARD_REFUSED',
+      statut: 409,
+    });
+    // Les autres noms ne sont pas bloqués par celui-ci ; la tâche terminée, la réservation expire.
+    await transaction(pool, (c) => transitionner(c, ctx(), tache, 'demarrer'));
+    await transaction(pool, (c) => transitionner(c, ctx(), tache, 'reussir'));
+    await cycle();
+    expect((await lire(r.id)).etat).toBe('DISPONIBLE');
+  });
+
+  it('DNS-04 : des noms retenus par la garde, plus nombreux que la page, n’empêchent pas les autres d’avancer', async () => {
+    const retenus: Nom[] = [];
+    for (let i = 0; i < 3; i++) {
+      const r = await transaction(pool, (c) => reserver(c, ctx(), etiquette(), extensionId));
+      await transaction(pool, (c) =>
+        creerTache(c, ctx(), { organisationId: titulaireId, type: 'site.creer', ressourceId: r.id }),
+      );
+      await echu(r.id);
+      retenus.push(r);
+    }
+    const libre = await transaction(pool, (c) => reserver(c, ctx(), etiquette(), extensionId));
+    // Échéance du libre postérieure à celles des retenus : sans curseur, la page de 2 serait pleine de retenus.
+    await b.proprietaire.query("UPDATE noms SET echeance = now() - interval '1 millisecond' WHERE id = $1", [libre.id]);
+    await transaction(pool, (c) => avancerEcheances(c, ctx(), 2));
+    expect((await lire(libre.id)).etat).toBe('DISPONIBLE');
+    for (const r of retenus) expect((await lire(r.id)).etat).toBe('RESERVE');
+  });
+
+  it('DNS-04 et DNS-05 : le rôle applicatif ne peut ni changer l’état d’un nom sans le journaliser, ni réécrire le journal', async () => {
+    const n = await nomActif();
+    // Écriture directe de l'état : refusée au COMMIT, l'état est inchangé.
+    await expect(
+      transaction(pool, (c) => c.query("UPDATE noms SET etat = 'QUARANTAINE' WHERE id = $1", [n.id])),
+    ).rejects.toMatchObject({ constraint: 'noms_transition_journalisee' });
+    expect((await lire(n.id)).etat).toBe('ACTIF');
+    // Journal en ajout seul : ni modification ni effacement par l'application.
+    await expect(
+      pool.query("UPDATE journal_noms SET motif = 'réécrit' WHERE nom_id = $1", [n.id]),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(pool.query('DELETE FROM journal_noms WHERE nom_id = $1', [n.id])).rejects.toMatchObject({
+      code: '42501',
+    });
+    // La voie normale, qui journalise dans la même transaction, passe.
+    expect((await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'suspendre'))).etat).toBe('SUSPENDU');
   });
 });

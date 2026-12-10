@@ -1,10 +1,17 @@
+import type { KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { controlerExtension, lireRacinePublique, MESSAGES_REFUS_EXTENSION } from '@souverainnet/contracts';
+import {
+  controlerEtiquette,
+  controlerExtension,
+  lireRacinePublique,
+  MESSAGES_REFUS_EXTENSION,
+} from '@souverainnet/contracts';
 import type pg from 'pg';
 import { auditer } from '../donnees/audit.js';
 import type { Client } from '../donnees/base.js';
 import { enregistrerEvenement } from '../donnees/evenements.js';
+import { verifierConfigurationSignee } from './configuration-signee.js';
 import { ErreurMetier } from './erreurs.js';
 import type { Contexte } from './organisations.js';
 
@@ -21,7 +28,10 @@ export interface Extension {
   readonly voisines: readonly string[];
 }
 
-/** DNS-02, DNS-17, D1 : création par un super-administrateur ; règle du contrat, refus motivé (422) ou 409. */
+/**
+ * DNS-02, DNS-17, D1 : création par un super-administrateur ; règle du contrat, refus motivé (422) ou 409.
+ * D34 (DNS-01) : SEULE voie de création, et seulement pour une extension de la dernière liste signée chargée.
+ */
 export async function creerExtension(c: Client, x: Contexte, brute: string, creePar: string): Promise<Extension> {
   const nom = brute.trim().toLowerCase().replace(/^\./, '');
   const existantes = new Set((await c.query<{ nom: string }>('SELECT nom FROM extensions')).rows.map((r) => r.nom));
@@ -29,6 +39,11 @@ export async function creerExtension(c: Client, x: Contexte, brute: string, cree
   if (v.refus === 'EXISTE_DEJA') throw new ErreurMetier('EXTENSION_EXISTS', 409, 'cette extension existe déjà');
   if (v.refus !== null)
     throw new ErreurMetier('EXTENSION_REFUSED', 422, `extension refusée : ${MESSAGES_REFUS_EXTENSION[v.refus]}`);
+  // Lue dans la transaction de la création : un chargement concurrent est vu entier ou pas du tout.
+  const liste = (await c.query<{ extensions: string[] }>('SELECT extensions FROM configuration_extensions FOR SHARE'))
+    .rows[0]?.extensions;
+  if (liste?.includes(nom) !== true)
+    throw new ErreurMetier('EXTENSION_NOT_AUTHORIZED', 422, 'extension absente de la dernière liste signée chargée');
   const r = await c
     .query<{ id: string; cree_le: Date }>(
       'INSERT INTO extensions (nom, cree_par) VALUES ($1, $2) RETURNING id, cree_le',
@@ -92,4 +107,58 @@ export async function recontrolerExtensions(
     );
   }
   return collisions;
+}
+
+/**
+ * DNS-01 (D34) : la liste des extensions est une donnée de configuration SIGNÉE ; aucune extension n'est codée en
+ * dur. Le fichier (`{"version":1,"extensions":[...]}`) n'est accepté que signé par une clé de confiance
+ * (configuration-signee.ts) ; son empreinte, recalculée sur ses octets, est tracée avec la liste. Le chargement ne
+ * crée AUCUNE extension : il remplace l'autorisation, que `creerExtension` consulte (une seule logique de création).
+ * Une extension retirée de la liste n'est jamais supprimée d'office (le retrait suit son cycle). Idempotent.
+ */
+export async function chargerListeExtensions(
+  c: Client,
+  x: Contexte,
+  configuration: { readonly contenu: Buffer; readonly signature: string; readonly cles: readonly KeyObject[] },
+): Promise<{ readonly empreinte: string; readonly extensions: readonly string[] }> {
+  const empreinte = verifierConfigurationSignee(configuration.contenu, configuration.signature, configuration.cles);
+  const extensions = lireListeExtensions(configuration.contenu);
+  const avant = (await c.query<{ empreinte: string }>('SELECT empreinte FROM configuration_extensions FOR UPDATE'))
+    .rows[0]?.empreinte;
+  if (avant === empreinte) return { empreinte, extensions };
+  await c.query(
+    `INSERT INTO configuration_extensions (empreinte, charge_par, extensions) VALUES ($1, $2, $3)
+       ON CONFLICT (unique_ligne) DO UPDATE SET empreinte = $1, charge_par = $2, extensions = $3, charge_le = now()`,
+    [empreinte, x.auteur, extensions],
+  );
+  await auditer(c, {
+    auteur: x.auteur,
+    action: 'extension.liste_chargee',
+    ressource: 'configuration/extensions',
+    apres: { empreinte, extensions },
+    ...(x.adresse ? { adresse: x.adresse } : {}),
+  });
+  return { empreinte, extensions };
+}
+
+function lireListeExtensions(contenu: Buffer): string[] {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(contenu.toString('utf8'));
+  } catch {
+    doc = undefined;
+  }
+  const d = doc as { version?: unknown; extensions?: unknown } | undefined;
+  const xs = d?.extensions;
+  if (
+    d?.version !== 1 ||
+    !Array.isArray(xs) ||
+    xs.length === 0 ||
+    xs.length > 1000 ||
+    Object.keys(d).length !== 2 ||
+    !xs.every((e): e is string => typeof e === 'string' && controlerEtiquette(e) === null) ||
+    new Set(xs).size !== xs.length
+  )
+    throw new ErreurMetier('CONFIG_INVALID', 422, 'liste des extensions invalide');
+  return xs;
 }

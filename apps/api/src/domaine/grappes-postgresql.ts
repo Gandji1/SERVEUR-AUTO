@@ -1,9 +1,12 @@
 /**
- * Attribution d'une base à une grappe PostgreSQL (DAT-01, DAT-02) et seuils de scission (DAT-05).
+ * Attribution d'une base à une grappe PostgreSQL (DAT-01, DAT-02) et seuils de scission (DAT-05) ; MariaDB suit
+ * les mêmes règles (DAT-06) : l'appelant fournit les grappes mutualisées du moteur demandé.
  * Fonctions pures : la décision est la même au panneau, à l'API et au moteur de déploiement (INV-05).
  */
 
-export type ClasseService = 'or' | 'argent' | 'bronze' | 'statique';
+import type { ClasseService } from './classes-service.js';
+
+export type { ClasseService };
 
 /** DAT-05 : seuils de scission d'une grappe mutualisée. Le seuil de 100 bases sera ajusté par les essais. */
 export const SEUILS_SCISSION = {

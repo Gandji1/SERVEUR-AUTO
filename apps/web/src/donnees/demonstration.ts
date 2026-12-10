@@ -1,3 +1,5 @@
+import { bilanCapacite, type Bilan } from '../../../../contracts/src/capacite.js';
+
 /**
  * Données d'aperçu du profil dev (docs/securite/verrouillage.md) : remplacées par l'API au ticket T1-09.
  * Aucun nom ni chiffre réel ; les états sont ceux des machines du contrat.
@@ -61,13 +63,23 @@ export const NOEUDS: Noeud[] = [
   { id: 'n4', nom: 'poly-4', roles: 'wrk', etat: 'INSCRIT', memoireGo: 128, memoireUtiliseeGo: 0 },
 ];
 
-/** CLU-17 : capacité restante si le plus grand nœud actif tombe (en Go). */
+const GO = 2 ** 30;
+
+/**
+ * CLU-17 : bilan de capacité mémoire de la démonstration, calculé par la règle du serveur
+ * (contracts/src/capacite.ts) : la mémoire utilisée sert ici de réservation fictive.
+ */
+export function bilanDemonstration(noeuds: readonly Noeud[]): Bilan {
+  const utilise = noeuds.filter((n) => n.etat === 'ACTIF').reduce((s, n) => s + n.memoireUtiliseeGo * GO, 0);
+  return bilanCapacite(
+    noeuds.map((n) => ({ id: n.id, etat: n.etat, memoireUtileOctets: n.memoireGo * GO, cpuUtileMillicoeurs: 0 })),
+    { reserveMemoire: utilise, reserveCpu: 0, limiteMemoire: utilise, limiteCpu: 0 },
+  );
+}
+
+/** CLU-17 : capacité mémoire restante après perte du plus grand nœud actif, en Go (peut être négative). */
 export function capaciteApresPanne(noeuds: readonly Noeud[]): number {
-  const actifs = noeuds.filter((n) => n.etat === 'ACTIF' || n.etat === 'CORDONNE');
-  const total = actifs.reduce((s, n) => s + n.memoireGo, 0);
-  const utilise = actifs.reduce((s, n) => s + n.memoireUtiliseeGo, 0);
-  const plusGrand = Math.max(0, ...actifs.map((n) => n.memoireGo));
-  return total - plusGrand - utilise;
+  return Math.floor(bilanDemonstration(noeuds).memoire.restanteApresPerte / GO);
 }
 
 const EVENEMENTS = [

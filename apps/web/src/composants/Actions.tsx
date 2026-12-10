@@ -10,6 +10,7 @@ const DESTRUCTIVES = new Set([
   'mettre_en_quarantaine',
   'purger',
   'rejeter',
+  'clore_revue',
 ]);
 const AUTOMATIQUES = new Set([
   'terminer',

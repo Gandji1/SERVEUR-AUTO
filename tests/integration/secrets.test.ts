@@ -20,7 +20,7 @@ const graine = Number(process.env['FC_SEED']);
 let pool: pg.Pool;
 let fermer: () => Promise<void>;
 beforeAll(async () => ({ pool, fermer } = await baseDeTest()), 120_000);
-afterAll(async () => fermer());
+afterAll(async () => fermer(), 60_000);
 
 const MOTS = [
   'password',

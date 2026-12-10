@@ -1,0 +1,2 @@
+racine: 0 1953521664 crypt aes-xts-plain64 :64:logon:cryptsetup:aaaaaaaa-0 0 259:3 32768
+donnees: 0 3907029168 crypt cipher_null-ecb - 0 259:5 32768

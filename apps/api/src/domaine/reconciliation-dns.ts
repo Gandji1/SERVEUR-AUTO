@@ -37,7 +37,10 @@ export interface PorteDns {
   zonesSecondaire(secondaire: string): Promise<string[]>;
   /** Déclare la zone sur le secondaire (transfert signé depuis le primaire) et demande le premier transfert. */
   creerZoneSecondaire(secondaire: string, zone: string): Promise<void>;
-  /** Numéro de série de la zone sur le primaire et chaque secondaire ; `null` si le serveur ne répond pas. */
+  /**
+   * DNS-15 : numéro de série de la zone sur le primaire (clé `primaire`) et sur chaque secondaire (clé : son
+   * API) ; `null` si le serveur est injoignable ou n'a pas la zone.
+   */
   series(zone: string): Promise<Map<string, number | null>>;
 }
 
@@ -92,7 +95,7 @@ export async function lireRegistre(c: Client): Promise<Map<string, NomRegistre[]
                      '[]'::jsonb) AS enregistrements
        FROM noms n
        JOIN extensions x ON x.id = n.extension_id AND x.etat = 'ACTIVE'
-       LEFT JOIN enregistrements_dns e ON e.nom_id = n.id
+       LEFT JOIN enregistrements_dns e ON e.nom_id = n.id AND e.desactive_le IS NULL
       WHERE n.etat = ANY($1::text[])
       GROUP BY x.nom, n.etiquette, n.etat, n.titulaire_id
       ORDER BY x.nom, n.etiquette`,
@@ -171,74 +174,70 @@ export async function reconcilierDns(c: Client, porte: PorteDns, cfg: Configurat
   return { creees, modifiees, declareesSurSecondaires, ecartes, orphelines, secondairesInjoignables };
 }
 
-/** État du service entre deux tours : suivi des séries par zone (DNS-15). */
-export type EtatServiceDns = ReadonlyMap<string, SuiviSeries>;
-
 /**
- * Un tour du service de résolution : réconciliation, puis surveillance des numéros de série de chaque zone.
- * Toute anomalie part en alerte : divergence de plus de 5 min (DNS-15), secondaire injoignable, valeur
- * écartée, zone orpheline. Une panne de la réconciliation n'empêche pas la surveillance (l'inverse non plus).
+ * Tour de réconciliation du service de résolution (T2-02) : toute anomalie part en alerte — secondaire
+ * injoignable, valeur écartée, zone orpheline, échec. Ne lève jamais : le tour suivant réessaie. La surveillance
+ * des numéros de série (DNS-15) est un service distinct (`surveillerSeries`), indépendant de celui-ci.
  */
-export async function tourServiceDns(
+export async function tourReconciliationDns(
   c: Client,
   porte: PorteDns,
   cfg: ConfigurationDns,
-  etat: EtatServiceDns,
-  maintenant: Date,
   alerter: (message: string, champs: Record<string, unknown>) => void,
-): Promise<{ readonly etat: EtatServiceDns; readonly bilan: Bilan | null }> {
-  let bilan: Bilan | null = null;
+): Promise<Bilan | null> {
   try {
-    bilan = await reconcilierDns(c, porte, cfg);
+    const bilan = await reconcilierDns(c, porte, cfg);
     for (const s of bilan.secondairesInjoignables) alerter('DNS : secondaire injoignable', { ...s });
     if (bilan.ecartes.length > 0) alerter('DNS : enregistrements écartés', { ecartes: bilan.ecartes });
     if (bilan.orphelines.length > 0) alerter('DNS : zones orphelines sur le primaire', { zones: bilan.orphelines });
+    return bilan;
   } catch (e) {
     alerter('DNS : réconciliation en échec', { erreur: e instanceof Error ? e.message : String(e) });
+    return null;
   }
-  const suivant = new Map<string, SuiviSeries>();
-  let zones: string[];
-  try {
-    zones = await porte.zonesPrimaire();
-  } catch (e) {
-    alerter('DNS : primaire injoignable', { erreur: e instanceof Error ? e.message : String(e) });
-    return { etat, bilan };
-  }
-  for (const zone of zones) {
-    const r = suivreSeries(etat.get(zone) ?? { divergeDepuis: null }, await porte.series(zone), maintenant);
-    suivant.set(zone, r.suivi);
-    if (r.alerte)
-      alerter('DNS : numéros de série divergents depuis plus de 5 min (DNS-15)', {
-        zone,
-        enRetard: r.enRetard,
-        depuis: r.suivi.divergeDepuis?.toISOString(),
-      });
-  }
-  return { etat: suivant, bilan };
 }
 
-/** Service de fond : un tour toutes les `intervalleMs` (30 s par défaut), jamais deux à la fois. */
-export function demarrerServiceDns(
+/** Réconciliation de fond : un tour toutes les `intervalleMs` (30 s par défaut), jamais deux à la fois. */
+export function demarrerReconciliationDns(
   c: Client,
   porte: PorteDns,
   cfg: ConfigurationDns,
   alerter: (message: string, champs: Record<string, unknown>) => void,
   intervalleMs = 30_000,
 ): () => Promise<void> {
-  let etat: EtatServiceDns = new Map();
-  let enCours: Promise<void> = Promise.resolve();
+  let enCours: Promise<unknown> = Promise.resolve();
   const minuterie = setInterval(() => {
-    enCours = enCours
-      .then(async () => {
-        etat = (await tourServiceDns(c, porte, cfg, etat, new Date(), alerter)).etat;
-      })
-      .catch((e: unknown) => {
-        alerter('DNS : tour du service en échec', { erreur: e instanceof Error ? e.message : String(e) });
-      });
+    enCours = enCours.then(() => tourReconciliationDns(c, porte, cfg, alerter));
   }, intervalleMs);
   minuterie.unref();
   return async () => {
     clearInterval(minuterie);
     await enCours;
   };
+}
+
+/** Zone dont les serveurs divergent depuis plus de 5 minutes (DNS-15). */
+export interface DivergenceSeries {
+  readonly zone: string;
+  readonly enRetard: readonly string[];
+}
+
+/**
+ * DNS-15 : surveillance de toutes les zones du primaire. `suivis` garde, d'un passage à l'autre, le début de
+ * divergence de chaque zone ; une zone disparue du primaire en est retirée. Rend les zones en alerte.
+ */
+export async function surveillerSeries(
+  porte: PorteDns,
+  suivis: Map<string, SuiviSeries>,
+  maintenant: Date,
+): Promise<DivergenceSeries[]> {
+  const zones = await porte.zonesPrimaire();
+  for (const z of [...suivis.keys()]) if (!zones.includes(z)) suivis.delete(z);
+  const alertes: DivergenceSeries[] = [];
+  for (const zone of zones) {
+    const r = suivreSeries(suivis.get(zone) ?? { divergeDepuis: null }, await porte.series(zone), maintenant);
+    suivis.set(zone, r.suivi);
+    if (r.alerte) alertes.push({ zone, enRetard: r.enRetard });
+  }
+  return alertes;
 }

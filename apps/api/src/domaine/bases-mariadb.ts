@@ -1,0 +1,44 @@
+/**
+ * DAT-06 : attribution d'une base MariaDB à une application, avec les MÊMES règles d'isolement que PostgreSQL
+ * (DAT-01 et DAT-04, infra/platform/cnpg/attribuer-base.sql) : une base et un compte dédiés, aucun accès à la
+ * base d'autrui, limites de connexions, de durée de requête et de taille déclarée. Idempotent (INV-07).
+ * Les identifiants sont validés (jamais interpolés tels quels) ; le mot de passe est tiré par l'appelant.
+ */
+export interface LimitesBase {
+  readonly connexions: number;
+  readonly dureeRequeteMs: number;
+  readonly tailleMo: number;
+}
+
+const IDENTIFIANT = /^[a-z][a-z0-9_]{0,47}$/;
+
+/** Littéral SQL MariaDB : apostrophes et barres obliques inverses échappées. */
+const litteral = (v: string): string => `'${v.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+
+export function sqlAttributionMariadb(application: string, motDePasse: string, l: LimitesBase): string {
+  if (!IDENTIFIANT.test(application)) throw new Error(`identifiant d'application refusé : ${application}`);
+  if (motDePasse.length < 24) throw new Error('mot de passe trop court (24 caractères au moins)');
+  for (const [nom, v] of Object.entries(l))
+    if (!Number.isInteger(v) || v <= 0) throw new Error(`limite invalide : ${nom}`);
+  const compte = `${litteral(application)}@'%'`;
+  const secondes = (l.dureeRequeteMs / 1000).toFixed(3);
+  return (
+    [
+      `CREATE DATABASE IF NOT EXISTS \`${application}\``,
+      `CREATE USER IF NOT EXISTS ${compte} IDENTIFIED BY ${litteral(motDePasse)}`,
+      // DAT-04 : limites appliquées par le serveur, par compte (connexions simultanées, durée d'une requête).
+      `ALTER USER ${compte} WITH MAX_USER_CONNECTIONS ${String(l.connexions)} MAX_STATEMENT_TIME ${secondes}`,
+      // DAT-01 : droits sur SA base seulement ; aucun droit global, aucun droit d'accorder.
+      `REVOKE ALL PRIVILEGES, GRANT OPTION FROM ${compte}`,
+      `GRANT ALL PRIVILEGES ON \`${application}\`.* TO ${compte}`,
+      // DAT-04 : taille DÉCLARÉE et mesurée par la supervision (MariaDB n'a pas de limite dure par base).
+      'CREATE DATABASE IF NOT EXISTS plateforme',
+      `CREATE TABLE IF NOT EXISTS plateforme.limites_bases (base varchar(64) PRIMARY KEY, limite_mo int NOT NULL,
+      limite_connexions int NOT NULL, duree_requete_ms int NOT NULL, declare_le timestamp NOT NULL DEFAULT current_timestamp)`,
+      `INSERT INTO plateforme.limites_bases (base, limite_mo, limite_connexions, duree_requete_ms)
+      VALUES (${litteral(application)}, ${String(l.tailleMo)}, ${String(l.connexions)}, ${String(l.dureeRequeteMs)})
+      ON DUPLICATE KEY UPDATE limite_mo = VALUES(limite_mo), limite_connexions = VALUES(limite_connexions),
+      duree_requete_ms = VALUES(duree_requete_ms)`,
+    ].join(';\n') + ';\n'
+  );
+}

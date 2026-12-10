@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, type KeyObject } from 'node:crypto';
 import 'reflect-metadata';
 import type { IncomingMessage } from 'node:http';
 import { isIP } from 'node:net';
@@ -42,7 +42,7 @@ import {
   revoquerJeton,
 } from '../domaine/jetons-api.js';
 import { creerTache, lireTache, type Tache } from '../domaine/taches.js';
-import { creerExtension, listerExtensions } from '../domaine/extensions.js';
+import { chargerListeExtensions, creerExtension, listerExtensions } from '../domaine/extensions.js';
 import {
   adhesion,
   creerJetonInscription,
@@ -124,6 +124,8 @@ export interface ConfigApi {
   readonly tamponTempsReel?: number;
   readonly journal?: (niveau: 'info' | 'alerte' | 'erreur', message: string, champs?: Record<string, unknown>) => void;
   readonly horloge?: () => Date;
+  /** DNS-01 (D34) : clés publiques Ed25519 de confiance de la liste signée des extensions ; absent : aucun chargement. */
+  readonly clesConfiguration?: readonly KeyObject[];
   /** CLU-04, E-20 : accès à la grappe de la région (jetons d'amorçage, nœuds) ; absent : aucune adhésion. */
   readonly grappe?: PorteGrappe;
 }
@@ -904,6 +906,29 @@ class ControleurPlateforme {
       };
     });
     return envoyer(rep, r, `/api/v1/extensions/${(r.reponse as { id: string }).id}`);
+  }
+
+  /** DNS-01 (D34) : charge la liste signée des extensions, seule autorisation de créer une extension. */
+  @Post('extensions/configuration')
+  @Plateforme('extension.gerer')
+  async chargerListeExtensions(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    const n = validerCorps('chargerListeExtensions', corps) as { contenu: string; signature: string };
+    const cles = this.config.clesConfiguration;
+    if (cles === undefined || cles.length === 0)
+      throw new ErreurMetier('CONFIG_KEYS_MISSING', 503, 'aucune clé de confiance configurée pour la liste signée');
+    const r = await idempotentPlateforme(this.config, req, 'chargerListeExtensions', corps, async (c, x) => {
+      const l = await chargerListeExtensions(c, x, {
+        contenu: Buffer.from(n.contenu, 'base64'),
+        signature: n.signature,
+        cles,
+      });
+      return { statut: 200, reponse: { empreinte: l.empreinte, extensions: l.extensions } };
+    });
+    return envoyer(rep, r);
   }
 
   @Get('organizations')

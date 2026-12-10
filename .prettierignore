@@ -14,3 +14,5 @@ reports/
 **/dist/
 .cache/
 cnpg-1.30.2.yaml
+infra/platform/mariadb/crds-26.10.2.yaml
+infra/platform/mariadb/operateur-26.10.2.yaml

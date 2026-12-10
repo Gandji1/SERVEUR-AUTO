@@ -220,7 +220,11 @@ interface Prise {
   survenu_le: Date;
 }
 
-const jitter = (s: number): number => Math.round(s * (0.9 + randomInt(0, 201) / 1000));
+/**
+ * API-06 : délai de reprise tiré dans [0,9 × s ; 1,1 × s], à la milliseconde. Arrondi à la seconde, la gigue
+ * disparaissait pour les petits délais (5 s donnait toujours 5 s) et sortait de la borne au tirage extrême (6 s).
+ */
+export const jitter = (s: number): number => Math.round(s * (900 + randomInt(0, 201))) / 1000;
 
 /**
  * Remet les livraisons dues. Prise sous bail (tentative comptée), envoi hors transaction, puis résultat :

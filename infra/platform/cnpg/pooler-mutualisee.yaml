@@ -1,0 +1,33 @@
+# DAT-04, ADR-38 (appliqué avec grappe-mutualisee.yaml) : un mutualiseur de connexions (PgBouncer) précède la grappe mutualisée. Mode transaction ;
+# les applications se connectent au service « pg-mutualisee-1-pooler-rw », jamais directement aux instances.
+# Image figée (versions.lock, section [pgbouncer]) : posée explicitement, sans dépendre du défaut de l'opérateur.
+apiVersion: postgresql.cnpg.io/v1
+kind: Pooler
+metadata:
+  name: pg-mutualisee-1-pooler-rw
+  namespace: donnees
+spec:
+  cluster:
+    name: pg-mutualisee-1
+  instances: 2
+  type: rw
+  pgbouncer:
+    poolMode: transaction
+    parameters:
+      max_client_conn: '500'
+      default_pool_size: '10'
+  template:
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  cnpg.io/poolerName: pg-mutualisee-1-pooler-rw
+      containers:
+        - name: pgbouncer
+          image: ghcr.io/cloudnative-pg/pgbouncer:1.26.1
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 200m, memory: 128Mi }

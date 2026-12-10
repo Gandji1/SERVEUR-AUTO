@@ -23,11 +23,13 @@ import { isIP } from 'node:net';
  *   SOUVERAIN_ANCRE_AUDIT      dossier du site de sauvegarde (ajout seul) : ancre du journal d'audit (ADM-06 ;
  *                              obligatoire en prod)
  *   SOUVERAIN_ALERTES_URL      adresse des astreintes : toute alerte y est POSTée (SEC-07 ; obligatoire en prod)
- *   SOUVERAIN_DNS_CONFIG       fichier JSON du service de résolution (T2-02, infra/dns/README.md) : active la
- *                              réconciliation registre → PowerDNS et la surveillance des séries (DNS-15) ;
- *                              SOUVERAIN_DNS_CLE_FICHIER : fichier de la clé d'API PowerDNS (coffre, ADR-40)
+ *   SOUVERAIN_DNS_PRIMAIRE_API, SOUVERAIN_DNS_PRIMAIRE_ADRESSE, SOUVERAIN_DNS_SECONDAIRES_API,
+ *   SOUVERAIN_DNS_CLE_API, SOUVERAIN_DNS_CLE_TSIG : API PowerDNS (surveillance des séries, DNS-15 ;
+ *                              obligatoires en prod)
+ *   SOUVERAIN_DNS_CONFIG       fichier JSON des zones (modèle infra/dns/service-dns.exemple.json) : active la
+ *                              réconciliation registre → PowerDNS (T2-02 ; obligatoire en prod)
  */
-import { randomBytes } from 'node:crypto';
+import { randomBytes, type KeyObject } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Redis } from 'iovalkey';
 import { creerJeton, PORTEES } from './domaine/jetons-api.js';
@@ -38,6 +40,7 @@ import { collecterConnexions, type ConfigCollecte } from './domaine/connexions-i
 import { creerPool, transaction } from './donnees/base.js';
 import { enregistrerEvenement } from './donnees/evenements.js';
 import { recontrolerExtensions } from './domaine/extensions.js';
+import { clesDeConfiance } from './domaine/configuration-signee.js';
 import { sceller } from './donnees/audit.js';
 import { purgerIdempotence } from './donnees/idempotence.js';
 import { migrer } from './donnees/migrations.js';
@@ -56,10 +59,15 @@ import {
 } from './http/serveur.js';
 import { politiqueSortie } from './http/sortie.js';
 import { executantsNoeuds, reconcilierNoeuds, SIGNAL_S, type PorteGrappe } from './domaine/noeuds.js';
-import { demarrerServiceDns, type ConfigurationDns, type PorteDns } from './domaine/reconciliation-dns.js';
-import { powerDns } from './infra/powerdns.js';
-import { absolu, enregistrementPasserelle, soa, zoneSante } from './domaine/zones-dns.js';
 import { grappeKubernetes } from './infra/grappe-k8s.js';
+import { powerDns } from './infra/powerdns.js';
+import {
+  demarrerReconciliationDns,
+  surveillerSeries,
+  type ConfigurationDns,
+  type PorteDns,
+} from './domaine/reconciliation-dns.js';
+import { absolu, enregistrementPasserelle, soa, zoneSante, type SuiviSeries } from './domaine/zones-dns.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -84,47 +92,80 @@ export function grappeDeLEnvironnement(
 }
 
 /**
- * T2-02 : service de résolution, si configuré. La configuration est un fichier (topologie, paramètres de
- * zone) ; la clé d'API, un fichier distinct monté depuis le coffre — jamais une variable en clair.
+/**
+ * T2-02 : zones du service de résolution (paramètres SOA/NS, régions et passerelles, zone d'amorçage), lues
+ * dans le fichier SOUVERAIN_DNS_CONFIG. Obligatoire en production : sans lui, aucune zone n'est jamais créée.
+ * Toute valeur invalide (modèle non rempli, adresse ou nom faux) est refusée AU DÉMARRAGE : sinon chaque tour
+ * de réconciliation échouerait derrière une alerte répétée.
  */
-export function serviceDnsDeLEnvironnement(env: Env): { porte: PorteDns; cfg: ConfigurationDns } | undefined {
+export function zonesDnsDeLEnvironnement(env: Env, profil: Profil): ConfigurationDns | undefined {
   const fichier = env['SOUVERAIN_DNS_CONFIG'];
-  if (fichier === undefined) return undefined;
-  const cle = readFileSync(exiger(env, 'SOUVERAIN_DNS_CLE_FICHIER'), 'utf8').trim();
+  if (fichier === undefined || fichier === '') {
+    if (profil === 'prod')
+      throw new Error('profil prod refusé : SOUVERAIN_DNS_CONFIG requise (zones du service de résolution, T2-02)');
+    return undefined;
+  }
   const c = JSON.parse(readFileSync(fichier, 'utf8')) as {
-    primaire: { api: string; adresse: string };
-    secondaires: string[];
-    cleTsig: string;
     parametres: ConfigurationDns['parametres'];
     zoneAmorcage: string;
     amorcage: ConfigurationDns['amorcage'];
   };
-  if (!Array.isArray(c.secondaires) || c.secondaires.length < 2)
-    throw new Error('SOUVERAIN_DNS_CONFIG : au moins deux secondaires (DNS-12)');
-  // Refus au démarrage de toute valeur invalide (modèle non rempli, adresse ou nom faux) : sinon chaque tour
-  // du service échouerait en silence derrière une alerte répétée.
   try {
-    for (const u of [c.primaire.api, ...c.secondaires]) new URL(u);
-    if (isIP(c.primaire.adresse) === 0) throw new Error(`adresse du primaire invalide : ${c.primaire.adresse}`);
     absolu(c.zoneAmorcage);
-    absolu(c.cleTsig);
     soa(c.parametres);
     zoneSante(c.parametres);
     for (const f of [4, 6] as const)
       if (c.parametres.regions.some((r) => r.adressesPubliques.some((a) => isIP(a) === f)))
         enregistrementPasserelle(c.parametres.regions, f);
+    for (const r of c.amorcage) absolu(r.name);
   } catch (e) {
     throw new Error(`SOUVERAIN_DNS_CONFIG invalide : ${e instanceof Error ? e.message : String(e)}`, { cause: e });
   }
-  return {
-    porte: powerDns({
-      primaire: { ...c.primaire, cle },
-      secondaires: c.secondaires.map((api) => ({ api, cle })),
-      cleTsig: c.cleTsig,
-    }),
-    // Noms liés à une application : fournis par le moteur de déploiement (T2-11) ; aucun pour l'instant.
-    cfg: { parametres: c.parametres, zoneAmorcage: c.zoneAmorcage, amorcage: c.amorcage, heberges: new Set() },
-  };
+  // Noms liés à une application : fournis par le moteur de déploiement (T2-11) ; aucun pour l'instant.
+  return { parametres: c.parametres, zoneAmorcage: c.zoneAmorcage, amorcage: c.amorcage, heberges: new Set() };
+}
+
+/**
+ * DNS-15 : accès aux API de PowerDNS (primaire masqué et secondaires), sur le réseau d'administration.
+ * Obligatoire en production (le service de résolution fait partie de la plateforme, §9.5) ; facultatif en dev.
+ */
+export function dnsDeLEnvironnement(env: Env, profil: Profil): PorteDns | undefined {
+  const primaire = env['SOUVERAIN_DNS_PRIMAIRE_API'];
+  if (primaire === undefined || primaire === '') {
+    if (profil === 'prod')
+      throw new Error('profil prod refusé : SOUVERAIN_DNS_PRIMAIRE_API requise (surveillance des séries, DNS-15)');
+    return undefined;
+  }
+  const cle = exiger(env, 'SOUVERAIN_DNS_CLE_API');
+  const secondaires = exiger(env, 'SOUVERAIN_DNS_SECONDAIRES_API')
+    .split(',')
+    .map((x) => x.trim())
+    .filter((x) => x !== '');
+  if (secondaires.length === 0) throw new Error('SOUVERAIN_DNS_SECONDAIRES_API : au moins un secondaire');
+  return powerDns({
+    primaire: { api: primaire, cle, adresse: exiger(env, 'SOUVERAIN_DNS_PRIMAIRE_ADRESSE') },
+    secondaires: secondaires.map((api) => ({ api, cle })),
+    cleTsig: exiger(env, 'SOUVERAIN_DNS_CLE_TSIG'),
+  });
+}
+
+/**
+ * DNS-01 (D34) : clés publiques de confiance de la liste signée des extensions, lues dans le fichier PEM désigné
+ * par SOUVERAIN_CLES_CONFIGURATION (une ou plusieurs clés Ed25519 : rotation sans interruption). Obligatoire en
+ * production ; absent en dev : aucun chargement possible, donc aucune création d'extension.
+ */
+export function clesConfigurationDeLEnvironnement(env: Env, profil: Profil): KeyObject[] | undefined {
+  const fichier = env['SOUVERAIN_CLES_CONFIGURATION'];
+  if (fichier === undefined || fichier === '') {
+    if (profil === 'prod')
+      throw new Error(
+        'profil prod refusé : SOUVERAIN_CLES_CONFIGURATION requise (liste signée des extensions, DNS-01)',
+      );
+    return undefined;
+  }
+  const pems = readFileSync(fichier, 'utf8').match(/-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/g);
+  if (pems === null) throw new Error('SOUVERAIN_CLES_CONFIGURATION : aucune clé publique PEM');
+  return clesDeConfiance(pems);
 }
 
 const exiger = (env: Env, nom: string): string => {
@@ -329,10 +370,51 @@ export function configurationCollecte(env: Env, profil: Profil): ConfigCollecte 
   };
 }
 
+/**
+ * DNS-15 : relève les séries de toutes les zones à chaque période et alerte, zone par zone, quand la divergence
+ * dure plus de 5 minutes ; une panne du relevé (primaire injoignable) est elle aussi alertée. Un seul relevé à
+ * la fois. Rend la fonction d'arrêt.
+ */
+export function demarrerSurveillanceSeries(
+  porte: PorteDns,
+  alerter: (message: string, champs: Record<string, unknown>) => void,
+  intervalleMs = 30_000,
+  horloge: () => Date = () => new Date(),
+): () => void {
+  const suivis = new Map<string, SuiviSeries>();
+  let enCours = false;
+  const minuterie = setInterval(() => {
+    if (enCours) return;
+    enCours = true;
+    void surveillerSeries(porte, suivis, horloge())
+      .then(
+        (alertes) => {
+          for (const a of alertes)
+            alerter('numéros de série divergents depuis plus de 5 min (DNS-15)', {
+              zone: a.zone,
+              enRetard: a.enRetard,
+            });
+        },
+        (e: unknown) => {
+          alerter('surveillance des numéros de série en échec (DNS-15)', { nom: e instanceof Error ? e.name : '' });
+        },
+      )
+      .finally(() => {
+        enCours = false;
+      });
+  }, intervalleMs);
+  minuterie.unref();
+  return () => {
+    clearInterval(minuterie);
+  };
+}
+
 /** Intervalles des tâches de fond (réglables pour les essais). */
 export interface Intervalles {
   readonly surveillanceMs: number;
   readonly alertesMs: number;
+  /** DNS-15 : relevé des numéros de série (30 s par défaut). */
+  readonly seriesMs?: number;
 }
 
 export async function demarrer(
@@ -374,10 +456,12 @@ export async function demarrer(
   const proxy = env['SOUVERAIN_PROXY_SORTIE'];
   const [hoteProxy, portProxy] = proxy?.split(':') ?? [];
   const grappe = grappeDeLEnvironnement(env);
+  const clesConfiguration = clesConfigurationDeLEnvironnement(env, profil);
   const config: ConfigApi = {
     profil,
     pool,
     ...(grappe !== undefined ? { grappe } : {}),
+    ...(clesConfiguration !== undefined ? { clesConfiguration } : {}),
     ...configurationIdentite(env),
     ...(valkey !== undefined && abonne !== undefined ? { valkey, abonneValkey: abonne } : {}),
     curseurs: { courante: { id: 'k1', cle: cle(env, 'SOUVERAIN_CLE_CURSEURS', profil) } },
@@ -458,14 +542,22 @@ export async function demarrer(
     );
   }, SIGNAL_S * 1000);
   nodes.unref();
-  // T2-02 : réconciliation du DNS et surveillance des séries toutes les 30 s ; toute anomalie part en alerte.
-  const dns = serviceDnsDeLEnvironnement(env);
-  const arreterDns =
+  // DNS-15 : numéros de série du primaire et des secondaires relevés toutes les 30 s ; alerte au-delà de 5 min.
+  const dns = dnsDeLEnvironnement(env, profil);
+  const arreterSeries =
     dns === undefined
+      ? (): void => undefined
+      : demarrerSurveillanceSeries(
+          dns,
+          (m, champs) => config.journal?.('alerte', m, champs),
+          intervalles.seriesMs ?? 30_000,
+        );
+  // T2-02 : réconciliation registre → PowerDNS toutes les 30 s ; toute anomalie part en alerte.
+  const zonesDns = zonesDnsDeLEnvironnement(env, profil);
+  const arreterDns =
+    dns === undefined || zonesDns === undefined
       ? (): Promise<void> => Promise.resolve()
-      : demarrerServiceDns(pool, dns.porte, dns.cfg, (message, champs) => {
-          config.journal?.('alerte', message, champs);
-        });
+      : demarrerReconciliationDns(pool, dns, zonesDns, (m, champs) => config.journal?.('alerte', m, champs));
   const executants = grappe === undefined ? EXECUTANTS : { ...EXECUTANTS, ...executantsNoeuds() };
   const arreterExecutant = demarrerExecutant(pool, executants, (e: unknown) => {
     config.journal?.('alerte', 'exécutant des tâches en échec', { nom: e instanceof Error ? e.name : '' });
@@ -503,6 +595,7 @@ export async function demarrer(
     fermer: async () => {
       clearInterval(purge);
       clearInterval(nodes);
+      arreterSeries();
       clearInterval(scellement);
       clearInterval(recontrole);
       clearInterval(ancrage);

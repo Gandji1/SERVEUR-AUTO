@@ -5,3 +5,7 @@ export * from './evenements.js';
 export * from './secrets.js';
 export * from './droits.js';
 export * from './extensions.js';
+export * from './reservation.js';
+export * from './capacite.js';
+export * from './placement.js';
+export * from './montant.js';

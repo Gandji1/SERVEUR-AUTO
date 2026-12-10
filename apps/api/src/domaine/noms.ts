@@ -1,3 +1,5 @@
+import { BlockList, isIP } from 'node:net';
+import { adresseAdmise, type PolitiqueSortie } from '../http/sortie.js';
 import type { Client } from '../donnees/base.js';
 import { ErreurMetier } from './erreurs.js';
 import { auditer } from '../donnees/audit.js';
@@ -46,6 +48,20 @@ const PARAMETRE_ETAT: Readonly<Record<string, string>> = {
   QUARANTAINE: 'duree_quarantaine',
   TRANSFERT_EN_ATTENTE: 'duree_transfert',
   BLOQUE: 'duree_blocage',
+};
+
+/**
+ * Gardes nommées par contracts/machines/nom.json. `aucune_tache_active` : une réservation qui expire ne libère pas
+ * un nom sur lequel une tâche (création de site, etc.) est encore en file, en cours ou en compensation.
+ */
+const GARDES: Readonly<Record<string, (c: Client, n: Nom) => Promise<boolean>>> = {
+  aucune_tache_active: async (c, n) =>
+    (
+      await c.query(
+        "SELECT 1 FROM taches WHERE ressource_id = $1 AND etat IN ('EN_FILE', 'EN_COURS', 'COMPENSATION') LIMIT 1",
+        [n.id],
+      )
+    ).rowCount === 0,
 };
 
 /** DNS-05 : toute transition est horodatée, attribuée à un auteur et journalisée (journal du nom + audit). */
@@ -134,14 +150,26 @@ export async function changerNom(
   // Un rôle exigé par la machine (transfert d'office) n'est pas une formalité : il est contrôlé ici.
   if (r.transition.role !== undefined && r.transition.role !== options.role)
     throw new ErreurMetier('ROLE_REQUIRED', 403, `transition réservée au rôle ${r.transition.role}`);
+  // Une garde de la machine n'est pas décorative : inconnue, elle refuse (échec fermé) ; connue, elle est évaluée ici.
+  const garde = r.transition.garde;
+  if (garde !== undefined) {
+    const evaluer = GARDES[garde];
+    if (evaluer === undefined) throw new Error(`garde de la machine « nom » non implémentée : ${garde}`);
+    if (!(await evaluer(c, n)))
+      throw new ErreurMetier('GUARD_REFUSED', 409, `transition refusée par la garde « ${garde} »`);
+  }
   const effets = r.transition.effets ?? [];
-  const parametre = PARAMETRE_ETAT[r.etat];
+  // E-21 : un nom suspendu SUIT son échéance (la suspension ne l'efface ni ne la prolonge ; la réactivation non plus).
+  // Le renouvellement d'un nom en grâce suspendue repousse l'échéance comme celui d'un nom actif.
+  const conserve = evenement === 'suspendre' || (n.etat === 'SUSPENDU' && evenement === 'reactiver');
+  const parametre = r.etat === 'SUSPENDU' && evenement === 'renouveler' ? 'duree_active' : PARAMETRE_ETAT[r.etat];
   const colonnes: string[] = ['etat = $2', 'version = version + 1'];
   const valeurs: unknown[] = [id, r.etat];
-  colonnes.push(
-    parametre === undefined ? 'echeance = NULL' : `echeance = now() + $${String(valeurs.length + 1)}::interval`,
-  );
-  if (parametre !== undefined) valeurs.push(await duree(c, parametre));
+  if (!conserve)
+    colonnes.push(
+      parametre === undefined ? 'echeance = NULL' : `echeance = now() + $${String(valeurs.length + 1)}::interval`,
+    );
+  if (!conserve && parametre !== undefined) valeurs.push(await duree(c, parametre));
   if (effets.includes('incrementer_generation')) colonnes.push('generation = generation + 1');
   if (options.titulaireId !== undefined) {
     valeurs.push(options.titulaireId);
@@ -164,7 +192,93 @@ export async function changerNom(
     correlation: x.correlation,
   });
   await journaliser(c, x, n, evenement, r.etat, options.motif);
+  // D36 (E-15 §3) : un CNAME d'autrui qui vise ce nom suit la résolution du nom POUR SON DÉTENTEUR.
+  const detenteurChange = options.titulaireId !== undefined && options.titulaireId !== n.titulaire_id;
+  const resolvaitAvant = ETATS_RESOLUS_DETENTEUR.has(n.etat);
+  const resoutApres = ETATS_RESOLUS_DETENTEUR.has(r.etat);
+  if (detenteurChange) await basculerCnameVers(c, x, apres, 'desactiver', 'CIBLE_DETENTEUR');
+  // Nom libéré (fin de quarantaine) ou changement de détenteur : ce qui était désactivé pour l'état du nom le
+  // devient pour de bon — le nom repris est un autre contexte, même si le même locataire le reprend.
+  if (detenteurChange || r.etat === 'DISPONIBLE') await rendreDefinitif(c, apres);
+  if (detenteurChange) return apres;
+  if (resolvaitAvant && !resoutApres) await basculerCnameVers(c, x, apres, 'desactiver', 'CIBLE_ETAT');
+  else if (!resolvaitAvant && resoutApres) await basculerCnameVers(c, x, apres, 'reactiver', 'CIBLE_ETAT');
   return apres;
+}
+
+/**
+ * D36 : états où le nom résout pour son détenteur — lus dans la machine (`resolution: oui`), une seule source ;
+ * les CNAME d'autrui qui visent le nom restent actifs dans ces états.
+ */
+const ETATS_RESOLUS_DETENTEUR: ReadonlySet<string> = new Set(
+  Object.entries(MACHINES.nom.etats)
+    .filter(([, e]) => e['resolution'] === 'oui')
+    .map(([nom]) => nom),
+);
+
+/** Désignation d'un CNAME visant un nom (ou l'un de ses sous-domaines) : partagée par la bascule et le définitif. */
+const VISE_LE_NOM = `(rtrim(lower(e.valeur), '.') = f.fqdn OR right(rtrim(lower(e.valeur), '.'), length(f.fqdn) + 1) = '.' || f.fqdn)`;
+const FQDN_DU_NOM = `WITH f AS (SELECT n.etiquette || '.' || x.nom AS fqdn FROM noms n JOIN extensions x ON x.id = n.extension_id
+                 WHERE n.id = $1)`;
+
+/**
+ * E-15 §3 : un CNAME désactivé pour l'état du nom (CIBLE_ETAT) devient définitif (CIBLE_DETENTEUR) quand le nom
+ * est libéré ou change de détenteur ; il ne sera plus jamais réactivé. Le propriétaire a déjà été averti.
+ */
+async function rendreDefinitif(c: Client, cible: Nom): Promise<void> {
+  await c.query(
+    `${FQDN_DU_NOM}
+     UPDATE enregistrements_dns e SET motif_desactivation = 'CIBLE_DETENTEUR', version = e.version + 1
+       FROM f
+      WHERE e.type = 'CNAME' AND e.nom_id <> $1 AND e.motif_desactivation = 'CIBLE_ETAT' AND ${VISE_LE_NOM}`,
+    [cible.id],
+  );
+}
+
+/**
+ * E-15 §3, D36 : les CNAME d'AUTRES noms qui visent ce nom (ou l'un de ses sous-domaines) sont désactivés —
+ * retirés de la zone publiée — ou réactivés ; le propriétaire de chacun est averti par un événement sur son nom.
+ * Seul un CNAME désactivé pour CIBLE_ETAT se réactive : un changement de détenteur est définitif.
+ */
+async function basculerCnameVers(
+  c: Client,
+  x: Contexte,
+  cible: Nom,
+  sens: 'desactiver' | 'reactiver',
+  motif: 'CIBLE_ETAT' | 'CIBLE_DETENTEUR',
+): Promise<void> {
+  const d = await c.query<{ nom_id: string; sous_domaine: string; valeur: string }>(
+    `${FQDN_DU_NOM}
+     UPDATE enregistrements_dns e
+        SET desactive_le = CASE WHEN $3 THEN now() END,
+            motif_desactivation = CASE WHEN $3 THEN $2 END,
+            version = e.version + 1
+       FROM f
+      WHERE e.type = 'CNAME' AND e.nom_id <> $1
+        AND (CASE WHEN $3 THEN e.desactive_le IS NULL ELSE e.motif_desactivation = $2 END)
+        AND ${VISE_LE_NOM}
+     RETURNING e.nom_id, e.sous_domaine, e.valeur`,
+    [cible.id, motif, sens === 'desactiver'],
+  );
+  const parNom = new Map<string, { sousDomaine: string; valeur: string }[]>();
+  for (const l of d.rows)
+    parNom.set(l.nom_id, [...(parNom.get(l.nom_id) ?? []), { sousDomaine: l.sous_domaine, valeur: l.valeur }]);
+  const type = sens === 'desactiver' ? 'nom.cname_desactive' : 'nom.cname_reactive';
+  for (const [nomId, touches] of parNom) {
+    const v = await c.query<{ version: string }>(
+      'UPDATE noms SET version = version + 1 WHERE id = $1 RETURNING version',
+      [nomId],
+    );
+    await enregistrerEvenement(c, {
+      agregatType: 'nom',
+      agregatId: nomId,
+      version: Number(v.rows[0]?.version),
+      type,
+      donnees: { motif, cibleId: cible.id, enregistrements: touches },
+      correlation: x.correlation,
+    });
+    await auditer(c, { auteur: x.auteur, action: type, ressource: `nom/${nomId}` });
+  }
 }
 
 /** DNS-04 : attribution — le nom passe au titulaire, et sa génération change (E-15). */
@@ -186,6 +300,7 @@ const SUITE_ECHEANCE: Readonly<Record<string, string>> = {
   ACTIF: 'approcher_echeance',
   EXPIRATION_PROCHE: 'echoir',
   GRACE: 'fin_grace',
+  SUSPENDU: 'echoir',
   GRACE_SUSPENDUE: 'fin_grace',
   RETENTION: 'fin_retention',
   QUARANTAINE: 'fin_quarantaine',
@@ -194,18 +309,33 @@ const SUITE_ECHEANCE: Readonly<Record<string, string>> = {
 };
 
 export async function avancerEcheances(c: Client, x: Contexte, limite = 500): Promise<number> {
-  const echus = await c.query<{ id: string; etat: string }>(
-    `SELECT id, etat FROM noms WHERE echeance IS NOT NULL AND echeance <= now() ORDER BY echeance LIMIT $1`,
-    [limite],
-  );
   let faits = 0;
-  for (const n of echus.rows) {
-    const evenement = SUITE_ECHEANCE[n.etat];
-    if (evenement === undefined) continue;
-    await changerNom(c, x, n.id, evenement);
-    faits += 1;
+  // Parcours par curseur (échéance, id) : un nom retenu par une garde ne reste jamais en tête de la sélection,
+  // donc ne peut pas empêcher les suivants d'avancer, quel que soit leur nombre.
+  let curseur: { echeance: Date; id: string } | undefined;
+  for (;;) {
+    const page = await c.query<{ id: string; etat: string; echeance: Date }>(
+      `SELECT id, etat, echeance FROM noms
+        WHERE echeance IS NOT NULL AND echeance <= now()
+          AND ($2::timestamptz IS NULL OR (echeance, id) > ($2, $3::uuid))
+        ORDER BY echeance, id LIMIT $1`,
+      [limite, curseur?.echeance ?? null, curseur?.id ?? null],
+    );
+    for (const n of page.rows) {
+      curseur = { echeance: n.echeance, id: n.id };
+      const evenement = SUITE_ECHEANCE[n.etat];
+      if (evenement === undefined) continue;
+      try {
+        await changerNom(c, x, n.id, evenement);
+      } catch (e) {
+        // Une garde de la machine retient ce nom (ex. tâche encore active) : revu au cycle suivant.
+        if (e instanceof ErreurMetier && e.code === 'GUARD_REFUSED') continue;
+        throw e;
+      }
+      faits += 1;
+    }
+    if (page.rows.length < limite) return faits;
   }
-  return faits;
 }
 
 /* ------------------------------------------------------------------------------------------------------
@@ -242,6 +372,29 @@ async function nomDuTitulaire(c: Client, nomId: string, titulaireId: string): Pr
 }
 
 /**
+ * E-14 §2 : un A/AAAA libre n'est accepté que vers les plages publiques DÉCLARÉES du MOA (table administrée,
+ * configuration du déploiement), et jamais vers une plage réservée (RFC 6890) ni interne (grappe, gestion,
+ * stockage). Les plages refusées sont celles du proxy de sortie (http/sortie.ts) : une seule source.
+ */
+export interface PlagesEnregistrements {
+  readonly publiquesMoa: readonly string[];
+  readonly refus: PolitiqueSortie;
+}
+
+export function adresseEnregistrementAdmise(valeur: string, p: PlagesEnregistrements): boolean {
+  const famille = isIP(valeur);
+  if (famille === 0 || !adresseAdmise(valeur, p.refus)) return false;
+  const admises = new BlockList();
+  for (const plage of p.publiquesMoa) {
+    const [base, taille] = plage.split('/');
+    const f = isIP(base ?? '');
+    if (f === 0 || taille === undefined) throw new Error(`plage publique invalide : ${plage}`);
+    admises.addSubnet(base ?? '', Number(taille), f === 4 ? 'ipv4' : 'ipv6');
+  }
+  return admises.check(valeur, famille === 4 ? 'ipv4' : 'ipv6');
+}
+
+/**
  * Écrit un enregistrement. Les contrôles qui portent sur plusieurs lignes (exclusivité du CNAME, boucles,
  * quota, plages d'adresses — E-14, E-21) sont faits par la base dans un déclencheur, sous verrou (migration
  * 0014) : ils tiennent aussi contre une écriture qui contournerait ce code.
@@ -258,9 +411,16 @@ export async function ajouterEnregistrement(
     readonly priorite?: number;
     readonly ttl?: number;
   },
+  plages: PlagesEnregistrements,
 ): Promise<Enregistrement> {
   if ((TYPES_PLATEFORME as readonly string[]).includes(e.type))
     throw new ErreurMetier('RECORD_TYPE_RESERVED', 422, `${e.type} est géré par la plateforme (DNS-08)`);
+  if ((e.type === 'A' || e.type === 'AAAA') && !adresseEnregistrementAdmise(e.valeur, plages))
+    throw new ErreurMetier(
+      'RECORD_INVALID',
+      422,
+      'enregistrement refusé : adresse hors des plages publiques déclarées du MOA, ou réservée/interne (E-14)',
+    );
   const n = await nomDuTitulaire(c, e.nomId, titulaireId);
   const r = await c
     .query<Enregistrement>(
@@ -392,45 +552,16 @@ export async function transfererDOffice(
 }
 
 /**
- * DNS-01 : la liste des extensions est une donnée de configuration, chargée depuis un fichier dont
- * l'empreinte est contrôlée ; aucune extension n'est codée en dur. Le fichier altéré sans son empreinte est
- * refusé. La SIGNATURE du fichier (par opposition à son empreinte) relève de la chaîne de configuration
- * signée du client (CLI-12, lot L4) et de la cérémonie des clés : non vérifié ici.
+ * E-15 §4 (D37) : un nom débloqué reste en REVUE jusqu'à une décision motivée d'un super-administrateur, qui le
+ * rend à la quarantaine. Le rôle est contrôlé par la machine ; le motif écrit, ici puis par la base
+ * (`journal_noms_revue_motivee`).
  */
-export async function chargerExtensions(
-  c: Client,
-  x: Contexte,
-  configuration: {
-    readonly extensions: readonly string[];
-    readonly empreinte: string;
-    readonly empreinteAttendue: string;
-  },
-  creePar: string,
-): Promise<number> {
-  if (configuration.empreinte !== configuration.empreinteAttendue)
-    throw new ErreurMetier('CONFIG_FINGERPRINT_MISMATCH', 422, 'configuration des extensions altérée');
-  let ecrites = 0;
-  for (const nom of configuration.extensions) {
-    const r = await c.query<{ id: string }>(
-      'INSERT INTO extensions (nom, cree_par) VALUES ($1, $2) ON CONFLICT (nom) DO NOTHING RETURNING id',
-      [nom, creePar],
-    );
-    const id = r.rows[0]?.id;
-    if (id === undefined) continue;
-    await enregistrerEvenement(c, {
-      agregatType: 'extension',
-      agregatId: id,
-      version: 1,
-      type: 'extension.creee',
-      donnees: { nom, origine: 'configuration' },
-      correlation: x.correlation,
-    });
-    ecrites += 1;
-  }
-  await c.query(
-    `INSERT INTO configuration_extensions (empreinte, charge_par) VALUES ($1, $2)
-       ON CONFLICT (unique_ligne) DO UPDATE SET empreinte = $1, charge_par = $2, charge_le = now()`,
-    [configuration.empreinte, x.auteur],
-  );
-  return ecrites;
+export async function cloreRevue(c: Client, x: Contexte, nomId: string, motif: string, role: string): Promise<Nom> {
+  if (motif.trim().length < 10)
+    throw new ErreurMetier('REVIEW_REASON_REQUIRED', 422, 'clore une revue exige une décision motivée');
+  return changerNom(c, x, nomId, 'clore_revue', { motif, role }).catch((e: unknown) => {
+    if ((e as { constraint?: string }).constraint === 'journal_noms_revue_motivee')
+      throw new ErreurMetier('REVIEW_REASON_REQUIRED', 422, 'clore une revue exige une décision motivée');
+    throw e;
+  });
 }

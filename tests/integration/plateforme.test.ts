@@ -4,7 +4,7 @@
  * rôles en base. Opérations : extensions (DNS-02, D1), clients (création, liste, actions 202 — ADM-08).
  */
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
 import { recontrolerExtensions } from '../../apps/api/src/domaine/extensions.js';
 import { executerSuivante } from '../../apps/api/src/domaine/taches.js';
 import { transaction } from '../../apps/api/src/donnees/base.js';
@@ -13,9 +13,13 @@ import { VerificateurOidc } from '../../apps/api/src/http/oidc.js';
 import { executantsOrganisation, routesPlateforme } from '../../apps/api/src/http/serveur.js';
 import { autoriser, type Role } from '../../contracts/src/droits.js';
 import { banc, requete, type Banc } from './api-base.js';
+import { autoriserExtensions, listeExtensions, signataire } from './liste-signee.js';
 
 const KC = inject('keycloakUrl');
 const suffixe = randomBytes(4).toString('hex');
+// DNS-01 (D34) : signataire de la liste des extensions de cet essai ; ses noms sont seuls autorisés à la création.
+const LISTE = signataire();
+const AUTORISEES = [`bni${suffixe}`, `recheck${suffixe}`, `audit${suffixe}`];
 const REALM = `plateforme-${suffixe}`;
 const AUTRE = `locataires-${suffixe}`;
 const AUDIENCE = 'souverain-api';
@@ -112,9 +116,11 @@ async function provisionner(sujet: string, roles: string[]): Promise<void> {
   });
 }
 
-const comptes: Record<string, { jeton: string; sujet: string }> = {};
-
-beforeAll(async () => {
+const comptes: Record<string, { jeton: string; sujet: string; renouveler: () => Promise<string> }> = {};
+// E-31 : un jeton vit 5 min au plus. Sous la charge de la porte complète, ce fichier dure plus longtemps : les
+// jetons (et celui d'administration) sont donc renouvelés avant un cas s'ils ont plus de 3 min.
+let obtenusLe = 0;
+async function jetonAdmin(): Promise<void> {
   const t = await fetch(`${KC}/realms/master/protocol/openid-connect/token`, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -126,13 +132,24 @@ beforeAll(async () => {
     }),
   });
   admin = ((await t.json()) as { access_token: string }).access_token;
+}
+beforeEach(async () => {
+  if (Date.now() - obtenusLe < 180_000) return;
+  await jetonAdmin();
+  for (const c of Object.values(comptes)) c.jeton = await c.renouveler();
+  obtenusLe = Date.now();
+}, 60_000);
+
+beforeAll(async () => {
+  await jetonAdmin();
   await creerRealm(REALM);
   await creerRealm(AUTRE);
   const oidc = new VerificateurOidc([
     { issuer: `${KC}/realms/${REALM}`, realm: 'plateforme', audience: AUDIENCE },
     { issuer: `${KC}/realms/${AUTRE}`, realm: 'locataires', audience: AUDIENCE },
   ]);
-  b = await banc({ config: { oidc } });
+  b = await banc({ config: { oidc, clesConfiguration: LISTE.cles } });
+  await autoriserExtensions(b.pool, AUTORISEES, LISTE);
   for (const [login, roles] of [
     ['sa1', ['super_administrateur']],
     ['op1', ['operateur']],
@@ -142,17 +159,23 @@ beforeAll(async () => {
   ] as const) {
     const c = await creerCompte(REALM, login);
     await provisionner(c.sujet, [...roles]);
-    comptes[login] = { jeton: await jetonDe(REALM, login, c.mdp), sujet: c.sujet };
+    const renouveler = (): Promise<string> => jetonDe(REALM, login, c.mdp);
+    comptes[login] = { jeton: await renouveler(), sujet: c.sujet, renouveler };
   }
   const inconnu = await creerCompte(REALM, 'inconnu');
-  comptes['inconnu'] = { jeton: await jetonDe(REALM, 'inconnu', inconnu.mdp), sujet: inconnu.sujet };
+  const nouveau = async (nom: string, renouveler: () => Promise<string>, sujet: string): Promise<void> => {
+    comptes[nom] = { jeton: await renouveler(), sujet, renouveler };
+  };
+  await nouveau('inconnu', () => jetonDe(REALM, 'inconnu', inconnu.mdp), inconnu.sujet);
   const loc = await creerCompte(AUTRE, 'loc1');
-  comptes['autreRealm'] = { jeton: await jetonDe(AUTRE, 'loc1', loc.mdp), sujet: loc.sujet };
+  await nouveau('autreRealm', () => jetonDe(AUTRE, 'loc1', loc.mdp), loc.sujet);
   const sa = await creerCompte(REALM, 'sa-sans-aud');
-  comptes['sansAudience'] = { jeton: await jetonDe(REALM, 'sa-sans-aud', sa.mdp, 'sans-audience'), sujet: sa.sujet };
+  await nouveau('sansAudience', () => jetonDe(REALM, 'sa-sans-aud', sa.mdp, 'sans-audience'), sa.sujet);
+  obtenusLe = Date.now();
 }, 180_000);
 afterAll(async () => {
   await b.fermer();
+  await jetonAdmin();
   for (const r of [REALM, AUTRE]) await adminJson(`/${r}`, 'DELETE').catch(() => undefined);
 }, 60_000);
 
@@ -268,6 +291,40 @@ describe('ADM-01 et E-32 — droits de la plateforme', () => {
       const r = await requete(b.serveur, m, url, { jeton: j(qui), ...(corps !== undefined ? { corps } : {}) });
       expect({ qui, m, url, statut: r.statut }).toEqual({ qui, m, url, statut });
     }
+  });
+
+  it('DNS-01 (D34) : seule la dernière liste signée chargée autorise la création d’une extension', async () => {
+    const nom = `d34${suffixe}`;
+    const creer = async (): Promise<{ statut: number; code: unknown }> => {
+      const r = await requete(b.serveur, 'POST', '/api/v1/extensions', { jeton: j('sa1'), corps: { nom } });
+      return { statut: r.statut, code: r.corps['code'] };
+    };
+    // Absente de la liste chargée : refusée, même pour le super-administrateur.
+    expect(await creer()).toEqual({ statut: 422, code: 'EXTENSION_NOT_AUTHORIZED' });
+    const contenu = listeExtensions([...AUTORISEES, nom]);
+    const charger = (qui: string, signature: string, corps = contenu) =>
+      requete(b.serveur, 'POST', '/api/v1/extensions/configuration', {
+        jeton: j(qui),
+        corps: { contenu: corps.toString('base64'), signature },
+      });
+    // Réservé au super-administrateur ; signature d'une autre clé ou liste altérée : refusées, rien ne change.
+    expect((await charger('op1', LISTE.signer(contenu))).statut).toBe(403);
+    expect((await charger('sa1', signataire().signer(contenu))).corps['code']).toBe('CONFIG_SIGNATURE_INVALID');
+    const alteree = listeExtensions([...AUTORISEES, nom, 'pirate']);
+    expect((await charger('sa1', LISTE.signer(contenu), alteree)).corps['code']).toBe('CONFIG_SIGNATURE_INVALID');
+    expect(await creer()).toEqual({ statut: 422, code: 'EXTENSION_NOT_AUTHORIZED' });
+    // Bien signée : chargée (empreinte recalculée), sans créer d'extension ; rechargée : idempotent.
+    const ok = await charger('sa1', LISTE.signer(contenu));
+    expect(ok.statut).toBe(200);
+    expect(ok.corps['extensions']).toEqual([...AUTORISEES, nom]);
+    expect((await b.pool.query('SELECT 1 FROM extensions WHERE nom = $1', [nom])).rowCount).toBe(0);
+    expect((await charger('sa1', LISTE.signer(contenu))).corps['empreinte']).toBe(ok.corps['empreinte']);
+    const audits = await b.pool.query(
+      "SELECT 1 FROM journal_audit WHERE action = 'extension.liste_chargee' AND apres->>'empreinte' = $1",
+      [ok.corps['empreinte']],
+    );
+    expect(audits.rowCount).toBe(1);
+    expect((await creer()).statut).toBe(201);
   });
 
   it('DNS-02 et D1 : le super-administrateur crée une extension ; collision publique 422, doublon 409', async () => {
@@ -490,6 +547,7 @@ describe('ADM-01 — matrice rôles × routes de la plateforme, éprouvée contr
     'POST /api/v1/deconnexion': 'session.gerer',
     'GET /api/v1/extensions': 'extension.lire',
     'POST /api/v1/extensions': 'extension.gerer',
+    'POST /api/v1/extensions/configuration': 'extension.gerer',
     'GET /api/v1/organizations': 'organisation.lire',
     'POST /api/v1/organizations': 'organisation.creer',
     'POST /api/v1/organizations/:organisationId/actions/suspendre': 'organisation.suspendre',

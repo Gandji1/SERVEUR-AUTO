@@ -15,6 +15,7 @@ const TON: Readonly<Record<string, 'ok' | 'alerte' | 'danger' | 'neutre'>> = {
   VIDANGE: 'alerte',
   INSCRIT: 'alerte',
   RESERVE: 'alerte',
+  REVUE: 'alerte',
   ECHEC: 'danger',
   QUARANTAINE: 'danger',
   SUSPENDU: 'danger',

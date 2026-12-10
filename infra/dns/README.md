@@ -56,3 +56,43 @@ détecté).
 | Écoute IPv6 | Le banc Docker est en IPv4 seule ; la configuration produite écoute aussi en IPv6 | Banc matériel |
 | Domaine d'amorçage réel (`@DOMAINE_AMORCAGE@`) | D2 : domaine à acquérir | Acquisition |
 | DNSSEC (DNS-16) | Analyse : `preuves/DNS-16.md`, à valider par le MOA | Validation MOA |
+
+## DNS-14 : échec intermittent de l'essai — cause et correction (2026-12-07) — fait
+
+Constat : l'essai recevait parfois une vue fausse, par exemple la région A pour un client distant (2026-12-07) ou
+les adresses publiques pour un client local. Cause : PowerDNS ne lance le contrôle de santé (`ifportup`) d'une
+passerelle qu'à la première question qui la cite. Tant que ce contrôle n'a pas abouti, il tient la passerelle pour
+absente et saute à l'ensemble suivant. Chaque secondaire a ses propres contrôles, et le frontal répartit les
+questions entre les deux. Les deux cas observés en découlent.
+
+Correction : le banc est neuf à chaque exécution. La préparation de l'essai pose une question par branche de
+l'enregistrement (réseau local, région proche, ailleurs) à chaque secondaire, puis attend deux intervalles
+(`lua-health-checks-interval=5`). C'est une attente fixe, sans condition : chaque assertion n'interroge qu'une fois.
+Résultat : 3 exécutions de suite, 9/9 à chaque fois.
+
+En exploitation : juste après le démarrage d'un secondaire, la première réponse pour un nom peut sauter une région
+saine pendant au plus un intervalle (5 s).
+
+## DNS-01 : liste signée des extensions — réserve ouverte (2026-12-07)
+
+Vérifiée de façon indépendante : conforme. Réserve : le document signé (`{"version":1,"extensions":[...]}`) n'a ni
+numéro de série ni date ; une ancienne liste valablement signée peut donc être rechargée et redevenir « la
+dernière chargée ». Limites : le chargement exige le rôle super-administrateur et ne crée aucune extension.
+Corriger suppose de changer le format signé (numéro de série monotone refusant tout retour en arrière) : décision
+à faire trancher par le MOA (ENG-11), avec un essai de rejeu. Non traité ici.
+
+## DNS-14 : réserves de la vérification indépendante (2026-12-07)
+
+Conforme avec réserve : 9/9 à l'exécution (4 exécutions de suite sans échec, avec la correction). Réserves, sans
+effet sur l'exigence : le cas « ailleurs » (ordre déclaré) interroge directement le secondaire, sans passer par le
+frontal ; le cas local ne forge pas de sous-réseau distant sur le port 53 du réseau local (le frontal remplace
+de toute façon le sous-réseau client par l'adresse réelle). Le vérificateur a jugé l'essai, non relu le code source.
+
+## DNS-04 : limites connues du registre des noms (2026-12-07)
+
+- La base exige qu'un changement d'état d'un nom soit journalisé dans la même transaction (migration 0018) et que
+  le journal soit en ajout seul. Elle ne recopie pas la machine : un rôle applicatif compromis pourrait écrire à
+  la fois une ligne de journal et l'état. La machine reste écrite à un seul endroit (`contracts/machines/nom.json`) ;
+  la trace du faux serait visible dans le journal et l'audit.
+- Réactivation d'un nom en grâce suspendue : il retrouve une grâce ordinaire NEUVE (durée de grâce paramétrée),
+  la machine ne disant rien d'un reliquat. À confirmer par le MOA si un reliquat est voulu.

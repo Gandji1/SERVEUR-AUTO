@@ -29,6 +29,12 @@ SYSTEME=(
 # depuis le miroir (idempotent). « k3d image import » se dit réussi sans rien importer ici : import par ctr, vérifié.
 noeuds() { docker ps --format '{{.Names}}' | grep -E "^k3d-$NOM-(server|agent)-[0-9]+$" | sort; }
 importer() {
+  # Après un redémarrage, un nœud peut être encore marqué « Ready » (état périmé) alors que son containerd
+  # n'a pas redémarré : l'import échouerait. On attend le containerd de chaque nœud (2 min au plus).
+  for n in $(noeuds); do
+    for _ in $(seq 1 60); do docker exec "$n" ctr -n k8s.io version >/dev/null 2>&1 && break; sleep 2; done
+    docker exec "$n" ctr -n k8s.io version >/dev/null
+  done
   for ref in "$PAUSE_MIROIR=$PAUSE" "$BUSYBOX_MIROIR=$BUSYBOX" "${SYSTEME[@]}"; do
     miroir=${ref%%=*} local_=${ref#*=}
     docker pull -q "$miroir" >/dev/null
@@ -83,6 +89,15 @@ case ${1:-etat} in
     mkdir -p .outils/grappe
     # La configuration des serveurs est celle du banc (lab/banc/k3s-config.yaml), aux écarts Docker près.
     node infra/grappe/config-simulation.mjs "$CONFIG.neuf" "$AGENT.neuf"
+    # Grappe listée mais incomplète : réseau Docker disparu (redémarrage de Docker : k3d plante à la création,
+    # « nil pointer » dans GetIP) ou conteneur de nœud absent (création interrompue). Irréparable : elle est
+    # supprimée, avec ses restes, puis recréée (constats du 2026-12-07).
+    presents=$(docker ps -a --format '{{.Names}}' | grep -cE "^k3d-$NOM-(server-[0-2]|agent-0)$" || true)
+    if k3d cluster list "$NOM" >/dev/null 2>&1 &&
+      { ! docker network inspect "k3d-$NOM" >/dev/null 2>&1 || [ "$presents" != 4 ]; }; then
+      k3d cluster delete "$NOM" >/dev/null 2>&1 || true
+      docker ps -a --format '{{.Names}}' | grep -E "^k3d-$NOM-" | xargs -r docker rm -f >/dev/null 2>&1 || true
+    fi
     if k3d cluster list "$NOM" >/dev/null 2>&1; then
       # Grappe présente : réutilisée si sa configuration est inchangée et ses 3 serveurs prêts ; sinon recréée.
       # Après un redémarrage de Docker, les conteneurs repartent dans le désordre : l'agent (adresse attribuée

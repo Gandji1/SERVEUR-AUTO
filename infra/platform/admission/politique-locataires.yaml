@@ -1,4 +1,4 @@
-# T2-10 — admission des charges d'un locataire (APP-11, APP-12, APP-13, SEC-11, corrigé par E-28).
+# T2-10 — admission des charges d'un locataire (APP-11, APP-12, APP-13, APP-14, APP-15, SEC-11, corrigé par E-28).
 #
 # E-28 : la politique est STRICTE ET SANS EXCEPTION sur les espaces de locataires. Elle est appliquée par
 # l'admission du plan de contrôle lui-même : aucune charge ne s'exécute dans un espace de locataire si elle
@@ -88,6 +88,23 @@ spec:
         variables.conteneurs.all(c, has(c.resources) && has(c.resources.limits) &&
           'cpu' in c.resources.limits && 'memory' in c.resources.limits)
       message: 'APP-15 : chaque conteneur déclare ses limites de processeur et de mémoire'
+      reason: Forbidden
+    # APP-15 : débit de sortie déclaré et plafonné par pod. Le greffon « bandwidth » du réseau de pods le
+    # traduit en limitation de débit (prouvé par l'essai) ; sans l'annotation, un pod saturerait la liaison du nœud.
+    # Le plafond (100M, en bit/s) est PROVISOIRE : valeur à faire trancher par le MOA (README, ENG-11).
+    - expression: >-
+        object.metadata.?annotations[?'kubernetes.io/egress-bandwidth'].hasValue() &&
+        isQuantity(object.metadata.annotations['kubernetes.io/egress-bandwidth']) &&
+        quantity(object.metadata.annotations['kubernetes.io/egress-bandwidth']).compareTo(quantity('100M')) <= 0
+      message: 'APP-15 : chaque pod déclare son débit de sortie (annotation kubernetes.io/egress-bandwidth, au plus 100M)'
+      reason: Forbidden
+    # APP-14 : le code non vérifié ne s'exécute QUE sous la classe gVisor. L'étiquette est posée par le moteur de
+    # déploiement (T2-11) ; un pod qui la porte sans la classe est refusé, et il ne peut pas la retirer sans que
+    # le moteur le sache. Le cas d'un pod SANS étiquette est une décision du MOA (README).
+    - expression: >-
+        object.metadata.?labels[?'souverain.internal/code'].orValue('') != 'non-verifie' ||
+        object.spec.?runtimeClassName.orValue('') == 'gvisor'
+      message: 'APP-14 : le code non vérifié (souverain.internal/code=non-verifie) exige runtimeClassName gvisor'
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

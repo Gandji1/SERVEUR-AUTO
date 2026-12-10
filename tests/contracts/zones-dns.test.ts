@@ -139,7 +139,7 @@ describe('T2-02 — zones calculées depuis le registre', () => {
         etat,
       ).toEqual(['site.bni.']);
     }
-    for (const etat of ['RESERVE', 'RETENTION', 'QUARANTAINE', 'BLOQUE', 'DISPONIBLE'])
+    for (const etat of ['RESERVE', 'RETENTION', 'QUARANTAINE', 'BLOQUE', 'REVUE', 'DISPONIBLE'])
       expect(
         zoneExtension('bni', [nom(etat, avec)], new Set(), P, TITULAIRES).rrsets.map((r) => r.type),
         etat,

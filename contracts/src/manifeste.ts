@@ -1,6 +1,7 @@
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { parseAllDocuments } from 'yaml';
 import schema from '../souverain.schema.json' with { type: 'json' };
+import { alphaAdmis, type MesuresMemoire } from './reservation.js';
 
 export interface Ressources {
   readonly cpu: string;
@@ -40,6 +41,8 @@ export interface Contexte {
   readonly quotas: Quotas;
   /** Hôte du registre d'images interne (Zot, ADR-19), par exemple « registre.internal ». */
   readonly registreInterne: string;
+  /** CLU-15 : mesures observées de la mémoire de CETTE application ; sans elles, α < 1 est refusé. */
+  readonly mesuresMemoire?: MesuresMemoire;
 }
 
 /** Premiers segments de montage réservés au système (APP-13). */
@@ -69,21 +72,9 @@ export interface Erreur {
 const ajv = new Ajv2020({ allErrors: true, strict: true });
 const valider = ajv.compile(schema);
 
-const UNITES: Readonly<Record<string, number>> = { Mi: 2 ** 20, Gi: 2 ** 30, Ti: 2 ** 40 };
+import { octets, millicoeurs } from './unites.js';
 
-export function octets(taille: string): number {
-  const m = /^([1-9][0-9]{0,5})(Mi|Gi|Ti)$/.exec(taille);
-  const unite = m?.[2] === undefined ? undefined : UNITES[m[2]];
-  if (m?.[1] === undefined || unite === undefined) throw new RangeError(`taille invalide : ${taille}`);
-  return Number(m[1]) * unite;
-}
-
-export function millicoeurs(cpu: string): number {
-  const m = /^(?:([1-9][0-9]{0,5})m|([1-9][0-9]{0,2}))$/.exec(cpu);
-  if (m?.[1] !== undefined) return Number(m[1]);
-  if (m?.[2] !== undefined) return Number(m[2]) * 1000;
-  throw new RangeError(`processeur invalide : ${cpu}`);
-}
+export { octets, millicoeurs };
 
 /** Valide un manifeste : schéma (APP-04, APP-16), règles sémantiques (DAT-07, CLU-15, E-23) et quotas (APP-16). */
 export function validerManifeste(document: unknown, contexte: Contexte): Erreur[] {
@@ -122,8 +113,13 @@ function reglesSemantiques(m: Manifeste, contexte: Contexte): Erreur[] {
       ajouter('/spec/resources/requests/cpu', 'RESERVATION_SUPERIEURE', 'réservation > limite');
     if (octets(req.memory) > octets(lim.memory))
       ajouter('/spec/resources/requests/memory', 'RESERVATION_SUPERIEURE', 'réservation > limite');
-    if (octets(req.memory) < octets(lim.memory))
-      ajouter('/spec/resources/requests/memory', 'ALPHA_NON_MESURE', 'CLU-15 et E-27 : α < 1 seulement après mesures');
+    const alpha = alphaAdmis(s.class, octets(req.memory), octets(lim.memory), contexte.mesuresMemoire);
+    if (!alpha.admis)
+      ajouter(
+        '/spec/resources/requests/memory',
+        alpha.code,
+        'CLU-15 et E-27 : α < 1 seulement sur 14 jours de mesures, hors classe Or, accepté par le propriétaire',
+      );
   }
   if (s.services?.database?.engine === 'sqlite' && (s.class === 'argent' || s.class === 'or')) {
     ajouter('/spec/services/database/engine', 'SQLITE_CLASSE', 'DAT-07 : SQLite exclu des classes Argent et Or');
