@@ -21,7 +21,8 @@ import { DepotGarage } from '../../apps/api/src/infra/depot-garage.js';
 
 const R = new URL('../../', import.meta.url).pathname;
 const NOM = 'souverain-grappe-essai';
-const NS = 'objets';
+const NS = process.env['SOUVERAIN_NS_OBJETS'] ?? 'objets';
+const NODEPORT = Number(process.env['SOUVERAIN_NODEPORT_OBJETS'] ?? '31900');
 const REGION = 'souverain';
 const docker = (...a: string[]): string =>
   execFileSync('docker', a, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }).trim();
@@ -139,13 +140,13 @@ beforeAll(async () => {
       spec: {
         type: 'NodePort',
         selector: { app: 'garage' },
-        ports: [{ port: 3900, targetPort: 3900, nodePort: 31900 }],
+        ports: [{ port: 3900, targetPort: 3900, nodePort: NODEPORT }],
       },
     }),
     encoding: 'utf8',
   });
   const ip = docker('inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', `k3d-${NOM}-server-1`);
-  s3Base = `http://${ip}:31900`;
+  s3Base = `http://${ip}:${String(NODEPORT)}`;
 }, 2_400_000);
 
 afterAll(() => {
@@ -154,7 +155,7 @@ afterAll(() => {
 });
 
 /** Crée une clé et un compartiment pour une application, et rend la clé. */
-const attribuer = (app: string): Cle => {
+const attribuer = async (app: string): Promise<Cle> => {
   const sortie = garage('key', 'create', `cle-${app}`);
   const id = /GK[0-9a-f]+/.exec(sortie)?.[0] ?? '';
   const secret = /Secret key:\s+([0-9a-f]{64})/.exec(sortie)?.[1] ?? '';
@@ -162,6 +163,15 @@ const attribuer = (app: string): Cle => {
   expect(secret, sortie).toMatch(/^[0-9a-f]{64}$/);
   garage('bucket', 'create', `c-${app}`);
   garage('bucket', 'allow', '--read', '--write', `c-${app}`, '--key', `cle-${app}`);
+  // Les permissions se propagent entre instances : on attend (borné) que 6 lectures de suite, réparties sur les
+  // instances par le service, soient acceptées, pour qu'un 403 transitoire ne fausse pas l'essai.
+  let suite = 0;
+  for (let i = 0; i < 60 && suite < 6; i++) {
+    const r = await s3({ id, secret }, 'HEAD', `/c-${app}`);
+    suite = r.statut === 200 ? suite + 1 : 0;
+    if (suite < 6) await dormir(500);
+  }
+  expect(suite, 'permissions non propagées').toBe(6);
   return { id, secret };
 };
 
@@ -182,11 +192,29 @@ describe('T2-08 — objets et médias (Garage)', () => {
     expect(new Set(noeuds).size).toBe(3);
   });
 
+  it('DAT-09 : l’API d’administration (3903) n’est pas joignable depuis le réseau ; l’API S3 (3900) l’est (E-17 §1)', () => {
+    const ip = kubectl('-n', NS, 'get', 'pod', 'garage-0', '-o', 'jsonpath={.status.podIP}');
+    // Le nœud n'a pas « nc » : wget (busybox) distingue une connexion établie (même refusée en HTTP, 403) d'une
+    // connexion refusée ou sans réponse.
+    const ouvert = (port: number): boolean => {
+      const sortie = spawnSync(
+        'docker',
+        ['exec', `k3d-${NOM}-server-1`, 'sh', '-c', `wget -T 3 -S -O- http://${ip}:${String(port)}/ 2>&1`],
+        { encoding: 'utf8' },
+      ).stdout;
+      return /HTTP\/1\.[01] \d{3}/.test(sortie);
+    };
+    expect(ouvert(3900), 'S3 doit répondre').toBe(true);
+    expect(ouvert(3903), 'administration jointe depuis le réseau').toBe(false);
+    // Et la ligne de commande d'administration, lancée dans l'instance, fonctionne bien par la boucle locale.
+    expect(garage('status')).toContain('HEALTHY NODES');
+  });
+
   it('DAT-09 : une clé par application et par compartiment — la clé de l’une n’ouvre pas le compartiment de l’autre', async () => {
     const a = `a${randomBytes(3).toString('hex')}`;
     const b = `b${randomBytes(3).toString('hex')}`;
-    const cleA = attribuer(a);
-    attribuer(b);
+    const cleA = await attribuer(a);
+    await attribuer(b);
     // La clé de A écrit et relit chez A.
     const contenu = new TextEncoder().encode('bonjour');
     expect((await s3(cleA, 'PUT', `/c-${a}/essai.txt`, { corps: contenu })).statut).toBe(200);
@@ -202,7 +230,7 @@ describe('T2-08 — objets et médias (Garage)', () => {
 
   it('DAT-10 : envoi fractionné interrompu puis REPRIS, sans recommencer les parties déjà envoyées', async () => {
     const app = `m${randomBytes(3).toString('hex')}`;
-    const cle = attribuer(app);
+    const cle = await attribuer(app);
     const compartiment = `c-${app}`;
     const debut = await s3(cle, 'POST', `/${compartiment}/media.bin`, { requete: 'uploads=' });
     expect(debut.statut).toBe(200);
@@ -245,7 +273,7 @@ describe('T2-08 — objets et médias (Garage)', () => {
 
   it('DAT-13 : Garage n’offre ni versionnage ni verrou d’objet — aucune application ne doit les supposer', async () => {
     const app = `v${randomBytes(3).toString('hex')}`;
-    const cle = attribuer(app);
+    const cle = await attribuer(app);
     const activer = await s3(cle, 'PUT', `/c-${app}`, {
       requete: 'versioning=',
       corps: new TextEncoder().encode('<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>'),
@@ -291,7 +319,7 @@ describe('T2-08 — DAT-10 : URL présignées de courte durée, sur Garage réel
 
   it('DAT-10 : le PUT par URL présignée réussit avant l’expiration, ÉCHOUE après (expiration réelle de 2 s)', async () => {
     const app = `p${randomBytes(3).toString('hex')}`;
-    const cle = attribuer(app);
+    const cle = await attribuer(app);
     const c = `c-${app}`;
     // Avant l'expiration : l'objet est écrit, et relisible avec la clé.
     const avant = await envoyer('PUT', presigner(cle, c, 'PUT', 'avant.txt', 2), 'avant');
@@ -310,7 +338,7 @@ describe('T2-08 — DAT-10 : URL présignées de courte durée, sur Garage réel
 
   it('DAT-10 : une URL altérée est refusée (clé d’objet, méthode, durée, signature, secret) ; l’intacte est acceptée', async () => {
     const app = `t${randomBytes(3).toString('hex')}`;
-    const cle = attribuer(app);
+    const cle = await attribuer(app);
     const c = `c-${app}`;
     await s3(cle, 'PUT', `/${c}/cible.txt`, { corps: new TextEncoder().encode('secret') });
     const bonne = presigner(cle, c, 'GET', 'cible.txt', 60);
@@ -378,7 +406,7 @@ describe('T2-08 — DAT-10 : URL présignées de courte durée, sur Garage réel
 
   it('DAT-10 : envoi fractionné ENTIÈREMENT par URL présignées (ouverture, partie, achèvement)', async () => {
     const app = `f${randomBytes(3).toString('hex')}`;
-    const cle = attribuer(app);
+    const cle = await attribuer(app);
     const c = `c-${app}`;
     const debut = await envoyer('POST', presigner(cle, c, 'POST', 'gros.bin', 60, { uploads: '' }));
     const xml = await debut.text();
@@ -405,7 +433,7 @@ describe('T2-08 — DAT-10 : URL présignées de courte durée, sur Garage réel
 describe('T2-08 — DAT-12 : cycle de vie et quotas de compartiment, sur Garage réel', () => {
   it('DAT-12 : la règle (envois inachevés + préfixe temporaire) est posée sur Garage et relue à l’identique', async () => {
     const app = `l${randomBytes(3).toString('hex')}`;
-    const cle = attribuer(app);
+    const cle = await attribuer(app);
     const c = `c-${app}`;
     // La configuration d'un compartiment exige la permission « propriétaire » : elle est posée par
     // l'approvisionnement, jamais par la clé de données d'une application (refus 403 sinon, constaté).
@@ -421,8 +449,22 @@ describe('T2-08 — DAT-12 : cycle de vie et quotas de compartiment, sur Garage 
       }
     }
     expect(avant, 'aucune règle avant la pose').toBeNull();
-    await depot.poserCycleDeVie(configurationCycleDeVie());
-    const relue = (await depot.lireCycleDeVie()) ?? '';
+    // Même propagation pour la permission « propriétaire » : pose reprise (bornée) tant qu'elle est refusée.
+    for (let i = 0; ; i++) {
+      try {
+        await depot.poserCycleDeVie(configurationCycleDeVie());
+        break;
+      } catch (e) {
+        if (i >= 20) throw e;
+        await dormir(1000);
+      }
+    }
+    // La configuration de compartiment se propage entre instances : relecture bornée (15 s) jusqu'à voir la règle.
+    let relue = '';
+    for (let i = 0; i < 15 && !relue.includes(REGLE_ENVOIS_INACHEVES); i++) {
+      relue = (await depot.lireCycleDeVie()) ?? '';
+      if (!relue.includes(REGLE_ENVOIS_INACHEVES)) await dormir(1000);
+    }
     expect(relue).toContain(`<ID>${REGLE_ENVOIS_INACHEVES}</ID>`);
     expect(relue).toContain(`<ID>${REGLE_PREFIXE_TEMPORAIRE}</ID>`);
     expect(relue).toMatch(/<DaysAfterInitiation>1<\/DaysAfterInitiation>/);
@@ -435,7 +477,7 @@ describe('T2-08 — DAT-12 : cycle de vie et quotas de compartiment, sur Garage 
 
   it('DAT-12 : Garage offre des quotas de compartiment ; posés, ils sont relus et refusent le dépassement', async () => {
     const app = `q${randomBytes(3).toString('hex')}`;
-    const cle = attribuer(app);
+    const cle = await attribuer(app);
     const c = `c-${app}`;
     garage('bucket', 'set-quotas', '--max-size', '200KiB', '--max-objects', '1000', c);
     const info = garage('bucket', 'info', c);
@@ -468,7 +510,7 @@ describe('T2-08 — DAT-11 et DAT-14 : dépôt réel — un refus n’atteint ja
 
   it('DAT-11 : exécutable déguisé, type faux, trop grand, infecté, analyseur absent : AUCUN objet n’est créé', async () => {
     const app = `d${randomBytes(3).toString('hex')}`;
-    const cle = attribuer(app);
+    const cle = await attribuer(app);
     const c = `c-${app}`;
     const depot = new DepotGarage({ base: s3Base, region: REGION, compartiment: c, acces: cle });
     // Témoin d'abord : un envoi conforme et analysé est écrit (la clé et le compartiment sont opérationnels,
@@ -515,7 +557,7 @@ describe('T2-08 — DAT-11 et DAT-14 : dépôt réel — un refus n’atteint ja
 
   it('DAT-14 : un fichier sensible est chiffré par l’application AVANT Garage — Garage ne stocke que du chiffré', async () => {
     const app = `s${randomBytes(3).toString('hex')}`;
-    const cle = attribuer(app);
+    const cle = await attribuer(app);
     const c = `c-${app}`;
     const depot = new DepotGarage({ base: s3Base, region: REGION, compartiment: c, acces: cle });
     const cleDonnees = randomBytes(32); // clé d'essai éphémère

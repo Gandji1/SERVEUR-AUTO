@@ -11,7 +11,7 @@ import { deposerMedia, type DepotObjets } from '../../apps/api/src/domaine/depot
 import type { Limites } from '../../apps/api/src/domaine/medias.js';
 import { AnalyseurClamd } from '../../apps/api/src/infra/clamd.js';
 
-const IMAGE = 'mirror.gcr.io/clamav/clamav@sha256:918b668d446b43590ab99ed418b987b38dd8785a938a8d6e15f6836961458a83';
+const IMAGE = 'mirror.gcr.io/clamav/clamav@sha256:64e30c0bf976198024deb3dc6d5cfe2485fb969c0f73549ba0fdb364b9469614';
 const NOM = `clamd-essai-${randomBytes(3).toString('hex')}`;
 const PORT = 33_000 + Math.floor(Math.random() * 900);
 // EICAR est coupée en deux : le dépôt ne contient pas la chaîne entière, qu'un antivirus de poste signalerait.

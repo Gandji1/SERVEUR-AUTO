@@ -42,8 +42,10 @@ data:
     api_bind_addr = "0.0.0.0:3900"
     root_domain = ".objets.souverain.internal"
 
+    # E-17 §1 : l'administration n'écoute QUE sur la boucle locale du conteneur (la ligne de commande de
+    # Garage, lancée dans l'instance, s'y connecte) ; elle n'est ni dans le Service ni joignable du réseau.
     [admin]
-    api_bind_addr = "0.0.0.0:3903"
+    api_bind_addr = "127.0.0.1:3903"
 ---
 apiVersion: v1
 kind: Service
@@ -54,7 +56,6 @@ spec:
   ports:
     - { name: s3, port: 3900 }
     - { name: rpc, port: 3901 }
-    - { name: admin, port: 3903 }
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -93,7 +94,6 @@ spec:
           ports:
             - { name: s3, containerPort: 3900 }
             - { name: rpc, containerPort: 3901 }
-            - { name: admin, containerPort: 3903 }
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: { drop: [ALL] }
