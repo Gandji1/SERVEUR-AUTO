@@ -25,6 +25,7 @@ import { createServer, request as httpRequest, type Server } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -206,7 +207,8 @@ function lancerPasserelle(nom: string, aliases: string[]): void {
 beforeAll(async () => {
   expect(EMPREINTE).toMatch(/^sha256:/);
   a = ouvrirAtelier();
-  dossier = mkdtempSync(join(RACINE_DEPOT, 'build', 'a5-pass-'));
+  // Hors du dépôt : les sockets d'administration casseraient toute copie du dépôt (tests/kit).
+  dossier = mkdtempSync(join(tmpdir(), 'a5-pass-'));
   chmodSync(dossier, 0o755);
   a.lancer('racine', ['racine']);
   a.lancer('intermediaire', ['racine', 'inter-region-b']);
