@@ -1,0 +1,31 @@
+# PKI-09, ADR-45 : adresse virtuelle d'une région pour ses deux passerelles. Chaque passerelle vérifie que son port
+# HTTPS répond (§5.4) ; si elle tombe, l'autre reprend l'adresse en quelques secondes. Annonces en unicast vers
+# l'autre passerelle seulement. Là où le réseau ou l'opérateur ne permet pas le VRRP, plusieurs enregistrements
+# d'adresse et le retrait par DNS-13 bornent la coupure : cette configuration ne s'y applique pas.
+global_defs {
+  script_user root
+  enable_script_security
+}
+vrrp_script https {
+  script "/usr/bin/timeout 2 /bin/bash -c '</dev/tcp/127.0.0.1/443'"
+  interval 1
+  fall 2
+  rise 2
+}
+vrrp_instance passerelles {
+  state BACKUP
+  interface @INTERFACE@
+  virtual_router_id @ROUTEUR@
+  priority @PRIORITE@
+  advert_int 1
+  unicast_src_ip @IP@
+  unicast_peer {
+@PAIRS@
+  }
+  virtual_ipaddress {
+    @VIP@
+  }
+  track_script {
+    https
+  }
+}

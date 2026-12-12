@@ -263,3 +263,30 @@ adr = ADR-25
 version = 20-1ubuntu2
 source = paquet Ubuntu 26.04 (archive signée de la distribution, ADR-01)
 empreinte = vérifiée par apt (Release signé, sommes SHA-256 de l'archive)
+
+# Passerelle HTTPS (T2-05) — constructeur et modules Caddy figés par version et somme du module Go (PKI-03 : « module
+# Caddy audité et figé »). Construction : infra/passerelle/Dockerfile (xcaddy), image d'exécution = [caddy] ci-dessus.
+
+[caddy-constructeur]
+adr = ADR-03
+version = 2.11.9-builder
+image = mirror.gcr.io/library/caddy
+empreinte = sha256:8e55b867a920d1aa86d7889e73a4e06740443d6d8d7c85580f648af860c6169c
+
+[coraza-caddy]
+adr = ADR-31
+version = v2.7.0
+source = github.com/corazawaf/coraza-caddy/v2 (règles OWASP CRS v4.30.0 embarquées)
+empreinte = h1:jinSD1h89Gid/sFL9Ay5LpejtY4YMdskE9MblBupgT0=
+
+[caddy-dns-powerdns]
+adr = ADR-03
+version = v1.0.2
+source = github.com/caddy-dns/powerdns (DNS-01 : noms génériques seulement, E-18 §3)
+empreinte = h1:Biifa1fOiWdxDIrR/riQN9c0RQFIPcdvNQrK1aJDflg=
+
+[caddy-ratelimit]
+adr = ADR-03
+version = v0.1.0
+source = github.com/mholt/caddy-ratelimit (PKI-08 : module ajouté à Caddy, point de décision du MOA)
+empreinte = h1:73lOvdSLSoBGPT5l61nrTzh9liax+IDfXeQDtfzNcZ4=
