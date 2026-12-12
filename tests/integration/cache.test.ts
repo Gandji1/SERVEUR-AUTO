@@ -11,7 +11,10 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import {
   classeAdmissible,
   classeStockage,
+  CACHE_PARTAGE,
   isolementCache,
+  quotaClesDepasse,
+  reglageCachePartage,
   prefixeCache,
   regleAccesCache,
   stockageAdmisPourBase,
@@ -89,6 +92,81 @@ describe('T2-09 — cache (DAT-17)', () => {
     expect(await cB.get(`${prefixeCache(b.locataire, b.app)}session`)).toBe('presente');
   });
 
+  it('DAT-17 : SCAN, RANDOMKEY, DBSIZE, INFO, CONFIG refusés et le témoin prouve que des clés d’autrui existent', async () => {
+    const cA = connecter(`${a.locataire}-${a.app}`);
+    const cB = connecter(`${b.locataire}-${b.app}`);
+    const cleB = `${prefixeCache(b.locataire, b.app)}temoin`;
+    await cB.set(cleB, 'x');
+    expect(await admin.dbsize(), 'le témoin : l’instance contient des clés d’autrui').toBeGreaterThan(0);
+    for (const [nom, commande] of [
+      ['SCAN', () => cA.scan('0', 'MATCH', '*')],
+      ['RANDOMKEY', () => cA.randomkey()],
+      ['DBSIZE', () => cA.dbsize()],
+      ['INFO', () => cA.info('keyspace')],
+      ['CONFIG GET', () => cA.config('GET', '*')],
+      ['CONFIG SET', () => cA.config('SET', 'maxmemory', '0')],
+      ['CLIENT LIST', () => cA.client('LIST')],
+      ['ACL LIST', () => cA.acl('LIST')],
+    ] as const) {
+      await expect(commande(), nom).rejects.toThrow(/NOPERM|no permissions/i);
+    }
+  });
+
+  it('DAT-17 : pub/sub restreint au préfixe du locataire', async () => {
+    const cA = connecter(`${a.locataire}-${a.app}`);
+    const cB = connecter(`${b.locataire}-${b.app}`);
+    const canalA = `${prefixeCache(a.locataire, a.app)}canal`;
+    const canalB = `${prefixeCache(b.locataire, b.app)}canal`;
+    // Publication hors préfixe refusée, dans le préfixe acceptée.
+    await expect(cA.publish(canalB, 'intrusion')).rejects.toThrow(/NOPERM|no permissions/i);
+    await expect(cA.publish(canalA, 'ok')).resolves.toBeGreaterThanOrEqual(0);
+    // Abonnement hors préfixe (canal ET motif) refusé.
+    const abonne = connecter(`${a.locataire}-${a.app}`);
+    await expect(abonne.subscribe(canalB)).rejects.toThrow(/NOPERM|no permissions/i);
+    await expect(abonne.psubscribe('*')).rejects.toThrow(/NOPERM|no permissions/i);
+    // Abonnement dans le préfixe : le message arrive ; l'autre locataire ne peut pas s'y abonner.
+    const reçus: string[] = [];
+    abonne.on('message', (_c: string, m: string) => reçus.push(m));
+    await abonne.subscribe(canalA);
+    await expect(cB.subscribe(canalA)).rejects.toThrow(/NOPERM|no permissions/i);
+    await admin.publish(canalA, 'bonjour');
+    await expect.poll(() => reçus).toEqual(['bonjour']);
+  });
+
+  it('DAT-17 : maxmemory et politique d’éviction exigés, appliqués sur un vrai Valkey et effectifs', async () => {
+    const avant = new Map<string, string>();
+    for (const [cle] of reglageCachePartage()) {
+      const r = (await admin.config('GET', cle)) as string[];
+      avant.set(cle, r[1] ?? '');
+    }
+    try {
+      for (const [cle, valeur] of reglageCachePartage()) await admin.config('SET', cle, valeur);
+      const lu = (await admin.config('GET', 'maxmemory-policy')) as string[];
+      expect(lu[1]).toBe(CACHE_PARTAGE.maxmemoryPolicy);
+      const mem = (await admin.config('GET', 'maxmemory')) as string[];
+      expect(Number(mem[1])).toBe(256 * 1024 * 1024);
+      // Limite effective : on réduit à 4 Mo, on écrit ~16 Mo ; l'éviction borne la mémoire, aucune écriture ne échoue.
+      await admin.config('SET', 'maxmemory', String(4 * 1024 * 1024));
+      const c = connecter(`${a.locataire}-${a.app}`);
+      const gros = 'x'.repeat(10_000);
+      const p = prefixeCache(a.locataire, a.app);
+      for (let i = 0; i < 1600; i++) await c.set(`${p}bulk:${String(i)}`, gros);
+      const info = await admin.info('memory');
+      const utilisee = Number(/used_memory:(\d+)/.exec(info)?.[1]);
+      expect(utilisee, 'mémoire bornée par maxmemory').toBeLessThan(6 * 1024 * 1024);
+      const stats = await admin.info('stats');
+      expect(Number(/evicted_keys:(\d+)/.exec(stats)?.[1]), 'des clés ont été évincées').toBeGreaterThan(0);
+    } finally {
+      for (const [cle, v] of avant) await admin.config('SET', cle, v);
+      await admin.flushall();
+    }
+  });
+
+  it('DAT-17 : le quota de clés est surveillé', () => {
+    expect(quotaClesDepasse(CACHE_PARTAGE.quotaClesParApplication)).toBe(false);
+    expect(quotaClesDepasse(CACHE_PARTAGE.quotaClesParApplication + 1)).toBe(true);
+  });
+
   it('DAT-17 : le cache vidé ne perd aucune donnée dont la perte serait inacceptable', async () => {
     const c = connecter(`${a.locataire}-${a.app}`);
     const cle = `${prefixeCache(a.locataire, a.app)}derive`;
@@ -134,6 +212,15 @@ describe('T2-09 — volumes (DAT-15, DAT-16)', () => {
         expect(classe, `${f} : ${g.metadata.name}`).toBe(classeStockage('base'));
       }
     }
+  });
+
+  it('DAT-16 : deux instances sans état local partagent leurs sessions par Valkey, la perte d’une instance ne perd rien', async () => {
+    const cle = `${prefixeCache(a.locataire, a.app)}session:u1`;
+    const instance1 = connecter(`${a.locataire}-${a.app}`);
+    await instance1.set(cle, JSON.stringify({ utilisateur: 'u1' }), 'EX', 60);
+    instance1.disconnect(); // l'instance 1 disparaît : aucun état local à perdre
+    const instance2 = connecter(`${a.locataire}-${a.app}`);
+    expect(JSON.parse((await instance2.get(cle)) ?? 'null')).toEqual({ utilisateur: 'u1' });
   });
 
   it('DAT-16 : une application à écriture locale partagée ne dépasse pas Bronze', () => {

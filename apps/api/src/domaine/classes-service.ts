@@ -97,9 +97,12 @@ export function regleAccesCache(locataire: string, application: string): readonl
     'on',
     `~${prefixeCache(locataire, application)}*`,
     'resetchannels',
+    // E-30 : pub/sub restreint au préfixe du locataire (PUBLISH, SUBSCRIBE hors préfixe refusés).
+    `&${prefixeCache(locataire, application)}*`,
     '+@read',
     '+@write',
     '+@keyspace',
+    '+@pubsub',
     '-@dangerous',
     '-@admin',
     '-flushall',
@@ -111,5 +114,29 @@ export function regleAccesCache(locataire: string, application: string): readonl
     '-randomkey',
     '-dbsize',
     '-info',
+    '-config',
   ];
+}
+
+/**
+ * E-30 : réglage de l'instance MUTUALISÉE (jamais d'une instance Or dédiée). La mémoire est bornée et le cache
+ * évince les clés les moins utilisées plutôt que de refuser les écritures : rien d'irremplaçable n'y vit
+ * (DAT-17). Appliqué par l'exploitant (CONFIG SET), jamais par un locataire (-config).
+ */
+export const CACHE_PARTAGE = {
+  maxmemory: '256mb',
+  maxmemoryPolicy: 'allkeys-lru',
+  quotaClesParApplication: 10_000,
+} as const;
+
+export function reglageCachePartage(): readonly (readonly [string, string])[] {
+  return [
+    ['maxmemory', CACHE_PARTAGE.maxmemory],
+    ['maxmemory-policy', CACHE_PARTAGE.maxmemoryPolicy],
+  ];
+}
+
+/** E-30 : quota de clés surveillé par la plateforme ; au-delà, alerte (l'éviction protège la mémoire). */
+export function quotaClesDepasse(nombreCles: number): boolean {
+  return nombreCles > CACHE_PARTAGE.quotaClesParApplication;
 }
