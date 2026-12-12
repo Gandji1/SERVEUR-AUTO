@@ -42,3 +42,33 @@ export function sqlAttributionMariadb(application: string, motDePasse: string, l
     ].join(';\n') + ';\n'
   );
 }
+
+/**
+ * DAT-06 : MariaDB n'est activée que si un modèle (manifeste) la demande. Fonction pure : la décision est la
+ * même au panneau, à l'API et au moteur de déploiement (INV-05). Sans demande, aucune grappe MariaDB n'est
+ * installée (le moteur n'appelle `infra/platform/mariadb/simulation.sh installer` que si cette liste la contient).
+ */
+export function mariadbDemandee(
+  manifestes: readonly { readonly spec: { readonly services?: { readonly database?: { readonly engine: string } } } }[],
+): boolean {
+  return manifestes.some((m) => m.spec.services?.database?.engine === 'mariadb');
+}
+
+/** DAT-04 : requête de supervision, taille réelle (données + index) de chaque base déclarée, en octets. */
+export const SQL_TAILLES_MARIADB = `SELECT l.base, l.limite_mo, COALESCE(SUM(t.data_length + t.index_length), 0)
+  FROM plateforme.limites_bases l LEFT JOIN information_schema.tables t ON t.table_schema = l.base
+  GROUP BY l.base, l.limite_mo ORDER BY l.base`;
+
+/** Lignes de `SQL_TAILLES_MARIADB` (sortie `-N -B`, séparée par tabulations) -> bases au-dessus de leur limite. */
+export function basesAuDessusDeLimite(sortie: string): { base: string; octets: number; limiteOctets: number }[] {
+  return sortie
+    .split('\n')
+    .filter((l) => l.trim() !== '')
+    .map((l) => l.split('\t'))
+    .map(([base = '', limite = '0', taille = '0']) => ({
+      base,
+      octets: Number(taille),
+      limiteOctets: Number(limite) * 1024 * 1024,
+    }))
+    .filter((b) => b.octets > b.limiteOctets);
+}
