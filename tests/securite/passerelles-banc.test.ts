@@ -111,6 +111,18 @@ function requete(ip: string, nom: string, o: OptionsRequete = {}): Promise<Repon
 }
 
 const FORMULAIRE = { 'content-type': 'application/x-www-form-urlencoded' };
+/** Poignée de main TLS seule (aucune requête HTTP : la limite de débit n'est pas entamée) : chaîne vérifiée. */
+const certificatPret = (ip: string, nom: string): Promise<boolean> =>
+  new Promise((ok) => {
+    const s = tlsConnect({ host: ip, port: 443, servername: nom, ca: racinePem }, () => {
+      const bon = s.authorized;
+      s.end();
+      ok(bon);
+    });
+    s.on('error', () => {
+      ok(false);
+    });
+  });
 const attendre = async (cond: () => boolean | Promise<boolean>, ms: number, quoi: string): Promise<void> => {
   const fin = Date.now() + ms;
   for (;;) {
@@ -334,15 +346,8 @@ describe('PKI-07 — configuration générée, validée, appliquée de façon at
     const conservee = readFileSync(join(dirs(`data-${GW1}`), 'derniere-valide.caddyfile'), 'utf8');
     expect(conservee).toBe(readFileSync(join(dirs(`conf-${GW1}`), 'cand.caddyfile'), 'utf8'));
     // La passerelle sert réellement : le certificat est obtenu auprès de step-ca (PKI-03) avant la première réponse.
-    await attendre(
-      async () =>
-        (await requete(ip1, 'boutique.bni').then(
-          (x) => x.statut,
-          () => 0,
-        )) === 200,
-      120_000,
-      'premier certificat ACME',
-    );
+    for (const nom of ['boutique.bni', 'limite.bni', 'ha.bni'])
+      await attendre(() => certificatPret(ip1, nom), 120_000, `certificat ACME de ${nom}`);
   }, 180_000);
 
   it('PKI-07 : une configuration invalide est refusée (code 2) ; la configuration en service ET la copie conservée restent intactes', async () => {
