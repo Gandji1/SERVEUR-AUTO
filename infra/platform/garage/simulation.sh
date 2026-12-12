@@ -11,7 +11,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 export PATH="$PWD/.outils/bin:$PATH"
 NOM=${SOUVERAIN_GRAPPE:-souverain-grappe-essai}
-NS=objets
+# Espace de noms réglable (essais parallèles) ; « objets » par défaut.
+NS=${SOUVERAIN_NS_OBJETS:-objets}
 ETIQUETTE=docker.io/dxflrs/garage:v2.6.0
 MIROIR=mirror.gcr.io/dxflrs/garage
 
@@ -50,7 +51,8 @@ case ${1:-etat} in
     for s in rpc_secret admin_token metrics_token; do
       [ -f ".outils/garage/$s" ] || openssl rand -hex 32 > ".outils/garage/$s"
     done
-    k apply -f - < infra/platform/garage/grappe-objets.yaml >/dev/null
+    sed -e "s/namespace: objets\b/namespace: $NS/" -e "s/^metadata: { name: objets }/metadata: { name: $NS }/" \
+      infra/platform/garage/grappe-objets.yaml | k apply -f - >/dev/null
     # SEC-02 : le Secret est créé ici, jamais versionné.
     { printf 'rpc_secret=%s\n' "$(cat .outils/garage/rpc_secret)"
       printf 'admin_token=%s\n' "$(cat .outils/garage/admin_token)"
