@@ -4,7 +4,15 @@ import type { Client } from '../donnees/base.js';
 import { ErreurMetier } from './erreurs.js';
 import { auditer } from '../donnees/audit.js';
 import { enregistrerEvenement } from '../donnees/evenements.js';
-import { appliquer, controlerEtiquette, MACHINES } from '@souverainnet/contracts';
+import {
+  appliquer,
+  controlerEtiquette,
+  controlerEtiquetteTrompeuse,
+  etiquettesProches,
+  MACHINES,
+  MESSAGES_REFUS_TROMPEUR,
+} from '@souverainnet/contracts';
+import { extensionAlignee } from './extensions.js';
 import type { Contexte } from './organisations.js';
 
 /**
@@ -109,6 +117,17 @@ export async function disponible(c: Client, etiquette: string, extensionId: stri
 export async function reserver(c: Client, x: Contexte, etiquette: string, extensionId: string): Promise<Nom> {
   const refus = controlerEtiquette(etiquette);
   if (refus !== null) throw new ErreurMetier('LABEL_INVALID', 422, `étiquette refusée : ${refus}`);
+  const alignee = await extensionAlignee(c, extensionId);
+  if (alignee) {
+    // DNS-18 (a), E-21 §2 : refus motivé ; la voie de recours est la procédure de litige de la charte (JUR-01).
+    const t = controlerEtiquetteTrompeuse(etiquette);
+    if (t !== null)
+      throw new ErreurMetier(
+        'LABEL_DECEPTIVE',
+        422,
+        `étiquette refusée : ${MESSAGES_REFUS_TROMPEUR[t.refus]} (${t.notoire})`,
+      );
+  }
   const r = await c.query<Nom>(
     `INSERT INTO noms (etiquette, extension_id, etat, echeance)
        VALUES ($1, $2, 'RESERVE', now() + $3::interval)
@@ -129,7 +148,31 @@ export async function reserver(c: Client, x: Contexte, etiquette: string, extens
     correlation: x.correlation,
   });
   await journaliser(c, x, { ...n, etat: 'DISPONIBLE' }, 'reserver', 'RESERVE');
+  if (alignee) await signalerProches(c, x, n);
   return n;
+}
+
+/**
+ * DNS-18 (d) : surveillance des étiquettes proches ou confusables avec un nom DÉJÀ enregistré de la même extension.
+ * Pas un refus : une entrée d'audit `nom.proche_signale` met les noms voisins à l'examen du support.
+ */
+async function signalerProches(c: Client, x: Contexte, n: Nom): Promise<void> {
+  const r = await c.query<{ etiquette: string }>(
+    "SELECT etiquette FROM noms WHERE extension_id = $1 AND etat <> 'DISPONIBLE' AND id <> $2 AND abs(length(etiquette) - length($3::text)) <= 1",
+    [n.extension_id, n.id, n.etiquette],
+  );
+  const proches = etiquettesProches(
+    n.etiquette,
+    r.rows.map((l) => l.etiquette),
+  );
+  if (proches.length > 0)
+    await auditer(c, {
+      auteur: x.auteur,
+      action: 'nom.proche_signale',
+      ressource: `nom/${n.id}`,
+      apres: { etiquette: n.etiquette, proches },
+      ...(x.adresse ? { adresse: x.adresse } : {}),
+    });
 }
 
 /**
@@ -564,4 +607,31 @@ export async function cloreRevue(c: Client, x: Contexte, nomId: string, motif: s
       throw new ErreurMetier('REVIEW_REASON_REQUIRED', 422, 'clore une revue exige une décision motivée');
     throw e;
   });
+}
+
+/**
+ * DNS-19, E-07 §4 : seul un signalement d'imitation QUALIFIÉ par le support suspend le nom (jamais un signalement
+ * brut : sinon n'importe qui suspendrait un concurrent). La décision est motivée et auditée avec le délai écoulé
+ * depuis la réception ; `dansLeDelai` dit si les 24 h ont été tenues.
+ */
+export async function suspendreSurSignalementQualifie(
+  c: Client,
+  x: Contexte,
+  nomId: string,
+  signalement: { readonly recuLe: Date; readonly qualifie: boolean; readonly motif: string },
+): Promise<{ readonly nom: Nom; readonly dansLeDelai: boolean }> {
+  if (!signalement.qualifie)
+    throw new ErreurMetier('REPORT_NOT_QUALIFIED', 422, 'seul un signalement qualifié par le support suspend un nom');
+  if (signalement.motif.trim().length < 10)
+    throw new ErreurMetier('REPORT_REASON_REQUIRED', 422, 'la suspension exige une décision motivée');
+  const nom = await changerNom(c, x, nomId, 'suspendre', { motif: signalement.motif });
+  const dansLeDelai = Date.now() - signalement.recuLe.getTime() <= 24 * 3_600_000;
+  await auditer(c, {
+    auteur: x.auteur,
+    action: 'nom.suspendu_sur_signalement',
+    ressource: `nom/${nomId}`,
+    apres: { recuLe: signalement.recuLe.toISOString(), dansLeDelai, motif: signalement.motif },
+    ...(x.adresse ? { adresse: x.adresse } : {}),
+  });
+  return { nom, dansLeDelai };
 }

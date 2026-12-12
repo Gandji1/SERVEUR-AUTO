@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import {
   controlerEtiquette,
   controlerExtension,
+  estExtensionAlignee,
   lireRacinePublique,
   MESSAGES_REFUS_EXTENSION,
 } from '@souverainnet/contracts';
@@ -72,6 +73,15 @@ export async function creerExtension(c: Client, x: Contexte, brute: string, cree
     ...(x.adresse ? { adresse: x.adresse } : {}),
   });
   return { id: l.id, nom, etat: 'ACTIVE', creeLe: l.cree_le, voisines: v.voisines };
+}
+
+/**
+ * DNS-17 à DNS-19 : une extension est « alignée » si elle est à une lettre près d'une extension mondiale imitée
+ * (`nete`, `orga`). Déduit de la racine publique versionnée : aucune liste codée en dur.
+ */
+export async function extensionAlignee(c: Client | pg.Pool, extensionId: string): Promise<boolean> {
+  const nom = (await c.query<{ nom: string }>('SELECT nom FROM extensions WHERE id = $1', [extensionId])).rows[0]?.nom;
+  return nom !== undefined && estExtensionAlignee(controlerExtension(nom, RACINE).voisines);
 }
 
 export async function listerExtensions(c: Client | pg.Pool): Promise<Extension[]> {

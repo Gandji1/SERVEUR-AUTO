@@ -9,3 +9,5 @@ export * from './reservation.js';
 export * from './capacite.js';
 export * from './placement.js';
 export * from './montant.js';
+export * from './hameconnage.js';
+export * from './bandeau.js';
