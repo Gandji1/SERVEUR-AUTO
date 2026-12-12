@@ -175,6 +175,18 @@ async function signalerProches(c: Client, x: Contexte, n: Nom): Promise<void> {
     });
 }
 
+/** Événements qui ramènent un nom en attente de transfert à son état d'avant, sans changer de titulaire. */
+const SORTIES_SANS_TRANSFERT: ReadonlySet<string> = new Set(['refuser_transfert', 'expirer_transfert']);
+
+/** Échéance du nom au moment de la dernière demande de transfert (NULL : demande antérieure à 0028, ou sans). */
+async function echeanceAvantTransfert(c: Client, nomId: string): Promise<Date | null> {
+  const r = await c.query<{ echeance_origine: Date | null }>(
+    'SELECT echeance_origine FROM transferts_noms WHERE nom_id = $1 ORDER BY demande_le DESC, id DESC LIMIT 1',
+    [nomId],
+  );
+  return r.rows[0]?.echeance_origine ?? null;
+}
+
 /**
  * Transition d'état d'un nom, selon la machine. Le verrou de ligne sérialise deux transitions concurrentes :
  * la seconde voit l'état d'arrivée de la première et sa transition est refusée si elle n'y est pas admise.
@@ -208,11 +220,19 @@ export async function changerNom(
   const parametre = r.etat === 'SUSPENDU' && evenement === 'renouveler' ? 'duree_active' : PARAMETRE_ETAT[r.etat];
   const colonnes: string[] = ['etat = $2', 'version = version + 1'];
   const valeurs: unknown[] = [id, r.etat];
-  if (!conserve)
+  // DNS-07 : un refus ou une expiration de transfert rend l'échéance d'ORIGINE (demande de transfert) ; elle ne
+  // se transforme pas en renouvellement gratuit d'une durée « active » neuve.
+  const sortieTransfert = n.etat === 'TRANSFERT_EN_ATTENTE' && SORTIES_SANS_TRANSFERT.has(evenement);
+  const origine = sortieTransfert ? await echeanceAvantTransfert(c, id) : null;
+  if (origine !== null) {
+    valeurs.push(origine);
+    colonnes.push(`echeance = $${String(valeurs.length)}`);
+  } else if (!conserve) {
     colonnes.push(
       parametre === undefined ? 'echeance = NULL' : `echeance = now() + $${String(valeurs.length + 1)}::interval`,
     );
-  if (!conserve && parametre !== undefined) valeurs.push(await duree(c, parametre));
+    if (parametre !== undefined) valeurs.push(await duree(c, parametre));
+  }
   if (effets.includes('incrementer_generation')) colonnes.push('generation = generation + 1');
   if (options.titulaireId !== undefined) {
     valeurs.push(options.titulaireId);
@@ -221,6 +241,13 @@ export async function changerNom(
   const u = await c.query<Nom>(`UPDATE noms SET ${colonnes.join(', ')} WHERE id = $1 RETURNING *`, valeurs);
   const apres = u.rows[0];
   if (apres === undefined) throw new Error('nom non mis à jour');
+  // Effet « annuler_transfert » de la machine (et expiration du transfert) : la demande en cours est close, sans
+  // quoi l'index transfert_un_seul_en_cours (0013) refuserait toute nouvelle demande pour ce nom.
+  if (effets.includes('annuler_transfert') || (n.etat === 'TRANSFERT_EN_ATTENTE' && evenement === 'expirer_transfert'))
+    await c.query(
+      "UPDATE transferts_noms SET etat = 'EXPIRE', tranche_le = now() WHERE nom_id = $1 AND etat = 'DEMANDE'",
+      [id],
+    );
   await enregistrerEvenement(c, {
     agregatType: 'nom',
     agregatId: id,
@@ -439,8 +466,10 @@ export function adresseEnregistrementAdmise(valeur: string, p: PlagesEnregistrem
 
 /**
  * Écrit un enregistrement. Les contrôles qui portent sur plusieurs lignes (exclusivité du CNAME, boucles,
- * quota, plages d'adresses — E-14, E-21) sont faits par la base dans un déclencheur, sous verrou (migration
- * 0014) : ils tiennent aussi contre une écriture qui contournerait ce code.
+ * quota — E-21 §4) sont faits par la base dans un déclencheur, sous verrou consultatif (migrations 0013, 0020,
+ * 0021) : ils tiennent aussi contre une écriture qui contournerait ce code. Les PLAGES d'adresses A/AAAA
+ * (E-14 §2) ne sont PAS contrôlées en base : contrôle applicatif seul (ci-dessous), choix d'en-tête de 0021 ;
+ * la base ne refuse que la forme invalide et l'apex.
  */
 export async function ajouterEnregistrement(
   c: Client,
@@ -511,8 +540,9 @@ export async function demanderTransfert(
   await changerNom(c, x, n.id, 'demander_transfert');
   const r = await c
     .query<{ id: string }>(
-      'INSERT INTO transferts_noms (nom_id, de_titulaire_id, vers_titulaire_id) VALUES ($1, $2, $3) RETURNING id',
-      [nomId, deTitulaireId, versTitulaireId],
+      `INSERT INTO transferts_noms (nom_id, de_titulaire_id, vers_titulaire_id, echeance_origine)
+         VALUES ($1, $2, $3, $4) RETURNING id`,
+      [nomId, deTitulaireId, versTitulaireId, n.echeance],
     )
     .catch((e: unknown) => {
       if ((e as { constraint?: string }).constraint === 'transfert_un_seul_en_cours')
