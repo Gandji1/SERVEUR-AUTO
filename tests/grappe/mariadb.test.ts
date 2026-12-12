@@ -5,13 +5,18 @@
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { sqlAttributionMariadb } from '../../apps/api/src/domaine/bases-mariadb.js';
+import {
+  basesAuDessusDeLimite,
+  SQL_TAILLES_MARIADB,
+  sqlAttributionMariadb,
+} from '../../apps/api/src/domaine/bases-mariadb.js';
 
 const R = new URL('../../', import.meta.url).pathname;
 const NOM = 'souverain-grappe-essai';
-const NS = 'souverain-donnees';
+const NS = process.env['SOUVERAIN_NS_DONNEES'] ?? 'souverain-donnees';
 const kubectl = (...a: string[]): string =>
   execFileSync('docker', ['exec', '-i', `k3d-${NOM}-server-1`, 'kubectl', ...a], {
     encoding: 'utf8',
@@ -69,7 +74,10 @@ beforeAll(() => {
       `kubectl -n ${NS} create secret generic mariadb-racine --from-literal=mot-de-passe=${racine} >/dev/null`,
   ]);
   execFileSync('docker', ['exec', '-i', `k3d-${NOM}-server-1`, 'kubectl', 'apply', '-f', '-'], {
-    input: execFileSync('cat', [join(R, 'infra/platform/mariadb/grappe-mutualisee.yaml')]),
+    input: readFileSync(join(R, 'infra/platform/mariadb/grappe-mutualisee.yaml'), 'utf8').replace(
+      'namespace: souverain-donnees',
+      `namespace: ${NS}`,
+    ),
   });
   execFileSync(
     'docker',
@@ -221,6 +229,23 @@ describe('DAT-06 — MariaDB : Galera à trois membres, isolement, restauration'
     // Restauré sur un membre, présent sur les autres.
     expect(sql('app_a', MDP.a + 'xxxx', 'SELECT count(*) FROM app_a.t', 2).sortie).toBe('3');
   }, 300_000);
+
+  it('DAT-06 et DAT-04 : la supervision mesure la taille réelle et signale la base qui dépasse sa limite déclarée', () => {
+    expect(sql('root', racine, 'CREATE TABLE app_b.gros (id INT AUTO_INCREMENT PRIMARY KEY, v LONGTEXT)').code).toBe(0);
+    const sonde = () => basesAuDessusDeLimite(sql('root', racine, SQL_TAILLES_MARIADB).sortie).map((b) => b.base);
+    expect(sonde()).not.toContain('app_b');
+    // app_b a une limite déclarée de 64 Mo : on la dépasse avec ~70 Mo de données réelles.
+    const r = sql(
+      'root',
+      racine,
+      'SET SESSION max_statement_time=0; INSERT INTO app_b.gros (v) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 70) SELECT REPEAT("x", 1000000) FROM n',
+    );
+    expect(r.code, r.sortie).toBe(0);
+    // Les statistiques InnoDB sont rafraîchies en différé : la supervision les actualise avant de mesurer.
+    expect(sql('root', racine, 'ANALYZE TABLE app_b.gros').code).toBe(0);
+    expect(sonde()).toContain('app_b');
+    expect(sonde()).not.toContain('app_c');
+  }, 120_000);
 
   it('DAT-06 : le SQL d’attribution refuse un identifiant ou une limite invalides (aucune interpolation brute)', () => {
     const l = { connexions: 2, dureeRequeteMs: 1000, tailleMo: 64 };
