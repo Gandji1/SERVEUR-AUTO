@@ -16,6 +16,8 @@ import type pg from 'pg';
 export const DELAI_BLOCAGE_NIVEAUX_SUPERIEURS_MS = 14 * 86_400_000;
 /** Conservation des journaux d'accès (PKI-08) : paramétrable, 30 jours par défaut. */
 export const CONSERVATION_JOURNAL_HEURES = 720;
+/** Rotation du journal à l'âge (module de journal de Caddy 2.11.9 : roll_interval) : la purge se fait à la rotation. */
+export const ROTATION_JOURNAL_HEURES = 24;
 /** TLS 1.2 au minimum, 1.3 préféré (PKI-03). */
 export const PROTOCOLES_TLS = ['tls1.2', 'tls1.3'] as const;
 
@@ -39,6 +41,8 @@ export interface DerogationWaf {
   readonly niveauBloquantMax: number;
   readonly motif: string;
   readonly approuveePar: string;
+  /** Demandeur : l'approbateur doit être une autre personne (droits.yaml : approbation_distincte). */
+  readonly demandeePar?: string;
   readonly approuveeLe: Date;
   readonly valableJusqu: Date;
   readonly revoqueeLe?: Date | null;
@@ -59,6 +63,8 @@ export interface OptionsPasserelle {
   readonly acme?: AutoriteAcme;
   readonly dossierJournal: string;
   readonly conservationJournalHeures?: number;
+  /** Rotation du journal à l'âge (heures, 24 par défaut) : la conservation vaut même pour un site peu fréquenté. */
+  readonly rotationJournalHeures?: number;
   readonly dossierDonnees: string;
   /** Test seulement : certificats internes de Caddy, sans autorité. */
   readonly certificatsInternes?: boolean;
@@ -78,11 +84,46 @@ const NOM = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0
 const DOSSIER = /^\/[A-Za-z0-9_./-]{1,200}$/;
 const REPERTOIRE_ACME = /^https:\/\/[a-z0-9.-]{1,253}(:\d{1,5})?\/[A-Za-z0-9_./-]{0,200}$/;
 
-/** Adresses qu'une route ne peut jamais viser : le registre ne les porte pas, et la passerelle les refuse en défense. */
-function amontInterdit(ip: string): boolean {
-  if (ip.includes(':')) return ip === '::' || ip === '::1' || /^fe[89ab]/i.test(ip) || /^ff/i.test(ip);
-  const [a = 0, b = 0] = ip.split('.').map(Number);
+/** Octets d'une adresse IP littérale (4 pour IPv4, 16 pour IPv6, y compris la forme « ::ffff:a.b.c.d »), sinon null. */
+function octetsIp(ip: string): number[] | null {
+  if (isIP(ip) === 4) return ip.split('.').map(Number);
+  if (isIP(ip) !== 6) return null;
+  let t = ip.toLowerCase();
+  const v4 = /(\d+\.\d+\.\d+\.\d+)$/.exec(t)?.[1];
+  if (v4 !== undefined) {
+    const [a = 0, b = 0, c = 0, d = 0] = v4.split('.').map(Number);
+    t = `${t.slice(0, -v4.length)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const [tete = '', queue] = t.split('::');
+  const groupes = (x: string): number[] => (x === '' ? [] : x.split(':').map((g) => parseInt(g, 16)));
+  const h = groupes(tete);
+  const q = queue === undefined ? [] : groupes(queue);
+  const g = queue === undefined ? h : [...h, ...Array<number>(8 - h.length - q.length).fill(0), ...q];
+  return g.flatMap((x) => [x >> 8, x & 255]);
+}
+
+function ipv4Interdite(o: readonly number[]): boolean {
+  const [a = 0, b = 0] = o;
   return a === 0 || a === 127 || a >= 224 || (a === 169 && b === 254);
+}
+
+/**
+ * Adresses qu'une route ne peut jamais viser : le registre ne les porte pas, et la passerelle les refuse en défense.
+ * Les IPv6 qui enveloppent une IPv4 (mappée ::ffff:0:0/96, NAT64 64:ff9b::/96) sont ramenées à l'IPv4 puis jugées ;
+ * IPv4-compatibles (::/96, dont :: et ::1), 6to4 (2002::/16), ULA (fc00::/7), liaison locale (fe80::/10) et
+ * multicast (ff00::/8) sont refusées en bloc. Même règle côté base : fonction amont_autorise (migration 0029).
+ */
+export function amontInterdit(ip: string): boolean {
+  const o = octetsIp(ip);
+  if (o === null) return true;
+  if (o.length === 4) return ipv4Interdite(o);
+  const debut = (n: number): boolean => o.slice(0, n).every((x) => x === 0);
+  if (debut(10) && o[10] === 255 && o[11] === 255) return ipv4Interdite(o.slice(12));
+  if (o[0] === 0x00 && o[1] === 0x64 && o[2] === 0xff && o[3] === 0x9b && o.slice(4, 12).every((x) => x === 0))
+    return ipv4Interdite(o.slice(12));
+  if (debut(12)) return true;
+  const [a = 0, b = 0] = o;
+  return (a === 0x20 && b === 0x02) || (a & 0xfe) === 0xfc || (a === 0xfe && (b & 0xc0) === 0x80) || a === 0xff;
 }
 
 /** Erreurs de validation d'une route ; vide si la route peut entrer dans la configuration. */
@@ -109,6 +150,7 @@ export function controlerRoute(r: RoutePasserelle): string[] {
 export function derogationValide(d: DerogationWaf, maintenant: Date): boolean {
   return (
     d.approuveePar.trim().length > 0 &&
+    (d.demandeePar === undefined || d.demandeePar.trim().toLowerCase() !== d.approuveePar.trim().toLowerCase()) &&
     d.motif.trim().length >= 10 &&
     Number.isInteger(d.niveauBloquantMax) &&
     d.niveauBloquantMax >= 1 &&
@@ -178,6 +220,7 @@ function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
     `${i}log {`,
     `${i}${i}output file ${o.dossierJournal}/acces.log {`,
     `${i}${i}${i}roll_size 50MiB`,
+    `${i}${i}${i}roll_interval ${String(o.rotationJournalHeures ?? ROTATION_JOURNAL_HEURES)}h`,
     `${i}${i}${i}roll_keep_for ${String(o.conservationJournalHeures ?? CONSERVATION_JOURNAL_HEURES)}h`,
     `${i}${i}}`,
     `${i}${i}format filter {`,
@@ -330,12 +373,17 @@ export async function lireRegistrePasserelle(
     niveau_bloquant_max: number;
     motif: string;
     approuvee_par: string;
+    demandee_par: string;
     approuvee_le: Date;
     valable_jusqu: Date;
     revoquee_le: Date | null;
   }>(
-    `SELECT r.nom, d.niveau_bloquant_max, d.motif, d.approuvee_par, d.approuvee_le, d.valable_jusqu, d.revoquee_le
-       FROM derogations_waf d JOIN routes_passerelle r ON r.id = d.route_id WHERE r.region = $1`,
+    `SELECT r.nom, d.niveau_bloquant_max, d.motif, a.approuvee_par, a.demandee_par, a.approuvee_le, d.valable_jusqu,
+            d.revoquee_le
+       FROM derogations_waf d
+       JOIN routes_passerelle r ON r.id = d.route_id
+       JOIN approbations_derogation a ON a.id = d.approbation_id
+      WHERE r.region = $1`,
     [region],
   );
   return {
@@ -354,9 +402,77 @@ export async function lireRegistrePasserelle(
       niveauBloquantMax: x.niveau_bloquant_max,
       motif: x.motif,
       approuveePar: x.approuvee_par,
+      demandeePar: x.demandee_par,
       approuveeLe: x.approuvee_le,
       valableJusqu: x.valable_jusqu,
       revoqueeLe: x.revoquee_le,
     })),
+  };
+}
+
+/** Porte du planificateur : lecture du registre et application sur la passerelle (appliquer.sh). */
+export interface PortePasserelle {
+  lire(): Promise<{ routes: RoutePasserelle[]; derogations: DerogationWaf[] }>;
+  /** Code de retour d'appliquer.sh (0 appliquée). */
+  appliquer(caddyfile: string): Promise<number>;
+}
+
+export interface EtatPlanificateur {
+  /** Instant de la prochaine régénération voulue ; null : rien à attendre. */
+  readonly prochaineGeneration: Date | null;
+  /** Vrai une fois qu'une configuration a été appliquée. */
+  readonly appliquee: boolean;
+}
+
+/**
+ * SEC-10 : tour du planificateur. Régénère et applique la configuration au premier tour, puis chaque fois que
+ * `prochaineGeneration` (J+14 d'un site, fin de dérogation) est atteinte : le blocage des niveaux supérieurs
+ * n'attend aucune action humaine. Ne lève jamais ; un échec est alerté et réessayé au tour suivant.
+ */
+export async function tourPasserelles(
+  etat: EtatPlanificateur,
+  porte: PortePasserelle,
+  options: (maintenant: Date) => Omit<OptionsPasserelle, 'maintenant'>,
+  maintenant: () => Date,
+  alerter: (message: string, champs: Record<string, unknown>) => void,
+): Promise<EtatPlanificateur> {
+  const t = maintenant();
+  if (etat.appliquee && (etat.prochaineGeneration === null || etat.prochaineGeneration.getTime() > t.getTime()))
+    return etat;
+  try {
+    const { routes, derogations } = await porte.lire();
+    const c = genererConfiguration(routes, derogations, { ...options(t), maintenant: t });
+    if (c.anomalies.length > 0) alerter('passerelle : anomalies de configuration', { anomalies: c.anomalies });
+    const code = await porte.appliquer(c.caddyfile);
+    if (code !== 0) {
+      alerter('passerelle : configuration non appliquée', { code });
+      return etat;
+    }
+    return { prochaineGeneration: c.prochaineGeneration, appliquee: true };
+  } catch (e) {
+    alerter('passerelle : régénération en échec', { erreur: e instanceof Error ? e.message : String(e) });
+    return etat;
+  }
+}
+
+/** Planificateur de fond : un tour toutes les `intervalleMs` (30 s), jamais deux à la fois. */
+export function demarrerPlanificateurPasserelles(
+  porte: PortePasserelle,
+  options: (maintenant: Date) => Omit<OptionsPasserelle, 'maintenant'>,
+  alerter: (message: string, champs: Record<string, unknown>) => void,
+  intervalleMs = 30_000,
+  maintenant: () => Date = () => new Date(),
+): () => Promise<void> {
+  let etat: EtatPlanificateur = { prochaineGeneration: null, appliquee: false };
+  let enCours: Promise<unknown> = Promise.resolve();
+  const minuterie = setInterval(() => {
+    enCours = enCours.then(async () => {
+      etat = await tourPasserelles(etat, porte, options, maintenant, alerter);
+    });
+  }, intervalleMs);
+  minuterie.unref();
+  return async () => {
+    clearInterval(minuterie);
+    await enCours;
   };
 }

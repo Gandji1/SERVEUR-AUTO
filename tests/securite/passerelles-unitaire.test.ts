@@ -8,6 +8,9 @@ import {
   derogationValide,
   genererConfiguration,
   niveauxWaf,
+  tourPasserelles,
+  type EtatPlanificateur,
+  type PortePasserelle,
   type DerogationWaf,
   type RoutePasserelle,
 } from '../../apps/api/src/domaine/passerelles.js';
@@ -79,6 +82,9 @@ describe('SEC-10 / E-10 §5 — niveaux CRS par site', () => {
     ];
     for (const d of cas) expect(niveauxWaf(route(), [d], apres(20)).blocage, JSON.stringify(d)).toBe(2);
     expect(derogationValide(derog(), apres(20))).toBe(true);
+    // SEC-10 : approbateur et demandeur distincts (droits.yaml : approbation_distincte).
+    expect(derogationValide(derog({ demandeePar: 'Alice', approuveePar: ' alice ' }), apres(20))).toBe(false);
+    expect(derogationValide(derog({ demandeePar: 'alice', approuveePar: 'bruno' }), apres(20))).toBe(true);
     expect(derogationValide(derog({ niveauBloquantMax: 4 }), apres(20))).toBe(false);
   });
 
@@ -108,7 +114,7 @@ describe('SEC-10 / E-10 §5 — niveaux CRS par site', () => {
 describe('PKI-07 — configuration générée depuis le registre, valeurs validées', () => {
   it('PKI-07 / E-14 §1 : l’amont doit être une adresse IP littérale ; un nom, une boucle locale ou une injection sont refusés', () => {
     expect(controlerRoute(route())).toEqual([]);
-    expect(controlerRoute(route({ amont: '[fd00::7]:8080' }))).toEqual([]);
+    expect(controlerRoute(route({ amont: '[2001:db8::7]:8080' }))).toEqual([]);
     for (const amont of [
       'locataire.example:80',
       '127.0.0.1:80',
@@ -119,6 +125,46 @@ describe('PKI-07 — configuration générée depuis le registre, valeurs valid�
       '[::1]:80',
     ])
       expect(controlerRoute(route({ amont })).length, amont).toBeGreaterThan(0);
+  });
+
+  it('PKI-07 / E-14 §1 : les IPv6 qui enveloppent une IPv4 (mappée, compatible, NAT64) sont jugées sur l’IPv4 ; ::1, fe80::, fc00::/7, 0.0.0.0, 169.254/16, 127/8, 6to4 refusés', () => {
+    const refusees = [
+      '[::ffff:7f00:1]:80', // 127.0.0.1 mappée
+      '[::ffff:a9fe:a9fe]:80', // 169.254.169.254 (métadonnées) mappée
+      '[::ffff:127.0.0.1]:80',
+      '[::ffff:0:0]:80',
+      '[::ffff:e000:1]:80', // 224.0.0.1
+      '[0:0:0:0:0:ffff:7f00:1]:80',
+      '[::7f00:1]:80', // IPv4-compatible
+      '[::]:80',
+      '[::1]:80',
+      '[0:0:0:0:0:0:0:1]:80',
+      '[fe80::1]:80',
+      '[febf::1]:80',
+      '[fc00::1]:80',
+      '[fd12:3456::7]:80',
+      '[ff02::1]:80',
+      '[64:ff9b::7f00:1]:80', // NAT64 vers 127.0.0.1
+      '[64:ff9b::a9fe:a9fe]:80',
+      '[2002:7f00:1::1]:80', // 6to4
+      '0.0.0.0:80',
+      '0.1.2.3:80',
+      '127.255.255.254:80',
+      '169.254.0.1:80',
+      '224.0.0.1:80',
+      '255.255.255.255:80',
+    ];
+    for (const amont of refusees) expect(controlerRoute(route({ amont })).length, amont).toBeGreaterThan(0);
+    for (const amont of [
+      '[::ffff:0a2a:7]:80', // 10.42.0.7 mappée : permise, comme l'IPv4
+      '[64:ff9b::a2a:7]:80',
+      '[2001:db8::7]:80',
+      '[2a01:4f8::1]:80',
+      '10.42.0.7:80',
+      '172.16.0.1:80',
+      '192.168.1.1:80',
+    ])
+      expect(controlerRoute(route({ amont })), amont).toEqual([]);
   });
 
   it('PKI-07 : un nom qui ouvrirait une directive (retour à la ligne, accolade, espace) n’entre jamais dans le fichier', () => {
@@ -196,5 +242,91 @@ describe('PKI-03 / PKI-08 — contenu de la configuration', () => {
   it('PKI-08 : la conservation du journal est paramétrable', () => {
     const j = genererConfiguration([route()], [], { ...options(apres(20)), conservationJournalHeures: 48 }).caddyfile;
     expect(j).toContain('roll_keep_for 48h');
+  });
+
+  it('PKI-08 : le journal tourne aussi à l’âge (roll_interval), pour que la conservation vaille sur un site peu fréquenté', () => {
+    expect(c).toContain('roll_interval 24h');
+    const j = genererConfiguration([route()], [], { ...options(apres(20)), rotationJournalHeures: 6 }).caddyfile;
+    expect(j).toContain('roll_interval 6h');
+  });
+});
+
+describe('SEC-10 — planificateur : blocage automatique à J+14, horloge injectée', () => {
+  it('SEC-10 : sans aucune action humaine, le tour qui atteint J+14 régénère et applique la configuration bloquante', async () => {
+    let horloge = apres(1);
+    const appliquees: string[] = [];
+    const alertes: string[] = [];
+    const porte: PortePasserelle = {
+      lire: () => Promise.resolve({ routes: [route({ niveauCrs: 3 })], derogations: [] }),
+      appliquer: (c) => {
+        appliquees.push(c);
+        return Promise.resolve(0);
+      },
+    };
+    const opts = (): Omit<ReturnType<typeof options>, 'maintenant'> => {
+      const { maintenant: _m, ...reste } = options(horloge); // eslint-disable-line @typescript-eslint/no-unused-vars
+      return reste;
+    };
+    const tour = (e: EtatPlanificateur): Promise<EtatPlanificateur> =>
+      tourPasserelles(
+        e,
+        porte,
+        opts,
+        () => horloge,
+        (m) => alertes.push(m),
+      );
+    let etat: EtatPlanificateur = { prochaineGeneration: null, appliquee: false };
+    etat = await tour(etat); // premier tour : applique
+    expect(appliquees).toHaveLength(1);
+    expect(appliquees[0]).toContain('setvar:tx.blocking_paranoia_level=1"');
+    expect(etat.prochaineGeneration).toEqual(apres(14));
+    horloge = new Date(apres(14).getTime() - 1);
+    etat = await tour(etat); // J+14 pas atteint : rien
+    expect(appliquees).toHaveLength(1);
+    horloge = apres(14);
+    etat = await tour(etat); // J+14 atteint : régénère et applique
+    expect(appliquees).toHaveLength(2);
+    expect(appliquees[1]).toContain('setvar:tx.blocking_paranoia_level=3"');
+    expect(etat.prochaineGeneration).toBeNull();
+    horloge = apres(30);
+    await tour(etat);
+    expect(appliquees).toHaveLength(2);
+    expect(alertes).toEqual([]);
+  });
+
+  it('SEC-10 : une application refusée est alertée et réessayée au tour suivant ; la fin d’une dérogation déclenche aussi une régénération', async () => {
+    let horloge = apres(20);
+    let code = 3;
+    let n = 0;
+    const alertes: string[] = [];
+    const porte: PortePasserelle = {
+      lire: () => Promise.resolve({ routes: [route()], derogations: [derog({ valableJusqu: apres(30) })] }),
+      appliquer: () => {
+        n++;
+        return Promise.resolve(code);
+      },
+    };
+    const opts = (): Omit<ReturnType<typeof options>, 'maintenant'> => {
+      const { maintenant: _m, ...reste } = options(horloge); // eslint-disable-line @typescript-eslint/no-unused-vars
+      return reste;
+    };
+    const tour = (e: EtatPlanificateur): Promise<EtatPlanificateur> =>
+      tourPasserelles(
+        e,
+        porte,
+        opts,
+        () => horloge,
+        (m) => alertes.push(m),
+      );
+    let etat: EtatPlanificateur = { prochaineGeneration: null, appliquee: false };
+    etat = await tour(etat);
+    expect(alertes).toEqual(['passerelle : configuration non appliquée']);
+    code = 0;
+    etat = await tour(etat);
+    expect(n).toBe(2);
+    expect(etat.prochaineGeneration).toEqual(apres(30));
+    horloge = apres(30);
+    await tour(etat);
+    expect(n).toBe(3);
   });
 });

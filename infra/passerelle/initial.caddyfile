@@ -1,0 +1,4 @@
+{
+	admin unix//run/passerelle/admin.sock|0700
+	storage file_system /data/caddy
+}
