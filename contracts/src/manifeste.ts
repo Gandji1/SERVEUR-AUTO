@@ -21,6 +21,8 @@ export interface Manifeste {
       readonly database?: { readonly engine: 'postgresql' | 'mariadb' | 'sqlite'; readonly quota: string };
       readonly objects?: { readonly quota: string; readonly maxFileSize?: string };
       readonly cache?: { readonly memory: string };
+      /** DAT-16 : lieu des sessions (base, cache ou mémoire d'instance). */
+      readonly sessions?: 'base' | 'cache' | 'memoire';
       readonly volumes?: readonly { readonly name: string; readonly size: string; readonly mountPath: string }[];
     };
     readonly health?: { readonly readiness: string; readonly liveness: string };
@@ -126,6 +128,28 @@ function reglesSemantiques(m: Manifeste, contexte: Contexte): Erreur[] {
   }
   if ((s.class === 'argent' || s.class === 'or') && (s.services?.volumes?.length ?? 0) > 0) {
     ajouter('/spec/services/volumes', 'ETAT_LOCAL_PARTAGE', 'DAT-16 : pas de volume partagé en Argent et Or');
+  }
+  if (s.class === 'argent' || s.class === 'or') {
+    // DAT-16 : sessions dans la base ou Valkey, jamais en mémoire d'instance ; la déclaration est exigée.
+    const sessions = s.services?.sessions;
+    if (sessions === undefined)
+      ajouter(
+        '/spec/services/sessions',
+        'SESSIONS_NON_DECLAREES',
+        'DAT-16 : lieu des sessions à déclarer en Argent et Or',
+      );
+    else if (sessions === 'memoire')
+      ajouter(
+        '/spec/services/sessions',
+        'SESSIONS_EN_MEMOIRE',
+        'DAT-16 : sessions en mémoire d’instance interdites en Argent et Or',
+      );
+    else if (s.services?.[sessions === 'base' ? 'database' : 'cache'] === undefined)
+      ajouter(
+        '/spec/services/sessions',
+        'SESSIONS_SANS_SERVICE',
+        `DAT-16 : sessions déclarées dans « ${sessions === 'base' ? 'database' : 'cache'} » sans ce service`,
+      );
   }
   const image = (s['source'] as { image?: string } | undefined)?.image;
   if (image !== undefined && !image.startsWith(`${contexte.registreInterne}/`)) {

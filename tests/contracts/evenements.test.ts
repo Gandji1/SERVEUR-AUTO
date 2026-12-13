@@ -129,6 +129,7 @@ spec:
     limits: { cpu: "1", memory: 1Gi }
   services:
     database: { engine: postgresql, quota: 5Gi }
+    sessions: base
   health: { readiness: /health/ready, liveness: /health/live }
   offline: { level: L, routes: ["/", "/produit/*"] }
   backup: { schedule: daily, retentionDays: 30 }

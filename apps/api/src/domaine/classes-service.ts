@@ -46,32 +46,12 @@ export function stockageAdmisPourBase(classe: string): boolean {
   return !CLASSES_REPLIQUEES.has(classe);
 }
 
-/** État local déclaré par une application. */
-export interface EtatApplication {
-  /** L'application écrit dans un volume local partagé entre ses instances. */
-  readonly ecritureLocalePartagee: boolean;
-  /** Les fichiers sont dans le stockage d'objets. */
-  readonly fichiersDansObjet: boolean;
-  /** Les sessions sont dans la base ou dans le cache, jamais en mémoire d'instance. */
-  readonly sessionsPartagees: boolean;
-}
-
-/**
- * DAT-16 : les classes Argent et Or exigent une application SANS état local partagé en écriture — fichiers
- * dans l'objet, sessions dans la base ou le cache. Sinon l'application ne peut pas dépasser Bronze. La
- * fonction ne refuse pas : elle RAMÈNE la classe à ce que l'état permet, et dit pourquoi.
+/*
+ * DAT-16 (applications Argent et Or sans état local partagé en écriture) n'est PAS décidée ici : la règle unique
+ * vit dans le manifeste (contracts/src/manifeste.ts : ETAT_LOCAL_PARTAGE, SESSIONS_NON_DECLAREES,
+ * SESSIONS_EN_MEMOIRE, SESSIONS_SANS_SERVICE), appliquée à la validation. Une seconde règle ici (INV-05) a été
+ * retirée.
  */
-export function classeAdmissible(
-  demandee: ClasseService,
-  etat: EtatApplication,
-): { readonly classe: ClasseService; readonly motif?: string } {
-  if (demandee === 'statique' || demandee === 'bronze') return { classe: demandee };
-  if (etat.ecritureLocalePartagee)
-    return { classe: 'bronze', motif: 'écriture locale partagée entre instances (DAT-16)' };
-  if (!etat.fichiersDansObjet) return { classe: 'bronze', motif: 'fichiers hors du stockage d’objets (DAT-16)' };
-  if (!etat.sessionsPartagees) return { classe: 'bronze', motif: 'sessions en mémoire d’instance (DAT-16)' };
-  return { classe: demandee };
-}
 
 /**
  * DAT-17 : isolation du cache. La classe Or reçoit une INSTANCE dédiée ; les autres partagent une instance,
@@ -86,47 +66,64 @@ export function prefixeCache(locataire: string, application: string): string {
   return `t:${locataire}:${application}:`;
 }
 
+/** Droits de base d'une application sur son préfixe (DAT-17). */
+const DROITS_CACHE = ['+@read', '+@write', '+@keyspace', '+@pubsub'] as const;
+/** Refus appliqués APRÈS les droits (l'ordre compte dans une ACL Valkey). */
+const REFUS_CACHE = [
+  '-@dangerous',
+  '-@admin',
+  '-flushall',
+  '-flushdb',
+  '-keys',
+  // E-30 : aucune énumération de l'espace de clés partagé — SCAN et RANDOMKEY renvoient des clés hors du
+  // préfixe (constaté par la vérification indépendante), DBSIZE révèle l'activité des autres.
+  '-scan',
+  '-randomkey',
+  '-dbsize',
+  '-info',
+  '-config',
+  // E-30 : « +@pubsub » laisse passer les sous-commandes d'introspection, qui listent les canaux ACTIFS de
+  // TOUS les locataires (constaté par la vérification indépendante) : refusées une à une.
+  '-pubsub|channels',
+  '-pubsub|numsub',
+  '-pubsub|numpat',
+  '-pubsub|shardchannels',
+  '-pubsub|shardnumsub',
+] as const;
+
 /**
- * Règle d'accès Valkey d'une application dans une instance partagée (DAT-17) : ses clés et rien d'autre,
- * aucune commande dangereuse (vidage, énumération, administration) — le cache d'un locataire ne peut ni
- * être lu, ni être vidé par un autre.
+ * Règle d'accès Valkey d'une application dans une instance partagée (DAT-17) : ses clés et ses canaux, rien
+ * d'autre, aucune commande dangereuse (vidage, énumération, administration, introspection pub/sub) — le cache
+ * d'un locataire ne peut ni être lu, ni être vidé par un autre.
  */
 export function regleAccesCache(locataire: string, application: string): readonly string[] {
-  return [
-    'reset',
-    'on',
-    `~${prefixeCache(locataire, application)}*`,
-    'resetchannels',
-    // E-30 : pub/sub restreint au préfixe du locataire (PUBLISH, SUBSCRIBE hors préfixe refusés).
-    `&${prefixeCache(locataire, application)}*`,
-    '+@read',
-    '+@write',
-    '+@keyspace',
-    '+@pubsub',
-    '-@dangerous',
-    '-@admin',
-    '-flushall',
-    '-flushdb',
-    '-keys',
-    // E-30 : aucune énumération de l'espace de clés partagé — SCAN et RANDOMKEY renvoient des clés hors du
-    // préfixe (constaté par la vérification indépendante), DBSIZE révèle l'activité des autres.
-    '-scan',
-    '-randomkey',
-    '-dbsize',
-    '-info',
-    '-config',
-  ];
+  const p = prefixeCache(locataire, application);
+  // E-30 : pub/sub restreint au préfixe du locataire (PUBLISH, SUBSCRIBE hors préfixe refusés).
+  return ['reset', 'on', `~${p}*`, 'resetchannels', `&${p}*`, ...DROITS_CACHE, ...REFUS_CACHE];
 }
 
 /**
- * E-30 : réglage de l'instance MUTUALISÉE (jamais d'une instance Or dédiée). La mémoire est bornée et le cache
- * évince les clés les moins utilisées plutôt que de refuser les écritures : rien d'irremplaçable n'y vit
- * (DAT-17). Appliqué par l'exploitant (CONFIG SET), jamais par un locataire (-config).
+ * Règles appliquées par la plateforme à un utilisateur existant (sans « reset » : mot de passe et abonnements
+ * conservés). Quota dépassé : lecture et suppression seulement, comme la base en lecture seule d'E-30 ; retour
+ * sous le quota : écriture rétablie.
+ */
+export function regleQuotaCache(etat: 'normal' | 'lecture-seule'): readonly string[] {
+  const base = [...DROITS_CACHE, ...REFUS_CACHE];
+  // Supprimer reste permis : c'est ce qui permet de revenir sous le quota.
+  return etat === 'lecture-seule' ? [...base, '-@write', '+del', '+unlink'] : base;
+}
+
+/**
+ * PROPOSITION, À VALIDER PAR LE MOA : ni le TDR ni E-30 ne fixent ces valeurs (E-30 exige seulement « maxmemory
+ * par instance mutualisée » et un quota surveillé). La politique d'éviction et la taille sont des choix
+ * d'exploitation à confirmer. Le quota par application, lui, n'est pas inventé : c'est `services.cache.memory`
+ * du manifeste. Appliqué par l'exploitant (CONFIG SET), jamais par un locataire (-config).
  */
 export const CACHE_PARTAGE = {
+  /** PROPOSITION, à valider par le MOA. */
   maxmemory: '256mb',
+  /** PROPOSITION, à valider par le MOA. Alternative : noeviction (écritures refusées plutôt que clés perdues). */
   maxmemoryPolicy: 'allkeys-lru',
-  quotaClesParApplication: 10_000,
 } as const;
 
 export function reglageCachePartage(): readonly (readonly [string, string])[] {
@@ -134,9 +131,4 @@ export function reglageCachePartage(): readonly (readonly [string, string])[] {
     ['maxmemory', CACHE_PARTAGE.maxmemory],
     ['maxmemory-policy', CACHE_PARTAGE.maxmemoryPolicy],
   ];
-}
-
-/** E-30 : quota de clés surveillé par la plateforme ; au-delà, alerte (l'éviction protège la mémoire). */
-export function quotaClesDepasse(nombreCles: number): boolean {
-  return nombreCles > CACHE_PARTAGE.quotaClesParApplication;
 }

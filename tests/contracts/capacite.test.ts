@@ -284,7 +284,7 @@ describe('CLU-15 — α < 1 seulement sur mesures observées ; α = 1 pour la cl
       source: { image: `registre.internal/boutique-karim/web@sha256:${'a'.repeat(64)}` },
       port: 8080,
       resources: { requests: { cpu: '500m', memory: memoire }, limits: { cpu: '1', memory: '1Gi' } },
-      services: { database: { engine: 'postgresql', quota: '5Gi' } },
+      services: { database: { engine: 'postgresql', quota: '5Gi' }, sessions: 'base' },
       health: { readiness: '/health/ready', liveness: '/health/live' },
       network: { egress: [] },
       offline: { level: 'aucun' },

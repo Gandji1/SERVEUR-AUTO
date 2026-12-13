@@ -27,7 +27,11 @@ function manifeste(spec: Record<string, unknown> = {}): Record<string, unknown> 
       source: { image: `registre.internal/boutique-karim/web@sha256:${EMPREINTE}` },
       port: 8080,
       resources: { limits: { cpu: '1', memory: '1Gi' } },
-      services: { database: { engine: 'postgresql', quota: '5Gi' }, objects: { quota: '10Gi', maxFileSize: '512Mi' } },
+      services: {
+        database: { engine: 'postgresql', quota: '5Gi' },
+        objects: { quota: '10Gi', maxFileSize: '512Mi' },
+        sessions: 'base',
+      },
       health: { readiness: '/health/ready', liveness: '/health/live' },
       network: { egress: [] },
       offline: { level: 'aucun' },
@@ -110,6 +114,29 @@ describe('Règles sémantiques du manifeste', () => {
     const volumes = [{ name: 'fichiers', size: '1Gi', mountPath: '/data' }];
     expect(codes(manifeste({ services: { volumes } }))).toContain('ETAT_LOCAL_PARTAGE');
     expect(codes(manifeste({ class: 'bronze', services: { volumes } }))).toEqual([]);
+  });
+
+  it('DAT-16 : en Argent et Or, le lieu des sessions est déclaré, dans la base ou le cache, jamais en mémoire', () => {
+    const base = { database: { engine: 'postgresql', quota: '5Gi' } };
+    for (const classe of ['argent', 'or']) {
+      // Application sans volume dont les sessions vivent en mémoire d'instance : refusée.
+      expect(codes(manifeste({ class: classe, services: { ...base, sessions: 'memoire' } }))).toEqual([
+        'SESSIONS_EN_MEMOIRE',
+      ]);
+      // Pas de déclaration : refusée aussi (on ne devine pas).
+      expect(codes(manifeste({ class: classe, services: base }))).toEqual(['SESSIONS_NON_DECLAREES']);
+      expect(codes(manifeste({ class: classe, services: undefined }))).toContain('SESSIONS_NON_DECLAREES');
+      // Sessions dans la base ou dans le cache déclarés : admises ; sans le service correspondant : refusées.
+      expect(codes(manifeste({ class: classe, services: { ...base, sessions: 'base' } }))).toEqual([]);
+      expect(
+        codes(manifeste({ class: classe, services: { ...base, cache: { memory: '64Mi' }, sessions: 'cache' } })),
+      ).toEqual([]);
+      expect(codes(manifeste({ class: classe, services: { ...base, sessions: 'cache' } }))).toEqual([
+        'SESSIONS_SANS_SERVICE',
+      ]);
+    }
+    // Bronze n'est pas concernée.
+    expect(codes(manifeste({ class: 'bronze', services: { ...base, sessions: 'memoire' } }))).toEqual([]);
   });
 
   it('CLU-10 et CLU-15 : limites requises, réservation jamais au-dessus de la limite, α < 1 refusé sans mesures', () => {
@@ -226,11 +253,15 @@ describe('APP-16 — précision des erreurs et valeurs limites', () => {
   });
 
   it('APP-16 : quotas atteints exactement acceptés, dépassés d’une unité refusés', () => {
-    const juste = { database: { engine: 'postgresql', quota: '5Gi' }, objects: { quota: '10Gi' } };
+    const juste = { database: { engine: 'postgresql', quota: '5Gi' }, objects: { quota: '10Gi' }, sessions: 'base' };
     expect(validerManifeste(manifeste({ services: juste }), q)).toEqual([]);
     const egal = { requests: { cpu: '1', memory: '1Gi' }, limits: { cpu: '1', memory: '1Gi' } };
     expect(validerManifeste(manifeste({ resources: egal }), q)).toEqual([]);
-    const plus = { database: { engine: 'postgresql', quota: '5Gi' }, objects: { quota: '10241Mi' } };
+    const plus = {
+      database: { engine: 'postgresql', quota: '5Gi' },
+      objects: { quota: '10241Mi' },
+      sessions: 'base',
+    };
     expect(validerManifeste(manifeste({ services: plus }), q)).toEqual([
       { chemin: '/spec/services', code: 'QUOTA_DISQUE', message: 'APP-16 : quota disque' },
     ]);
@@ -248,7 +279,7 @@ describe('APP-16 — précision des erreurs et valeurs limites', () => {
     ];
     expect(codes(manifeste({ class: 'bronze', services: { volumes } }), q)).toEqual(['QUOTA_DISQUE']);
     expect(codes(manifeste({ class: 'bronze', services: { volumes: volumes.slice(0, 1) } }), q)).toEqual([]);
-    expect(codes(manifeste({ services: undefined, offline: undefined }), q)).toEqual([]);
+    expect(codes(manifeste({ class: 'bronze', services: undefined, offline: undefined }), q)).toEqual([]);
     const statique = manifeste({ class: 'statique', source: { archive: { sha256: 'c'.repeat(64) } } });
     const spec = statique['spec'] as Record<string, unknown>;
     for (const champ of ['port', 'resources', 'services', 'health']) Reflect.deleteProperty(spec, champ);
@@ -293,9 +324,13 @@ describe('APP-03, APP-13, APP-16 — défauts relevés par la vérification ind�
   });
 
   it('APP-16 : la mémoire du cache compte dans le quota mémoire', () => {
-    const services = { database: { engine: 'postgresql', quota: '5Gi' }, cache: { memory: '100Gi' } };
+    const services = {
+      database: { engine: 'postgresql', quota: '5Gi' },
+      cache: { memory: '100Gi' },
+      sessions: 'cache',
+    };
     expect(codes(manifeste({ services }), q)).toContain('QUOTA_MEMOIRE');
-    const petit = { database: { engine: 'postgresql', quota: '5Gi' }, cache: { memory: '64Mi' } };
+    const petit = { database: { engine: 'postgresql', quota: '5Gi' }, cache: { memory: '64Mi' }, sessions: 'base' };
     expect(codes(manifeste({ resources: { limits: { cpu: '1', memory: '960Mi' } }, services: petit }), q)).toEqual([]);
   });
 });

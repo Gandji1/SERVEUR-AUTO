@@ -4,21 +4,21 @@
  * un locataire ne lit ni ne vide le cache d'un autre. DAT-15 : Longhorn réservé aux volumes applicatifs.
  */
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Redis } from 'iovalkey';
 import { parse } from 'yaml';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import {
-  classeAdmissible,
   classeStockage,
-  CACHE_PARTAGE,
   isolementCache,
-  quotaClesDepasse,
   reglageCachePartage,
   prefixeCache,
   regleAccesCache,
   stockageAdmisPourBase,
 } from '../../apps/api/src/domaine/classes-service.js';
+import { appliquerQuotaCache, mesurerCache } from '../../apps/api/src/domaine/quota-cache.js';
+import { LimiteurDebit } from '../../apps/api/src/http/debit.js';
 
 const url = (): string => inject('valkeyUrl');
 let admin: Redis;
@@ -133,19 +133,36 @@ describe('T2-09 — cache (DAT-17)', () => {
     await expect.poll(() => reçus).toEqual(['bonjour']);
   });
 
-  it('DAT-17 : maxmemory et politique d’éviction exigés, appliqués sur un vrai Valkey et effectifs', async () => {
+  it('DAT-17 : l’introspection pub/sub (PUBSUB CHANNELS, NUMSUB, NUMPAT, SHARDCHANNELS, SHARDNUMSUB) est refusée', async () => {
+    const cA = connecter(`${a.locataire}-${a.app}`);
+    const abonneB = connecter(`${b.locataire}-${b.app}`);
+    const canalB = `${prefixeCache(b.locataire, b.app)}secret-canal-commandes`;
+    await abonneB.subscribe(canalB);
+    // Témoin : le canal actif d'un autre locataire est bien visible de l'exploitant.
+    expect(await admin.pubsub('CHANNELS')).toContain(canalB);
+    for (const [nom, commande] of [
+      ['CHANNELS', () => cA.pubsub('CHANNELS')],
+      ['CHANNELS motif', () => cA.pubsub('CHANNELS', '*')],
+      ['NUMSUB', () => cA.pubsub('NUMSUB', canalB)],
+      ['NUMPAT', () => cA.pubsub('NUMPAT')],
+      ['SHARDCHANNELS', () => cA.pubsub('SHARDCHANNELS')],
+      ['SHARDNUMSUB', () => cA.pubsub('SHARDNUMSUB', canalB)],
+    ] as const) {
+      await expect(commande(), nom).rejects.toThrow(/NOPERM|no permissions/i);
+    }
+    // L'usage légitime reste possible : publier dans son préfixe.
+    await expect(cA.publish(`${prefixeCache(a.locataire, a.app)}canal`, 'ok')).resolves.toBeGreaterThanOrEqual(0);
+  });
+
+  it('DAT-17 : la politique d’éviction appliquée borne la mémoire de l’instance (effet, sans refus d’écriture)', async () => {
     const avant = new Map<string, string>();
-    for (const [cle] of reglageCachePartage()) {
+    for (const cle of ['maxmemory', 'maxmemory-policy']) {
       const r = (await admin.config('GET', cle)) as string[];
       avant.set(cle, r[1] ?? '');
     }
     try {
       for (const [cle, valeur] of reglageCachePartage()) await admin.config('SET', cle, valeur);
-      const lu = (await admin.config('GET', 'maxmemory-policy')) as string[];
-      expect(lu[1]).toBe(CACHE_PARTAGE.maxmemoryPolicy);
-      const mem = (await admin.config('GET', 'maxmemory')) as string[];
-      expect(Number(mem[1])).toBe(256 * 1024 * 1024);
-      // Limite effective : on réduit à 4 Mo, on écrit ~16 Mo ; l'éviction borne la mémoire, aucune écriture ne échoue.
+      // Limite réduite à 4 Mo pour l'essai ; la politique est celle du produit.
       await admin.config('SET', 'maxmemory', String(4 * 1024 * 1024));
       const c = connecter(`${a.locataire}-${a.app}`);
       const gros = 'x'.repeat(10_000);
@@ -162,24 +179,161 @@ describe('T2-09 — cache (DAT-17)', () => {
     }
   });
 
-  it('DAT-17 : le quota de clés est surveillé', () => {
-    expect(quotaClesDepasse(CACHE_PARTAGE.quotaClesParApplication)).toBe(false);
-    expect(quotaClesDepasse(CACHE_PARTAGE.quotaClesParApplication + 1)).toBe(true);
+  it('DAT-17 : le quota est MESURÉ sur le préfixe (clés et octets réellement présents), pas celui des autres', async () => {
+    await admin.flushall();
+    const cA = connecter(`${a.locataire}-${a.app}`);
+    const cB = connecter(`${b.locataire}-${b.app}`);
+    const pA = prefixeCache(a.locataire, a.app);
+    const pB = prefixeCache(b.locataire, b.app);
+    for (let i = 0; i < 7; i++) await cA.set(`${pA}k${String(i)}`, 'y'.repeat(1000));
+    for (let i = 0; i < 3; i++) await cB.set(`${pB}k${String(i)}`, 'z'.repeat(5000));
+    const mA = await mesurerCache(admin, pA);
+    const mB = await mesurerCache(admin, pB);
+    expect(mA.cles).toBe(7);
+    expect(mB.cles).toBe(3);
+    expect(mA.octets).toBeGreaterThan(7 * 1000);
+    expect(mA.octets).toBeLessThan(7 * 1500);
+    expect(mB.octets).toBeGreaterThan(3 * 5000);
+    // Deux locataires dont l'un est le préfixe de l'autre ne se mélangent pas (« l1 » / « l10 »).
+    expect((await mesurerCache(admin, 't:inconnu:app:')).cles).toBe(0);
+    await admin.flushall();
   });
 
-  it('DAT-17 : le cache vidé ne perd aucune donnée dont la perte serait inacceptable', async () => {
-    const c = connecter(`${a.locataire}-${a.app}`);
-    const cle = `${prefixeCache(a.locataire, a.app)}derive`;
-    // Une valeur de cache est toujours DÉRIVABLE : ici d'un calcul, en production de la base.
-    const source = (): string => 'valeur-derivee-de-la-source';
-    await c.set(cle, source(), 'EX', 60);
-    expect(await c.get(cle)).toBe(source());
-    // L'exploitant vide tout le cache (ce que le locataire, lui, ne peut pas faire).
+  it('DAT-17 : un locataire qui dépasse son quota passe en lecture seule, avec alerte, et les clés des autres survivent à l’éviction', async () => {
+    const avant = new Map<string, string>();
+    for (const cle of ['maxmemory', 'maxmemory-policy']) {
+      const r = (await admin.config('GET', cle)) as string[];
+      avant.set(cle, r[1] ?? '');
+    }
+    const utilA = `${a.locataire}-${a.app}`;
+    const utilB = `${b.locataire}-${b.app}`;
+    try {
+      await admin.flushall();
+      for (const [cle, valeur] of reglageCachePartage()) await admin.config('SET', cle, valeur);
+      await admin.config('SET', 'maxmemory', String(8 * 1024 * 1024));
+      const cA = connecter(utilA);
+      const cB = connecter(utilB);
+      const pA = prefixeCache(a.locataire, a.app);
+      const pB = prefixeCache(b.locataire, b.app);
+      for (let i = 0; i < 51; i++) await cA.set(`${pA}k${String(i)}`, 'valeur-de-a');
+      const quotaB = 2 * 1024 * 1024;
+      const gros = 'x'.repeat(10_000);
+      let controle = await appliquerQuotaCache(
+        admin,
+        { locataire: b.locataire, application: b.app, utilisateur: utilB },
+        quotaB,
+      );
+      let alertes = 0;
+      let refus: unknown;
+      // B écrit par lots de ~1 Mo ; la plateforme mesure après chaque lot (sondage périodique).
+      for (let lot = 0; lot < 20 && refus === undefined; lot++) {
+        for (let i = 0; i < 100; i++) {
+          try {
+            await cB.set(`${pB}l${String(lot)}:${String(i)}`, gros);
+          } catch (e) {
+            refus = e;
+            break;
+          }
+        }
+        controle = await appliquerQuotaCache(
+          admin,
+          { locataire: b.locataire, application: b.app, utilisateur: utilB },
+          quotaB,
+          controle.etat,
+        );
+        if (controle.alerte) alertes++;
+      }
+      expect(refus, 'l’écriture de B est refusée une fois le quota dépassé').toBeDefined();
+      expect(String(refus)).toMatch(/NOPERM|no permissions/i);
+      expect(controle.etat).toBe('lecture-seule');
+      expect(alertes, 'une seule alerte au passage').toBe(1);
+      expect(controle.octets).toBeGreaterThan(quotaB);
+      // Les 51 clés de A sont intactes : l'éviction n'a pas eu lieu (B arrêté avant maxmemory).
+      expect(await mesurerCache(admin, pA)).toMatchObject({ cles: 51 });
+      expect(await cA.get(`${pA}k0`)).toBe('valeur-de-a');
+      // B lit encore et peut supprimer ; une fois sous le quota, l'écriture est rétablie.
+      const aSupprimer = (await admin.keys(`${pB}*`)).slice(0, 150);
+      expect(await cB.get(aSupprimer[0] ?? '')).toBe(gros);
+      await cB.del(...aSupprimer);
+      controle = await appliquerQuotaCache(
+        admin,
+        { locataire: b.locataire, application: b.app, utilisateur: utilB },
+        quotaB,
+        controle.etat,
+      );
+      expect(controle.etat).toBe('normal');
+      expect(await cB.set(`${pB}apres`, 'ok')).toBe('OK');
+      // Le droit d'écrire hors de son préfixe n'a pas été rétabli par la même occasion.
+      await expect(cB.set(`${pA}vol`, 'x')).rejects.toThrow(/NOPERM|no permissions/i);
+      await expect(cB.flushall()).rejects.toThrow(/NOPERM|no permissions/i);
+    } finally {
+      for (const [cle, v] of avant) await admin.config('SET', cle, v);
+      await admin.acl('SETUSER', utilB, ...regleAccesCache(b.locataire, b.app), `>${motDePasse}`);
+      await admin.flushall();
+    }
+  });
+
+  it('DAT-17 : LIMITE PROUVÉE — sans passage de la plateforme, un locataire qui écrit au-delà de maxmemory évince les clés des autres', async () => {
+    const avant = (await admin.config('GET', 'maxmemory')) as string[];
+    try {
+      await admin.flushall();
+      for (const [cle, valeur] of reglageCachePartage()) await admin.config('SET', cle, valeur);
+      await admin.config('SET', 'maxmemory', String(4 * 1024 * 1024));
+      const cA = connecter(`${a.locataire}-${a.app}`);
+      const cB = connecter(`${b.locataire}-${b.app}`);
+      const pA = prefixeCache(a.locataire, a.app);
+      const pB = prefixeCache(b.locataire, b.app);
+      for (let i = 0; i < 51; i++) await cA.set(`${pA}k${String(i)}`, 'valeur-de-a');
+      for (let i = 0; i < 1000; i++) await cB.set(`${pB}x${String(i)}`, 'x'.repeat(10_000));
+      // Ce que Valkey partagé ne garantit pas : l'isolement de mémoire entre locataires (voir quota-cache.ts).
+      expect((await mesurerCache(admin, pA)).cles).toBeLessThan(51);
+    } finally {
+      await admin.config('SET', 'maxmemory', avant[1] ?? '0');
+      await admin.flushall();
+    }
+  });
+
+  it('DAT-17 : tout ce que la plateforme écrit dans Valkey est reconstructible (usages réels recensés dans le code)', async () => {
+    // 1. Recensement : seuls ces fichiers de apps/ importent le client Valkey ; tout nouvel usage fait échouer
+    //    le test et impose de décider s'il est reconstructible.
+    const racine = new URL('../../apps', import.meta.url).pathname;
+    const fichiers: string[] = [];
+    const parcourir = (d: string): void => {
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        if (e.isDirectory()) parcourir(join(d, e.name));
+        else if (e.name.endsWith('.ts')) fichiers.push(join(d, e.name));
+      }
+    };
+    parcourir(racine);
+    const utilisateurs = fichiers
+      .filter((f) => /from 'iovalkey'/.test(readFileSync(f, 'utf8')))
+      .map((f) => f.slice(racine.length + 1))
+      .sort();
+    expect(utilisateurs).toEqual([
+      'api/src/domaine/quota-cache.ts', // lecture (SCAN, MEMORY USAGE) et ACL : n'écrit aucune clé
+      'api/src/http/debit.ts', // seaux à jetons : EVAL (HSET + PEXPIRE) — reconstruits pleins, voir 2.
+      'api/src/http/serveur.ts', // types seulement, transmet le client
+      'api/src/http/temps-reel.ts', // PUBLISH : rien n'est stocké
+      'api/src/principal.ts', // création du client
+    ]);
+    // 2. Commandes d'écriture réellement émises par ces fichiers : EVAL (seaux) et PUBLISH, rien d'autre.
+    const commandes = /\bvalkey\.(\w+)\(/g;
+    const emises = new Set<string>();
+    for (const f of ['api/src/http/debit.ts', 'api/src/http/temps-reel.ts', 'api/src/principal.ts']) {
+      for (const m of readFileSync(join(racine, f), 'utf8').matchAll(commandes)) emises.add(m[1] ?? '');
+    }
+    emises.delete('disconnect');
+    expect([...emises].sort()).toEqual(['eval', 'publish']);
+    // 3. Effet : vider tout Valkey ne casse pas le limiteur ; ses seaux repartent pleins (plus permissif un
+    //    instant, jamais bloquant), aucune autre donnée n'existe.
+    const limiteur = new LimiteurDebit(admin, () => undefined, Date.now, 'essai-b2');
+    const politique = { nom: 'essai', capacite: 2, parSeconde: 0.001 };
+    expect((await limiteur.consommer('appelant', politique)).permis).toBe(true);
+    expect((await limiteur.consommer('appelant', politique)).permis).toBe(true);
+    expect((await limiteur.consommer('appelant', politique)).permis, 'seau vide').toBe(false);
     await admin.flushall();
-    expect(await c.get(cle), 'la clé doit avoir disparu').toBeNull();
-    // La donnée est reconstruite à la demande : rien d'irremplaçable n'était dans le cache.
-    await c.set(cle, source(), 'EX', 60);
-    expect(await c.get(cle)).toBe(source());
+    const apres = await limiteur.consommer('appelant', politique);
+    expect(apres).toMatchObject({ permis: true, degrade: false });
   });
 
   it('DAT-17 : la classe Or reçoit une instance dédiée, les autres un préfixe', () => {
@@ -221,23 +375,5 @@ describe('T2-09 — volumes (DAT-15, DAT-16)', () => {
     instance1.disconnect(); // l'instance 1 disparaît : aucun état local à perdre
     const instance2 = connecter(`${a.locataire}-${a.app}`);
     expect(JSON.parse((await instance2.get(cle)) ?? 'null')).toEqual({ utilisateur: 'u1' });
-  });
-
-  it('DAT-16 : une application à écriture locale partagée ne dépasse pas Bronze', () => {
-    const sansEtat = { ecritureLocalePartagee: false, fichiersDansObjet: true, sessionsPartagees: true };
-    expect(classeAdmissible('or', sansEtat)).toEqual({ classe: 'or' });
-    expect(classeAdmissible('argent', sansEtat)).toEqual({ classe: 'argent' });
-    // Chaque manquement ramène à Bronze, avec son motif — jamais un refus muet.
-    for (const defaut of [
-      { ...sansEtat, ecritureLocalePartagee: true },
-      { ...sansEtat, fichiersDansObjet: false },
-      { ...sansEtat, sessionsPartagees: false },
-    ]) {
-      const r = classeAdmissible('argent', defaut);
-      expect(r.classe, JSON.stringify(defaut)).toBe('bronze');
-      expect(r.motif, JSON.stringify(defaut)).toContain('DAT-16');
-    }
-    // Bronze et statique ne sont pas concernées : elles n'exigent rien de l'état local.
-    expect(classeAdmissible('bronze', { ...sansEtat, ecritureLocalePartagee: true })).toEqual({ classe: 'bronze' });
   });
 });

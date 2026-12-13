@@ -123,6 +123,10 @@
               "required": ["memory"],
               "properties": { "memory": { "$ref": "#/$defs/taille" } }
             },
+            "sessions": {
+              "description": "DAT-16 : où vivent les sessions ; « memoire » (mémoire d'instance) exclut Argent et Or.",
+              "enum": ["base", "cache", "memoire"]
+            },
             "volumes": {
               "type": "array",
               "maxItems": 8,
