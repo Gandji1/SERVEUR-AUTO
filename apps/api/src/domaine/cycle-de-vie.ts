@@ -30,3 +30,20 @@ export function configurationCycleDeVie(heures: number = EXPIRATION_ENVOI_INACHE
     '</LifecycleConfiguration>'
   );
 }
+
+/**
+ * Compartiment de QUARANTAINE (envois présignés non encore contrôlés) : tout y expire, sans préfixe, et les
+ * envois fractionnés inachevés y sont abandonnés. Même limite que ci-dessus : seule la POSE est éprouvée ;
+ * l'effet du passage quotidien de Garage est non vérifié.
+ */
+export function configurationCycleDeVieQuarantaine(heures: number = EXPIRATION_ENVOI_INACHEVE_H): string {
+  const jours = String(joursDeLaRegle(heures));
+  return (
+    '<LifecycleConfiguration>' +
+    `<Rule><ID>${REGLE_ENVOIS_INACHEVES}</ID><Status>Enabled</Status><Filter><Prefix></Prefix></Filter>` +
+    `<AbortIncompleteMultipartUpload><DaysAfterInitiation>${jours}</DaysAfterInitiation></AbortIncompleteMultipartUpload></Rule>` +
+    `<Rule><ID>expiration-quarantaine</ID><Status>Enabled</Status><Filter><Prefix></Prefix></Filter>` +
+    `<Expiration><Days>${jours}</Days></Expiration></Rule>` +
+    '</LifecycleConfiguration>'
+  );
+}

@@ -20,6 +20,7 @@ export class DepotGarage implements DepotObjets {
     methode: MethodePresignee,
     cle: string,
     o: { corps?: Uint8Array; type?: string; parametres?: Record<string, string>; compartiment?: string } = {},
+    expireS = 60,
   ): Promise<Response> {
     const url = urlPresignee({
       methode,
@@ -28,7 +29,9 @@ export class DepotGarage implements DepotObjets {
       cle,
       region: this.g.region,
       acces: this.g.acces,
-      expireS: 60,
+      expireS,
+      // Type et taille sont SIGNÉS : Garage refuse une requête dont l'en-tête diffère (DAT-11, DAT-12).
+      ...(o.type && o.corps ? { entetes: { 'content-type': o.type, 'content-length': String(o.corps.length) } } : {}),
       ...(o.parametres ? { parametres: o.parametres } : {}),
     });
     return fetch(url, {
@@ -49,6 +52,19 @@ export class DepotGarage implements DepotObjets {
     if (r.status === 404) return null;
     if (!r.ok) throw new Error(`Garage GET ${cle} : ${String(r.status)}`);
     return new Uint8Array(await r.arrayBuffer());
+  }
+
+  /** Taille de l'objet (HEAD) ; `null` s'il n'existe pas. */
+  async taille(cle: string): Promise<number | null> {
+    const r = await this.appeler('HEAD', cle);
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error(`Garage HEAD ${cle} : ${String(r.status)}`);
+    return Number(r.headers.get('content-length') ?? '0');
+  }
+
+  async supprimer(cle: string): Promise<void> {
+    const r = await this.appeler('DELETE', cle);
+    if (!r.ok && r.status !== 404) throw new Error(`Garage DELETE ${cle} : ${String(r.status)}`);
   }
 
   /** DAT-12 : pose la règle de cycle de vie du compartiment (Garage : granularité au jour). */

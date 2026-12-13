@@ -7,7 +7,9 @@
  *  - X-Content-Type-Options: nosniff — le navigateur ne « devine » pas un autre type ;
  *  - CSP « sandbox » et « default-src 'none' » — même ouvert, rien ne s'exécute.
  */
-import { typeReel, type TypeMedia } from './medias.js';
+import { contenuActif, typeReel, type TypeMedia } from './medias.js';
+import type { DepotObjets } from './depot-medias.js';
+import { dechiffrerObjet } from './chiffrement-objets.js';
 
 const ADMIS: ReadonlySet<string> = new Set<TypeMedia>([
   'image/jpeg',
@@ -32,7 +34,9 @@ export function nomSur(nom: string | undefined): string {
 
 export function entetesDeService(octets: Uint8Array, typeStocke: string, nomFichier?: string): Record<string, string> {
   const reel = typeReel(octets);
-  const type = ADMIS.has(typeStocke) && reel === typeStocke ? typeStocke : 'application/octet-stream';
+  // Un texte « actif » (HTML, SVG, JS déguisés) n'est jamais servi comme texte : octet-stream + attachment.
+  const sur = ADMIS.has(typeStocke) && reel === typeStocke && (reel !== 'text/plain' || contenuActif(octets) === null);
+  const type = sur ? typeStocke : 'application/octet-stream';
   const nom = nomSur(nomFichier);
   return {
     'Content-Type': type === 'text/plain' ? 'text/plain; charset=utf-8' : type,
@@ -40,5 +44,46 @@ export function entetesDeService(octets: Uint8Array, typeStocke: string, nomFich
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "default-src 'none'; sandbox",
     'Content-Length': String(octets.length),
+  };
+}
+
+export interface DemandeService {
+  readonly depot: DepotObjets;
+  readonly cle: string;
+  /** Type enregistré à l'écriture ; n'est repris que s'il est admis et confirmé par les octets. */
+  readonly typeStocke: string;
+  readonly nomFichier?: string;
+  /** Clé de données : présente = objet sensible, déchiffré avant service (DAT-14). */
+  readonly cleChiffrement?: Uint8Array;
+}
+
+/**
+ * CHEMIN RÉEL DE SERVICE des médias (DAT-11) : l'API lit l'objet dans la zone SERVIE (jamais en quarantaine) et
+ * répond avec `entetesDeService`. Rien d'autre ne sert un média : pas d'URL de lecture présignée vers le
+ * navigateur (Garage ne peut y poser ni nosniff ni la CSP ; voir `parametresLecture` pour le repli).
+ */
+export async function servirMedia(
+  d: DemandeService,
+): Promise<
+  | { readonly statut: 200; readonly entetes: Record<string, string>; readonly corps: Uint8Array }
+  | { readonly statut: 404 }
+> {
+  const brut = await d.depot.lire(d.cle);
+  if (brut === null) return { statut: 404 };
+  const corps = d.cleChiffrement ? dechiffrerObjet(brut, d.cleChiffrement, d.cle) : brut;
+  return { statut: 200, entetes: entetesDeService(corps, d.typeStocke, d.nomFichier), corps };
+}
+
+/**
+ * Paramètres S3 à SIGNER dans une URL de lecture présignée, pour qu'un client qui lit directement (hors API)
+ * reçoive un type inoffensif et une disposition de téléchargement, quoi que porte l'objet. Garage rend ces
+ * deux en-têtes (éprouvé) ; il ne peut pas poser nosniff ni la CSP : l'URL de lecture n'est donc destinée
+ * qu'aux téléchargements, jamais à l'affichage dans une page.
+ */
+export function parametresLecture(nomFichier?: string): Record<string, string> {
+  const nom = nomSur(nomFichier);
+  return {
+    'response-content-type': 'application/octet-stream',
+    'response-content-disposition': `attachment; filename="${nom.replace(/[^\x20-\x7e]/g, '_')}"`,
   };
 }

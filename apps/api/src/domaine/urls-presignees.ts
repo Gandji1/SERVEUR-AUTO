@@ -9,8 +9,11 @@
  *
  * L'expiration est vérifiée par Garage, pas ici : elle est éprouvée sur Garage réel (tests/grappe/objets.test.ts).
  * Le corps n'est pas signé (UNSIGNED-PAYLOAD) : c'est la condition d'une URL utilisable par un client qui ne
- * connaît pas le contenu à l'avance. Le type et la taille sont donc contrôlés AVANT de délivrer l'URL (DAT-11),
- * et les limites de taille et de quota sont aussi posées sur le compartiment (DAT-12).
+ * connaît pas le contenu à l'avance. Ce qui est signé : l'hôte et, sur demande (`entetes`), `content-length` et
+ * `content-type` — la taille maximale et le type annoncé sont alors imposés par la signature (Garage refuse
+ * une requête dont l'en-tête diffère : éprouvé sur Garage réel). La signature ne prouve PAS le contenu : un
+ * envoi présigné n'écrit donc jamais dans la zone servie, seulement en quarantaine, et le contrôle des octets
+ * (type réel, exécutables, antivirus, quota) est fait côté serveur avant promotion (envoi-presigne.ts, DAT-11).
  */
 import { createHash, createHmac } from 'node:crypto';
 
@@ -39,6 +42,8 @@ export interface DemandePresignee {
   readonly expireS?: number;
   /** Paramètres S3 signés avec l'URL (« partNumber », « uploadId », « uploads » pour un envoi fractionné). */
   readonly parametres?: Readonly<Record<string, string>>;
+  /** En-têtes signés en plus de `host` (noms en minuscules : « content-length », « content-type »). */
+  readonly entetes?: Readonly<Record<string, string>>;
   readonly maintenant?: Date;
 }
 
@@ -63,21 +68,37 @@ export function urlPresignee(d: DemandePresignee): string {
   const portee = `${jour}/${d.region}/s3/aws4_request`;
 
   const chemin = `/${encoder(d.compartiment)}${d.cle === '' ? '' : `/${d.cle.split('/').map(encoder).join('/')}`}`;
+  // En-têtes signés : « host » toujours, plus ceux demandés ; triés par nom, valeurs sans espaces superflus.
+  const signes: Record<string, string> = Object.fromEntries([
+    ...Object.entries(d.entetes ?? {}).map(([n, v]) => [n.toLowerCase(), v] as const),
+    ['host', base.host],
+  ]);
+  const noms = Object.keys(signes).sort();
+  for (const n of noms)
+    if (n !== 'host' && n !== 'content-length' && n !== 'content-type')
+      throw new RangeError(`en-tête signable : content-length, content-type (reçu « ${n} »)`);
+  const valeur = (n: string): string => (signes[n] ?? '').trim().replace(/\s+/g, ' ');
   const requete: Record<string, string> = {
     ...d.parametres,
     'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
     'X-Amz-Credential': `${d.acces.id}/${portee}`,
     'X-Amz-Date': maintenant,
     'X-Amz-Expires': String(expireS),
-    'X-Amz-SignedHeaders': 'host',
+    'X-Amz-SignedHeaders': noms.join(';'),
   };
   const canoniqueRequete = Object.keys(requete)
     .sort()
     .map((k) => `${encoder(k)}=${encoder(requete[k] ?? '')}`)
     .join('&');
-  const canonique = [d.methode, chemin, canoniqueRequete, `host:${base.host}`, '', 'host', 'UNSIGNED-PAYLOAD'].join(
-    '\n',
-  );
+  const canonique = [
+    d.methode,
+    chemin,
+    canoniqueRequete,
+    ...noms.map((n) => `${n}:${valeur(n)}`),
+    '',
+    noms.join(';'),
+    'UNSIGNED-PAYLOAD',
+  ].join('\n');
   const aSigner = ['AWS4-HMAC-SHA256', maintenant, portee, sha256Hex(canonique)].join('\n');
   const cleSignature = hmac(hmac(hmac(hmac(`AWS4${d.acces.secret}`, jour), d.region), 's3'), 'aws4_request');
   const signature = createHmac('sha256', cleSignature).update(aSigner).digest('hex');

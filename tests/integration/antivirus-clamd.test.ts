@@ -2,10 +2,12 @@
  * T2-08 / DAT-11 — analyse antivirus contre un VRAI clamd (ClamAV, ADR-34 brouillon), avec la chaîne de test
  * EICAR (publique, inoffensive, reconnue par tout antivirus). Le conteneur est lancé par l'essai, sur un port
  * tiré au hasard ; il utilise la base de signatures livrée dans l'image (le miroir interne, OBS-07, n'existe
- * pas encore). Si l'image ne peut pas être récupérée, l'essai est SAUTÉ et le dit : « non vérifié », pas « réussi ».
+ * pas encore). Si l'image ne peut pas être récupérée ou si clamd ne répond pas, la suite ÉCHOUE (beforeAll lève une
+ * erreur) : elle n'est jamais sautée ni passée sous silence — sans clamd réel, DAT-11 reste « non vérifié ».
  */
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { deposerMedia, type DepotObjets } from '../../apps/api/src/domaine/depot-medias.js';
 import type { Limites } from '../../apps/api/src/domaine/medias.js';
@@ -16,6 +18,12 @@ const NOM = `clamd-essai-${randomBytes(3).toString('hex')}`;
 const PORT = 33_000 + Math.floor(Math.random() * 900);
 // EICAR est coupée en deux : le dépôt ne contient pas la chaîne entière, qu'un antivirus de poste signalerait.
 const EICAR = 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR' + '-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
+// ClamAV ne reconnaît EICAR qu'en TÊTE de fichier (signature à l'offset 0) : constaté ici, EICAR placée après 70 000
+// octets est jugée saine. Pour prouver que le 2e morceau INSTREAM est bien envoyé et analysé, le vrai clamd reçoit une
+// signature d'essai (.ndb, offset quelconque) sur une chaîne inoffensive. Le moteur, le protocole et l'adaptateur
+// restent réels ; seule la base de signatures est enrichie de cette ligne.
+const MARQUEUR = 'SOUVERAIN-MARQUEUR-INSTREAM-DEUXIEME-MORCEAU';
+const NDB = `Souverain.Test.Marqueur:0:*:${Buffer.from(MARQUEUR).toString('hex')}\n`;
 const limites: Limites = {
   fichierOctets: 1 << 20,
   applicationUtiliseOctets: 0,
@@ -42,9 +50,26 @@ const depotCompteur = (): DepotObjets & { n: () => number } => {
 beforeAll(async () => {
   try {
     execFileSync('docker', ['pull', '-q', IMAGE], { stdio: 'ignore', timeout: 300_000 });
+    const dossier = new URL(`../../build/clamd-${NOM}/`, import.meta.url).pathname;
+    mkdirSync(dossier, { recursive: true });
+    writeFileSync(`${dossier}souverain.ndb`, NDB);
+    chmodSync(dossier, 0o755);
+    chmodSync(`${dossier}souverain.ndb`, 0o644);
     execFileSync(
       'docker',
-      ['run', '-d', '--name', NOM, '-p', `127.0.0.1:${String(PORT)}:3310`, '-e', 'CLAMAV_NO_FRESHCLAMD=true', IMAGE],
+      [
+        'run',
+        '-d',
+        '--name',
+        NOM,
+        '-p',
+        `127.0.0.1:${String(PORT)}:3310`,
+        '-e',
+        'CLAMAV_NO_FRESHCLAMD=true',
+        '-v',
+        `${dossier}souverain.ndb:/var/lib/clamav/souverain.ndb`,
+        IMAGE,
+      ],
       { stdio: 'ignore' },
     );
   } catch {
@@ -97,10 +122,41 @@ describe('DAT-11 — clamd réel (EICAR)', () => {
     expect(depot.n()).toBe(1);
   }, 120_000);
 
-  it('DAT-11 : un fichier de plusieurs morceaux INSTREAM (> 64 Kio) est accepté et analysé en entier', async () => {
-    // Limite connue : la signature EICAR n'est reconnue qu'en tête de fichier (propriété de ClamAV) ; ce cas
-    // prouve donc le découpage en morceaux (réponse nette), la détection étant prouvée plus haut.
-    expect((await analyseur.analyser(octets('a'.repeat(200_000)))).etat).toBe('sain');
+  it('DAT-11 : signature d’essai placée APRÈS le premier bloc de 64 Kio (2e morceau INSTREAM) est détectée — un adaptateur qui n’enverrait que le premier morceau échoue', async () => {
+    const rempli = new Uint8Array(70_000).fill(0x61); // 'a' × 70 000 : le premier bloc de 64 Kio est sain
+    const fichier = new Uint8Array([...rempli, ...octets(MARQUEUR)]);
+    expect(fichier.length).toBeGreaterThan(65_536 + 40);
+    // Témoin : la signature d'essai est chargée (marqueur seul, en tête, détecté).
+    expect(await analyseur.analyser(octets(MARQUEUR))).toMatchObject({ etat: 'infecte' });
+    // Le premier bloc seul est sain : seul l'envoi du morceau suivant peut révéler le virus.
+    expect((await analyseur.analyser(rempli)).etat).toBe('sain');
+    const direct = await analyseur.analyser(fichier);
+    expect(direct).toMatchObject({ etat: 'infecte' });
+    const depot = depotCompteur();
+    const r = await deposerMedia({
+      depot,
+      analyseur,
+      cle: 'a/gros-eicar.txt',
+      octets: fichier,
+      typeDeclare: 'text/plain',
+      limites,
+    });
+    expect(r).toMatchObject({ refus: { code: 'VIRUS' } });
+    expect(depot.n()).toBe(0);
+  }, 120_000);
+
+  it('DAT-11 : un fichier sain de plusieurs morceaux (> 64 Kio) est accepté par deposerMedia sur le vrai clamd', async () => {
+    const depot = depotCompteur();
+    const r = await deposerMedia({
+      depot,
+      analyseur,
+      cle: 'a/gros.txt',
+      octets: octets('a'.repeat(200_000)),
+      typeDeclare: 'text/plain',
+      limites,
+    });
+    expect(r).toEqual({ type: 'text/plain', chiffre: false });
+    expect(depot.n()).toBe(1);
   }, 120_000);
 
   it('DAT-11 : clamd injoignable — refus par défaut, rien n’est écrit (ne dépend pas de l’image)', async () => {
