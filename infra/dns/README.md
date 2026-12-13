@@ -65,10 +65,18 @@ passerelle qu'à la première question qui la cite. Tant que ce contrôle n'a pa
 absente et saute à l'ensemble suivant. Chaque secondaire a ses propres contrôles, et le frontal répartit les
 questions entre les deux. Les deux cas observés en découlent.
 
-Correction : le banc est neuf à chaque exécution. La préparation de l'essai pose une question par branche de
-l'enregistrement (réseau local, région proche, ailleurs) à chaque secondaire, puis attend deux intervalles
-(`lua-health-checks-interval=5`). C'est une attente fixe, sans condition : chaque assertion n'interroge qu'une fois.
-Résultat : 3 exécutions de suite, 9/9 à chaque fois.
+Correction : la préparation de l'essai ne pose plus aucune question d'amorçage (celles-ci ont été supprimées).
+Les contrôles de santé sont lancés par la zone de santé (`ZONE_SANTE`, `zones-dns.ts`) : les frontaux l'interrogent
+chaque seconde sur chaque secondaire, et sa réponse cite les passerelles de TOUTES les régions, ce qui lance le
+contrôle de chacune dès le démarrage. L'essai attend ensuite deux intervalles (`lua-health-checks-interval=5`), puis
+chaque assertion n'interroge qu'une fois (attente fixe, sans condition). Le banc est neuf à chaque exécution.
+
+Exposition de la zone de santé : les secondaires la servent à tout client qui les interroge directement (c'est
+la source de l'adresse « usagers » seulement si le réseau l'y laisse atteindre). PowerDNS Authoritative n'a pas de
+liste d'accès par question (`allow-axfr-ips` ne vise que les transferts) : la restreindre aux seuls frontaux se
+fait au pare-feu des secondaires (INF-05), hors de ce dépôt — non vérifié. Sans cela, la réponse reste une
+constante (`127.0.0.1`, TTL 1), qui ne dévoile aucune adresse de passerelle ; `tests/integration/dns.test.ts`
+(DNS-11) le constate. La zone est en `.invalid` : les frontaux la refusent aux clients (port 53 public).
 
 En exploitation : juste après le démarrage d'un secondaire, la première réponse pour un nom peut sauter une région
 saine pendant au plus un intervalle (5 s).

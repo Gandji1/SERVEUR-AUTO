@@ -30,6 +30,7 @@ import {
 } from '../../apps/api/src/domaine/reconciliation-dns.js';
 import {
   controlerPointsResolution,
+  ZONE_SANTE,
   type PointResolution,
   type RegionPasserelles,
   type SuiviSeries,
@@ -336,6 +337,24 @@ describe('T2-02 — service de résolution', () => {
     expect(adresses(await doh(pub, { nom: `h.${noms.perso.fqdn}`, type: 'A' }, ca))).toEqual(['41.79.100.10']);
     expect((await dot(pub, { nom: 'exemple.com', type: 'A', recursion: true }, ca)).rcode).toBe(RCODE.REFUSED);
     expect((await doh(pub, { nom: 'exemple.com', type: 'A', recursion: true }, ca)).rcode).toBe(RCODE.REFUSED);
+  });
+
+  it('DNS-11 : la zone de santé, servie par les secondaires à tout client, ne répond qu’une CONSTANTE (aucune adresse de passerelle)', async () => {
+    // Les secondaires répondent sur la zone de santé même à un client quelconque : PowerDNS n'a pas de liste
+    // d'accès par question, la restriction aux frontaux relève du pare-feu (infra/dns/README.md). Ce qui est
+    // garanti ici : la réponse est la même quel que soit le client (sous-réseau client forgé ou non) et ne
+    // contient aucune adresse de passerelle.
+    const sousReseaux = [undefined, '172.31.54.9/32', '198.51.100.7/32', '172.31.53.9/32'];
+    const vus = new Set<string>();
+    for (const ip of Object.values(SECONDAIRES))
+      for (const sousReseau of sousReseaux) {
+        const r = await udp(ip, { nom: ZONE_SANTE, type: 'A', ...(sousReseau !== undefined ? { sousReseau } : {}) });
+        expect(r.rcode).toBe(RCODE.NOERROR);
+        vus.add(adresses(r).join());
+      }
+    expect([...vus]).toEqual(['127.0.0.1']);
+    // Les frontaux, eux, la refusent aux clients : zone en .invalid, hors des zones souveraines et d'amorçage.
+    expect((await udp(FRONTAL.a1.public, { nom: ZONE_SANTE, type: 'A' })).rcode).toBe(RCODE.REFUSED);
   });
 
   it('DNS-11 (§9.5) : primaire masqué — absent des NS et des frontaux ; transfert refusé sans TSIG', async () => {

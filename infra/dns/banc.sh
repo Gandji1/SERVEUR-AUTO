@@ -27,7 +27,8 @@ secrets() {
   chmod 700 "$D"
   [ -s "$D/cle-api" ] || head -c 24 /dev/urandom | base64 | tr -d '/+=' >"$D/cle-api"
   [ -s "$D/tsig" ] || head -c 32 /dev/urandom | base64 >"$D/tsig"
-  if [ ! -s "$D/cert.pem" ]; then
+  # Certificat d'essai valable 7 jours : régénéré s'il est absent ou s'il expire dans moins d'un jour.
+  if [ ! -s "$D/cert.pem" ] || ! openssl x509 -checkend 86400 -noout -in "$D/cert.pem" >/dev/null 2>&1; then
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 7 -subj /CN=resolution.essai \
       -addext 'subjectAltName=DNS:resolution.essai,IP:172.31.53.21,IP:172.31.53.22,IP:172.31.54.21,IP:172.31.54.22' \
       -keyout "$D/cle.pem" -out "$D/cert.pem" 2>/dev/null

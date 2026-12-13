@@ -23,6 +23,7 @@ import {
   avancerEcheances,
   changerNom,
   disponible,
+  refuserTransfert,
   renouveler,
   reserver,
   type Nom,
@@ -240,19 +241,41 @@ describe('T2-01 — registre des noms', () => {
         [grappe],
       );
     }
-    // Promotion manuelle, motivée et journalisée : la région fille devient la région d'écriture.
+    // Promotion manuelle, motivée et journalisée : la région fille devient la région d'écriture, à deux
+    // conditions (CLU-02) : région INSCRITE, et isolement de l'ancienne région CONSTATÉ avant.
     await b.proprietaire.query("UPDATE grappes_region SET region = 'fille-1' WHERE grappe = $1", [grappe]);
+    const motif = 'région mère isolée, essai CLU-02';
     try {
       await expect(b.proprietaire.query("SELECT promouvoir_region_ecriture('fille-1', 'court')")).rejects.toThrow();
-      await b.proprietaire.query("SELECT promouvoir_region_ecriture('fille-1', 'région mère isolée, essai CLU-02')");
+      // Sans isolement constaté de l'ancienne région : refus.
+      await expect(
+        b.proprietaire.query('SELECT promouvoir_region_ecriture($1, $2)', ['fille-1', motif]),
+      ).rejects.toThrow(/isolement de la région mere non constaté/);
+      // Région que personne n'a inscrite : refus, même isolement constaté.
+      await b.proprietaire.query('SELECT constater_isolement_region($1)', [motif]);
+      await expect(
+        b.proprietaire.query('SELECT promouvoir_region_ecriture($1, $2)', ['inconnue', motif]),
+      ).rejects.toThrow(/non inscrite/);
+      await expect(
+        b.proprietaire.query('SELECT promouvoir_region_ecriture($1, $2)', ['isolee', motif]),
+      ).rejects.toThrow();
+      await expect(pool.query('SELECT constater_isolement_region($1)', [motif])).rejects.toThrow('permission denied');
+      await b.proprietaire.query('SELECT promouvoir_region_ecriture($1, $2)', ['fille-1', motif]);
       await expect(ecrire()).resolves.toBeDefined();
       const j = await pool.query<{ region_avant: string; region_apres: string }>(
         'SELECT region_avant, region_apres FROM journal_region ORDER BY id DESC LIMIT 1',
       );
       expect(j.rows[0]).toEqual({ region_avant: 'mere', region_apres: 'fille-1' });
+      // L'isolement constaté ne vaut que pour UNE promotion : revenir à la mère en exige un nouveau.
+      await b.proprietaire.query("INSERT INTO grappes_region (grappe, region) VALUES ('grappe-mere-essai', 'mere')");
+      await expect(
+        b.proprietaire.query("SELECT promouvoir_region_ecriture('mere', 'retour après essai CLU-02')"),
+      ).rejects.toThrow(/isolement de la région fille-1 non constaté/);
     } finally {
-      await b.proprietaire.query("SELECT promouvoir_region_ecriture('mere', 'retour après essai CLU-02')");
+      await b.proprietaire.query("DELETE FROM grappes_region WHERE grappe = 'grappe-mere-essai'");
+      await b.proprietaire.query("SELECT constater_isolement_region('fille-1 isolée, fin de l''essai CLU-02')");
       await b.proprietaire.query("UPDATE grappes_region SET region = 'mere' WHERE grappe = $1", [grappe]);
+      await b.proprietaire.query("SELECT promouvoir_region_ecriture('mere', 'retour après essai CLU-02')");
     }
     // Et dans la région mère, l'écriture passe.
     const n: Nom = await transaction(pool, (x) => reserver(x, ctx(), e, extensionId));
@@ -1177,4 +1200,196 @@ describe('DNS-04 — durées, suspension, libération et garde de la machine du 
     // La voie normale, qui journalise dans la même transaction, passe.
     expect((await transaction(pool, (c) => changerNom(c, ctx(), n.id, 'suspendre'))).etat).toBe('SUSPENDU');
   });
+});
+
+describe('T2-01 — corrections : transfert expiré ou refusé, région, verrous de la base', () => {
+  const nomActif = async (): Promise<Nom> => {
+    const n = await transaction(pool, (c) => reserver(c, ctx(), etiquette(), extensionId));
+    return transaction(pool, (c) => attribuer(c, ctx(), n.id, titulaireId));
+  };
+  const orgReceveuse = (): Promise<string> =>
+    transaction(pool, (c) => creerOrganisation(c, ctx(), `o${randomBytes(5).toString('hex')}`, 'Receveur corr'));
+  const echeanceDans = async (id: string, jours: number): Promise<Date> =>
+    (
+      await b.proprietaire.query<{ e: Date }>(
+        `UPDATE noms SET echeance = now() + make_interval(days => $2) WHERE id = $1 RETURNING echeance AS e`,
+        [id, jours],
+      )
+    ).rows[0]?.e ?? new Date(0);
+  const lireNom = async (id: string): Promise<{ etat: string; echeance: Date | null }> =>
+    (await pool.query<{ etat: string; echeance: Date | null }>('SELECT etat, echeance FROM noms WHERE id = $1', [id]))
+      .rows[0] ?? { etat: '', echeance: null };
+  const etatsTransferts = async (id: string): Promise<string[]> =>
+    (
+      await pool.query<{ etat: string }>('SELECT etat FROM transferts_noms WHERE nom_id = $1 ORDER BY demande_le, id', [
+        id,
+      ])
+    ).rows.map((r) => r.etat);
+
+  it('DNS-07 : un transfert expiré est clos (EXPIRE) et une nouvelle demande est acceptée', async () => {
+    const n = await nomActif();
+    const autre = await orgReceveuse();
+    await transaction(pool, (c) => demanderTransfert(c, ctx(), n.id, titulaireId, autre));
+    await b.proprietaire.query("UPDATE noms SET echeance = now() - interval '1 second' WHERE id = $1", [n.id]);
+    expect(await transaction(pool, (c) => avancerEcheances(c, ctx()))).toBeGreaterThanOrEqual(1);
+    expect((await lireNom(n.id)).etat).toBe('ACTIF');
+    expect(await etatsTransferts(n.id)).toEqual(['EXPIRE']);
+    // Sans l'effet « annuler_transfert », l'index transfert_un_seul_en_cours refuserait cette demande pour toujours.
+    await expect(transaction(pool, (c) => demanderTransfert(c, ctx(), n.id, titulaireId, autre))).resolves.toBeTruthy();
+    expect(await etatsTransferts(n.id)).toEqual(['EXPIRE', 'DEMANDE']);
+  });
+
+  it('DNS-07 : un refus ou une expiration de transfert conserve l’échéance d’origine (aucun renouvellement gratuit)', async () => {
+    const autre = await orgReceveuse();
+    for (const issue of ['refus', 'expiration'] as const) {
+      const n = await nomActif();
+      const origine = await echeanceDans(n.id, 20);
+      const t = await transaction(pool, (c) => demanderTransfert(c, ctx(), n.id, titulaireId, autre));
+      // Pendant l'attente, l'échéance est celle de la demande (durée de transfert).
+      expect((await lireNom(n.id)).echeance?.getTime()).not.toBe(origine.getTime());
+      if (issue === 'refus') await transaction(pool, (c) => refuserTransfert(c, ctx(), t, autre));
+      else {
+        await b.proprietaire.query("UPDATE noms SET echeance = now() - interval '1 second' WHERE id = $1", [n.id]);
+        await transaction(pool, (c) => avancerEcheances(c, ctx()));
+      }
+      const apres = await lireNom(n.id);
+      expect(apres.etat, issue).toBe('ACTIF');
+      expect(apres.echeance?.getTime(), issue).toBe(origine.getTime());
+      expect(await etatsTransferts(n.id)).toEqual([issue === 'refus' ? 'REFUSE' : 'EXPIRE']);
+    }
+  });
+
+  const TABLES_REGION = [
+    'noms',
+    'journal_noms',
+    'enregistrements_dns',
+    'transferts_noms',
+    'extensions',
+    'parametres_registre',
+    'quotas_registre',
+    'configuration_extensions',
+  ] as const;
+
+  it('CLU-02 : le déclencheur de région refuse l’écriture sur CHACUNE des 8 tables du registre', async () => {
+    const grappe = (await b.proprietaire.query<{ g: string }>("SELECT current_setting('cluster_name') AS g")).rows[0]
+      ?.g;
+    // Les 8 tables portent bien le déclencheur de région (catalogue), pas seulement celles que l'on essaie.
+    const portes = await b.proprietaire.query<{ t: string }>(
+      `SELECT c.relname AS t FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid
+         JOIN pg_proc p ON p.oid = g.tgfoid
+        WHERE p.proname = 'registre_en_ecriture' AND NOT g.tgisinternal`,
+    );
+    for (const t of TABLES_REGION)
+      expect(
+        portes.rows.map((r) => r.t),
+        t,
+      ).toContain(t);
+    const essayer = async (t: string): Promise<string | undefined> => {
+      const c = await b.proprietaire.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query(`INSERT INTO ${t} DEFAULT VALUES`);
+        return undefined;
+      } catch (e) {
+        return (e as { code?: string }).code;
+      } finally {
+        await c.query('ROLLBACK');
+        c.release();
+      }
+    };
+    // Région d'écriture : l'écriture n'est PAS arrêtée par le déclencheur de région (autre refus, ou aucun).
+    for (const t of TABLES_REGION) expect(await essayer(t), `${t} en région mère`).not.toBe('25006');
+    await b.proprietaire.query("UPDATE grappes_region SET region = 'fille-1' WHERE grappe = $1", [grappe]);
+    try {
+      for (const t of TABLES_REGION) expect(await essayer(t), `${t} en région fille`).toBe('25006');
+    } finally {
+      await b.proprietaire.query("UPDATE grappes_region SET region = 'mere' WHERE grappe = $1", [grappe]);
+    }
+  });
+
+  /**
+   * Deux connexions, READ COMMITTED, écritures DIRECTES (aucun code du domaine). La première écrit et tient son
+   * verrou sans valider ; la seconde est lancée ; la première valide ensuite. Avec les verrous consultatifs, la
+   * seconde attend puis voit la première et se refuse ; sans eux, elle ne voit rien et les deux passent.
+   */
+  const course = async (
+    a: [string, string, string, string, number | null],
+    z: [string, string, string, string, number | null],
+  ): Promise<{ refusees: number }> => {
+    const [c1, c2] = [await b.proprietaire.connect(), await b.proprietaire.connect()];
+    const sql =
+      'INSERT INTO enregistrements_dns (nom_id, sous_domaine, type, valeur, priorite) VALUES ($1, $2, $3, $4, $5)';
+    let refusees = 0;
+    try {
+      await c1.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      await c2.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      await c1.query(sql, a);
+      const seconde = c2.query(sql, z).then(
+        () => 'ok',
+        () => 'refus',
+      );
+      await new Promise((ok) => setTimeout(ok, 120));
+      await c1.query('COMMIT');
+      if ((await seconde) === 'refus') {
+        refusees += 1;
+        await c2.query('ROLLBACK');
+      } else await c2.query('COMMIT');
+    } finally {
+      c1.release();
+      c2.release();
+    }
+    return { refusees };
+  };
+
+  const ESSAIS = 40;
+  const jouerCourses = async (): Promise<{ boucles: number; coexistences: number }> => {
+    const x = await nomActif();
+    const y = await nomActif();
+    const [fx, fy] = [await fqdnDe(x.id), await fqdnDe(y.id)];
+    for (let i = 0; i < ESSAIS; i++) {
+      const sd = `c${String(i)}`;
+      if (i % 2 === 0)
+        // CNAME croisés entre deux noms : x.sd → y.sd et y.sd → x.sd.
+        await course([x.id, sd, 'CNAME', `${sd}.${fy}`, null], [y.id, sd, 'CNAME', `${sd}.${fx}`, null]);
+      else await course([x.id, sd, 'CNAME', fy, null], [x.id, sd, 'A', '41.79.1.7', null]);
+    }
+    const boucles = (
+      await b.proprietaire.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM enregistrements_dns a
+           JOIN enregistrements_dns z ON z.type = 'CNAME' AND z.nom_id <> a.nom_id AND z.sous_domaine = a.sous_domaine
+            AND z.valeur = a.sous_domaine || '.' || (SELECT n.etiquette || '.' || e.nom FROM noms n JOIN extensions e ON e.id = n.extension_id WHERE n.id = a.nom_id)
+            AND a.valeur = z.sous_domaine || '.' || (SELECT n.etiquette || '.' || e.nom FROM noms n JOIN extensions e ON e.id = n.extension_id WHERE n.id = z.nom_id)
+          WHERE a.type = 'CNAME' AND a.nom_id IN ($1, $2) AND z.nom_id IN ($1, $2)`,
+        [x.id, y.id],
+      )
+    ).rows[0]?.n;
+    const coexistences = (
+      await b.proprietaire.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM (
+           SELECT nom_id, sous_domaine FROM enregistrements_dns WHERE nom_id IN ($1, $2)
+            GROUP BY nom_id, sous_domaine
+           HAVING count(*) FILTER (WHERE type = 'CNAME') > 0 AND count(*) FILTER (WHERE type <> 'CNAME') > 0) q`,
+        [x.id, y.id],
+      )
+    ).rows[0]?.n;
+    return { boucles: boucles ?? -1, coexistences: coexistences ?? -1 };
+  };
+
+  it('DNS-09 (E-21 §4) : écritures directes concurrentes — 0 boucle et 0 coexistence CNAME + A sur 40 essais ; sans verrou, le test échoue', async () => {
+    expect(await jouerCourses()).toEqual({ boucles: 0, coexistences: 0 });
+    // Contre-épreuve sur la base jetable de ce fichier : le déclencheur privé de ses verrous consultatifs laisse
+    // passer des boucles ou des coexistences, donc l'essai ci-dessus détecte bien leur absence. Puis restauré.
+    const def = (
+      await b.proprietaire.query<{ d: string }>("SELECT pg_get_functiondef('controler_enregistrement'::regproc) AS d")
+    ).rows[0]?.d;
+    expect(def).toContain('pg_advisory_xact_lock');
+    try {
+      await b.proprietaire.query(def?.replaceAll('pg_advisory_xact_lock(', 'pg_try_advisory_xact_lock(') ?? '');
+      const sansVerrou = await jouerCourses();
+      expect(sansVerrou.boucles + sansVerrou.coexistences).toBeGreaterThan(0);
+    } finally {
+      await b.proprietaire.query(def ?? '');
+    }
+    expect(await jouerCourses()).toEqual({ boucles: 0, coexistences: 0 });
+  }, 180_000);
 });
