@@ -10,6 +10,21 @@ export const LONGUEUR_ORIGINE_N0_MAX = 63;
 
 export type RefusEtiquette = 'LONGUEUR' | 'CARACTERE' | 'TIRET_BORD' | 'DOUBLE_TIRET' | 'SANS_LETTRE' | 'RESERVE';
 
+/**
+ * Noms réservés à la plateforme, à toutes les extensions : AMORÇAGE de la table administrable `noms_reserves`
+ * (migration 0033), pas la liste vivante. TDR §9.2 (www, admin, api, ns, ns1, ns2, dns, mail, smtp, root, localhost,
+ * sonde, activer, support, securite, souverain), complétée par E-21 §1 (acces, id, compte, annuaire, portail,
+ * registre, s3, ntfy, turn, wpad, autoconfig, _acme-challenge) et par les noms à usage spécial de la charte §4.
+ * Un test compare cette liste au contenu de la table après migration : aucune dérive silencieuse.
+ */
+export const NOMS_RESERVES_AMORCAGE: readonly string[] = [
+  ...['www', 'admin', 'api', 'ns', 'ns1', 'ns2', 'dns', 'mail', 'smtp', 'root', 'localhost'],
+  ...['sonde', 'activer', 'support', 'securite', 'souverain'],
+  ...['acces', 'id', 'compte', 'annuaire', 'portail', 'registre', 's3', 'ntfy', 'turn', 'wpad', 'autoconfig'],
+  '_acme-challenge',
+  ...['test', 'example', 'invalid', 'local', 'onion', 'internal', 'home', 'lan'],
+];
+
 const ASCII_PERMIS = /^[a-z0-9-]+$/;
 
 export function controlerEtiquette(brute: string, reserves: ReadonlySet<string> = new Set()): RefusEtiquette | null {

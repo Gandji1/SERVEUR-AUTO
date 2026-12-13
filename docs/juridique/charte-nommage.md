@@ -41,10 +41,17 @@ client d'identité de l'ancien titulaire jamais transmis, alias (CNAME) qui vise
 
 ## 4. Noms réservés
 
-Sont réservés à la plateforme, par extension : `www`, `acces`, `id`, `compte`, `annuaire`, `portail`, `registre`,
-`s3`, `ntfy`, `turn`, `wpad`, `autoconfig`, `_acme-challenge`, ainsi que les noms à usage spécial (`test`,
-`example`, `invalid`, `localhost`, `local`, `onion`, `internal`, `home`, `mail`, `lan`…). La liste, administrable,
-est tenue par le MOA ; elle n'est pas close.
+Sont réservés à la plateforme, dans **toutes** les extensions, et refusés à la réservation :
+
+- **liste du TDR §9.2** : `www`, `admin`, `api`, `ns`, `ns1`, `ns2`, `dns`, `mail`, `smtp`, `root`, `localhost`,
+  `sonde`, `activer`, `support`, `securite`, `souverain` ;
+- **compléments de l'erratum E-21** : `acces`, `id`, `compte`, `annuaire`, `portail`, `registre`, `s3`, `ntfy`,
+  `turn`, `wpad`, `autoconfig`, `_acme-challenge` ;
+- **noms à usage spécial** : `test`, `example`, `invalid`, `local`, `onion`, `internal`, `home`, `lan`.
+
+La liste est **administrable** : elle est tenue en base (table `noms_reserves`, réservation valable pour toutes les
+extensions ou pour une seule) et modifiée par un super-administrateur, chaque ajout étant motivé et journalisé ; elle
+n'est pas close. Un nom réservé est refusé avant tout enregistrement ; il n'est jamais attribué à un locataire.
 
 ## 5. Extensions alignées : marques et imitation (DNS-17, DNS-18)
 
@@ -56,7 +63,14 @@ Dans une extension alignée, sont **refusées** à l'enregistrement :
 La liste des noms notoires est **datée** et administrée par le MOA ; la liste initiale est un amorçage non exhaustif.
 Il est **interdit**, dans toute extension alignée, d'imiter un service tiers, une banque ou une administration, et
 aucun certificat de l'autorité publique n'est demandé pour un nom de ces extensions. Sanction : suspension
-immédiate du nom (§7). Les noms proches d'un nom déjà enregistré sont admis mais signalés au support.
+du nom (§7).
+
+**Surveillance (signalement au support, sans refus).** Sont admis mais signalés : (a) une étiquette proche (une lettre,
+tirets ignorés, confusions repliées) ou identique d'un nom déjà enregistré dans **n'importe quelle** extension (imiter
+un `.bni` en `.nete`) ; (b) une étiquette qui **contient** un nom notoire comme segment ou comme mot d'au moins 5 lettres
+(`paypal-connexion`, `apple-id`, `impots-gouv`, `orangemoney`). Ces cas ne sont pas refusés parce que le TDR (DNS-18 a)
+ne refuse que l'identique et l'écart d'une lettre, et que `orange-bio-cotonou` peut être légitime ; l'imitation d'un
+service tiers (DNS-18 c) est traitée par le signalement (§7) et la sanction ci-dessus.
 
 ## 6. Litiges de marques et voies de recours
 
@@ -70,9 +84,9 @@ immédiate du nom (§7). Les noms proches d'un nom déjà enregistré sont admis
 
 ## 7. Signalement d'imitation et suspension
 
-Toute personne peut signaler un nom qui en imite un autre. Le signalement est **examiné par le support** ; seul un
-signalement **qualifié** suspend le nom, par décision motivée et journalisée, **sous 24 heures** après réception
-du signalement. Un signalement non qualifié n'a aucun effet sur le nom. Le titulaire est averti et dispose du
+Toute personne peut signaler un nom qui en imite un autre. Le signalement est **examiné par le support** ; seule la
+**qualification par un agent du support** (identifié, tracée à l'audit) suspend le nom, par décision motivée et
+journalisée, **sous 24 heures** après réception du signalement. Un signalement non qualifié n'a aucun effet sur le nom. Le titulaire est averti et dispose du
 recours du §6.
 
 ## 8. Risques résiduels (E-15 §5)
@@ -93,6 +107,7 @@ L'hameçonnage par confusion avec `.com`, `.net`, `.org` (RSK-16) est un risque 
 ## 9. Points soumis à la validation du MOA et du juriste
 
 - Délais de réponse (5 jours ouvrés, 7 jours, 30 jours) : valeurs proposées par l'agent, non issues du TDR.
-- Liste initiale des noms notoires et des noms réservés, à compléter.
+- Listes initiales des noms notoires et des noms réservés (amorçage), à compléter ; droit d'administrer les listes : `extension.gerer` (super-administrateur), à confirmer.
+- Signalement sans refus des noms qui contiennent un nom notoire (§5).
 - Lecture de « identique » avec tirets ignorés.
 - Droit applicable, juridiction compétente et conditions générales : à fixer par le juriste (non traités ici).

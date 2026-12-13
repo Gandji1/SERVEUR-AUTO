@@ -84,6 +84,18 @@ export async function extensionAlignee(c: Client | pg.Pool, extensionId: string)
   return nom !== undefined && estExtensionAlignee(controlerExtension(nom, RACINE).voisines);
 }
 
+/**
+ * DNS-18 (b) : noms des extensions alignées existantes, pour `certificatPublicInterdit(nomDns, extensionsAlignees)` de
+ * contracts : un appelant qui demande un certificat de l'autorité publique pour un nom DNS refuse si l'extension du nom
+ * est dans cet ensemble.
+ */
+export async function extensionsAlignees(c: Client | pg.Pool): Promise<ReadonlySet<string>> {
+  const r = await c.query<{ nom: string }>('SELECT nom FROM extensions');
+  return new Set(
+    r.rows.map((l) => l.nom).filter((nom) => estExtensionAlignee(controlerExtension(nom, RACINE).voisines)),
+  );
+}
+
 export async function listerExtensions(c: Client | pg.Pool): Promise<Extension[]> {
   const r = await c.query<{ id: string; nom: string; etat: 'ACTIVE' | 'RETIREE'; cree_le: Date }>(
     'SELECT id, nom, etat, cree_le FROM extensions ORDER BY nom',

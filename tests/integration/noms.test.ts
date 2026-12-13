@@ -8,11 +8,12 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { MACHINES } from '../../contracts/src/index.js';
+import { MACHINES, NOMS_RESERVES_AMORCAGE } from '../../contracts/src/index.js';
 import { transaction } from '../../apps/api/src/donnees/base.js';
 import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
 import { creerTache, transitionner } from '../../apps/api/src/domaine/taches.js';
 import {
+  ajouterNomReserve,
   accepterTransfert,
   ajouterEnregistrement,
   attribuer,
@@ -1392,4 +1393,61 @@ describe('T2-01 — corrections : transfert expiré ou refusé, région, verrous
     }
     expect(await jouerCourses()).toEqual({ boucles: 0, coexistences: 0 });
   }, 180_000);
+});
+
+describe('T2-01 — noms réservés (TDR §9.2, E-21 §1)', () => {
+  const TDR = ['www', 'admin', 'api', 'ns', 'ns1', 'ns2', 'dns', 'mail', 'smtp', 'root', 'localhost', 'sonde'].concat([
+    'activer',
+    'support',
+    'securite',
+    'souverain',
+  ]);
+  const E21 = ['acces', 'id', 'compte', 'annuaire', 'portail', 'registre', 's3', 'ntfy', 'turn', 'wpad', 'autoconfig'];
+
+  it('DNS-03 : tout nom réservé du TDR §9.2 et d’E-21 est refusé à la réservation (en base réelle), dans toute extension', async () => {
+    for (const e of [...TDR, ...E21]) {
+      const err = await transaction(pool, (c) => reserver(c, ctx(), e, extensionId)).catch((x: unknown) => x);
+      expect(err, e).toMatchObject({ code: 'LABEL_INVALID', statut: 422 });
+      expect((err as Error).message, e).toContain('RESERVE');
+    }
+    expect(
+      (
+        await pool.query('SELECT 1 FROM noms WHERE extension_id = $1 AND etiquette = ANY($2)', [
+          extensionId,
+          [...TDR, ...E21],
+        ])
+      ).rowCount,
+    ).toBe(0);
+  });
+
+  it('DNS-03 : la table administrable contient exactement la liste d’amorçage ; un nom voisin n’est pas réservé', async () => {
+    const r = await pool.query<{ etiquette: string }>(
+      "SELECT etiquette FROM noms_reserves WHERE ajoute_par = 'amorcage:0033' ORDER BY etiquette",
+    );
+    expect(r.rows.map((l) => l.etiquette)).toEqual([...NOMS_RESERVES_AMORCAGE].sort());
+    const ok = await transaction(pool, (c) => reserver(c, ctx(), `www${randomBytes(3).toString('hex')}`, extensionId));
+    expect(ok.etat).toBe('RESERVE');
+  });
+
+  it('DNS-03 : la liste des réservés est administrable — ajout effectif (toutes extensions ou une seule), droit exigé', async () => {
+    const mot = `res${randomBytes(4).toString('hex')}`;
+    await expect(
+      transaction(pool, (c) => ajouterNomReserve(c, ctx(), ['support'], mot, null, 'réservé par essai')),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect((await transaction(pool, (c) => reserver(c, ctx(), mot, extensionId))).etat).toBe('RESERVE');
+    const autre = `res${randomBytes(4).toString('hex')}`;
+    await transaction(pool, (c) =>
+      ajouterNomReserve(c, ctx(), ['super_administrateur'], autre, extensionId, 'réservé par essai'),
+    );
+    await expect(transaction(pool, (c) => reserver(c, ctx(), autre, extensionId))).rejects.toMatchObject({
+      code: 'LABEL_INVALID',
+    });
+    const global = `res${randomBytes(4).toString('hex')}`;
+    await transaction(pool, (c) =>
+      ajouterNomReserve(c, ctx(), ['super_administrateur'], global, null, 'réservé par essai'),
+    );
+    await expect(transaction(pool, (c) => reserver(c, ctx(), global, extensionId))).rejects.toMatchObject({
+      code: 'LABEL_INVALID',
+    });
+  });
 });

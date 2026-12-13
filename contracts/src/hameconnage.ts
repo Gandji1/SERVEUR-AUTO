@@ -109,7 +109,11 @@ export const MESSAGES_REFUS_TROMPEUR: Readonly<Record<RefusTrompeur, string>> = 
   NOTOIRE_CONFUSABLE: 'confondable (chiffres, lettres voisines) avec une marque ou un domaine mondial notoire',
 };
 
-/** DNS-18 (a) : refus d'une étiquette identique, proche ou confusable avec un nom notoire. `null` : admise. */
+/**
+ * DNS-18 (a) : refus d'une étiquette identique, proche ou confusable avec un nom notoire. `null` : admise.
+ * « Proche » se mesure sur la forme sans tirets ET sur la forme repliée par la table de confusions : `rnicrosofl`
+ * (rn pour m, l pour t) est à une lettre de `microsoft` une fois les confusions repliées.
+ */
 export function controlerEtiquetteTrompeuse(
   etiquette: string,
   notoires: Iterable<string> = NOMS_NOTOIRES.map((x) => x.nom),
@@ -119,28 +123,62 @@ export function controlerEtiquetteTrompeuse(
   const repli = replierConfusions(e);
   let proche: string | undefined;
   let confusable: string | undefined;
+  let procheReplie: string | undefined;
   for (const nom of notoires) {
     if (e === nom || plat === sansTirets(nom)) return { refus: 'NOTOIRE_IDENTIQUE', notoire: nom };
+    const repliNom = replierConfusions(nom);
     if (proche === undefined && distanceDamerauLevenshtein(plat, sansTirets(nom)) <= 1) proche = nom;
-    if (confusable === undefined && repli === replierConfusions(nom)) confusable = nom;
+    if (confusable === undefined && repli === repliNom) confusable = nom;
+    if (procheReplie === undefined && distanceDamerauLevenshtein(repli, repliNom) <= 1) procheReplie = nom;
   }
   if (proche !== undefined) return { refus: 'NOTOIRE_PROCHE', notoire: proche };
   if (confusable !== undefined) return { refus: 'NOTOIRE_CONFUSABLE', notoire: confusable };
+  if (procheReplie !== undefined) return { refus: 'NOTOIRE_PROCHE', notoire: procheReplie };
   return null;
 }
 
 /**
- * DNS-18 (d) : étiquettes DÉJÀ enregistrées proches (distance ≤ 1) ou confusables avec `etiquette` (hors identique).
- * C'est une SURVEILLANCE (signalement à examiner), pas un refus : deux noms voisins peuvent légitimement coexister.
+ * DNS-18 (c)/(d) : noms notoires CONTENUS dans une étiquette qui n'est pas refusée (`paypal-connexion`, `apple-id`,
+ * `impots-gouv`, `orangemoney`). Ce n'est PAS un refus : DNS-18 (a) ne refuse que l'identique et l'écart d'une
+ * lettre, et `orange-bio-cotonou` ou `visa-voyages` peuvent être légitimes. C'est un signal à examiner par le support
+ * (l'imitation d'un service tiers relève de (c) et de la sanction de la charte §5). Un nom notoire est « contenu »
+ * s'il est un segment (séparé par des tirets) de l'étiquette, ou, pour un nom d'au moins 5 lettres, une sous-chaîne
+ * de sa forme sans tirets ; les confusions sont repliées des deux côtés.
  */
-export function etiquettesProches(etiquette: string, existantes: Iterable<string>): string[] {
-  const repli = replierConfusions(etiquette);
-  const trouvees: string[] = [];
-  for (const x of existantes) {
-    if (x === etiquette) continue;
-    if (distanceDamerauLevenshtein(etiquette, x) <= 1 || replierConfusions(x) === repli) trouvees.push(x);
+export function nomsNotoiresContenus(etiquette: string, notoires: Iterable<string>): string[] {
+  const e = etiquette.toLowerCase();
+  const segments = new Set(e.split('-').map(replierConfusions));
+  const replie = replierConfusions(e);
+  const trouves: string[] = [];
+  for (const nom of notoires) {
+    const r = replierConfusions(nom);
+    if (r === replie) continue; // identique ou confusable : déjà refusé par controlerEtiquetteTrompeuse
+    if (segments.has(r) || (r.length >= 5 && replie.includes(r))) trouves.push(nom);
   }
-  return trouvees.sort();
+  return trouves.sort();
+}
+
+/**
+ * DNS-18 (d) : étiquettes DÉJÀ enregistrées proches (distance ≤ 1, tirets ignorés) ou confusables avec `etiquette`.
+ * C'est une SURVEILLANCE (signalement à examiner), pas un refus : deux noms voisins peuvent légitimement coexister.
+ * La comparaison porte sur les formes normalisées (sans tirets, confusions repliées) : `a-t-elier` ~ `atelier`,
+ * `rnarnrna` ~ `mamma`. `inclureIdentique` : le même mot dans une AUTRE extension est l'imitation la plus directe.
+ */
+export function etiquettesProches(
+  etiquette: string,
+  existantes: Iterable<string>,
+  options: { readonly inclureIdentique?: boolean } = {},
+): string[] {
+  const plat = sansTirets(etiquette);
+  const repli = replierConfusions(etiquette);
+  const trouvees = new Set<string>();
+  for (const x of existantes) {
+    if (x === etiquette && options.inclureIdentique !== true) continue;
+    const repliX = replierConfusions(x);
+    if (distanceDamerauLevenshtein(plat, sansTirets(x)) <= 1 || distanceDamerauLevenshtein(repli, repliX) <= 1)
+      trouvees.add(x);
+  }
+  return [...trouvees].sort();
 }
 
 /**

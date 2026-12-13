@@ -7,6 +7,7 @@ import {
   estExtensionAlignee,
   etiquettesProches,
   NOMS_NOTOIRES,
+  nomsNotoiresContenus,
   replierConfusions,
 } from '../../contracts/src/hameconnage.js';
 import { controlerExtension, lireRacinePublique } from '../../contracts/src/extensions.js';
@@ -108,5 +109,32 @@ describe('DNS-18 — extensions alignées, certificats, voisins', () => {
     const existantes = ['boulangerie', 'boulangeria', 'boulangerle', 'garage-nord', 'boulangerie'];
     expect(etiquettesProches('boulangerie', existantes)).toEqual(['boulangeria', 'boulangerle']);
     expect(etiquettesProches('atelier', existantes)).toEqual([]);
+  });
+});
+
+describe('DNS-18 — formes normalisées, noms notoires contenus', () => {
+  it('DNS-18 a : une étiquette à une lettre d’un notoire APRÈS repli des confusions est refusée (rnicrosofl)', () => {
+    for (const e of ['rnicrosofl', 'rnicrosoftt', 'paypa1l']) expect(controlerEtiquetteTrompeuse(e), e).not.toBeNull();
+  });
+
+  it('DNS-18 d : les tirets et les confusions rn/vv ne cachent plus un voisin', () => {
+    expect(etiquettesProches('a-t-elier', ['atelier'])).toEqual(['atelier']);
+    expect(etiquettesProches('rnarnrna', ['mamma'])).toEqual(['mamma']);
+    expect(etiquettesProches('vvave', ['wave'])).toEqual(['wave']);
+    expect(etiquettesProches('banque', ['banque'], { inclureIdentique: true })).toEqual(['banque']);
+    expect(etiquettesProches('banque', ['banque'])).toEqual([]);
+  });
+
+  it('DNS-18 c/d : un nom notoire CONTENU dans l’étiquette est signalé (paypal-connexion, apple-id, impots-gouv, orangemoney)', () => {
+    const noms = NOMS_NOTOIRES.map((x) => x.nom);
+    expect(nomsNotoiresContenus('paypal-connexion', noms)).toEqual(['paypal']);
+    expect(nomsNotoiresContenus('apple-id', noms)).toEqual(['apple']);
+    expect(nomsNotoiresContenus('impots-gouv', noms)).toEqual(['gouv', 'impots']);
+    expect(nomsNotoiresContenus('orangemoney', noms)).toEqual(['orange']);
+    expect(nomsNotoiresContenus('mtn-money', noms)).toEqual(['mtn']);
+    expect(nomsNotoiresContenus('boulangerie-cotonou', noms)).toEqual([]);
+    // Un nom court n'est pas cherché dans un mot (« visa » dans « divisable ») : segment seulement.
+    expect(nomsNotoiresContenus('divisable', noms)).toEqual([]);
+    expect(nomsNotoiresContenus('visa-voyage', noms)).toEqual(['visa']);
   });
 });
