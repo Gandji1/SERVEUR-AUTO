@@ -3,20 +3,25 @@
 Opérateur MariaDB 26.10.2 et MariaDB 11.8.10 (`versions.lock`), grappe Galera à 3 membres sur 3 nœuds
 distincts (`grappe-mutualisee.yaml`). Attribution d'une base : `apps/api/src/domaine/bases-mariadb.ts`.
 
-## Exécuté (2026-12-06, grappe simulée k3d)
+## Isolement (DAT-01, corrigé après vérification indépendante)
 
-`tests/grappe/mariadb.test.ts` : 5/5 réussis. Il couvre les points suivants :
+- Bases et comptes des applications portent le préfixe fixe `app_` (`nomBaseMariadb`) : aucune ne peut porter le
+  nom de `mysql`, `sys`, `plateforme`… ; ces noms sont de plus refusés.
+- `_` et `%` sont des jokers dans un `GRANT ... ON base.*` : le nom de base y est échappé (`app\_a`).
+- Quota (E-30 appliqué à MariaDB, DAT-06 « mêmes règles ») : `etatQuota` / `sqlQuotaMariadb` ; au-delà de 100 %
+  `REVOKE` des écritures (lecture seule), au-delà de 110 % `ACCOUNT LOCK`, retour à la normale par restitution.
+  Les sessions déjà ouvertes lors de la suspension ne sont pas tuées. Non vérifié : le sondage périodique qui
+  appelle ces fonctions (aucun planificateur n'existe encore ; PostgreSQL n'a pas non plus d'application
+  automatique, seulement la déclaration).
 
-- 3 membres en marche, `wsrep_cluster_size` = 3, et réplication entre membres ;
-- refus de lire la base d'une autre application ;
-- limites de connexions et de durée de requête appliquées ;
-- sauvegarde puis restauration ;
-- validation de l'identifiant et du mot de passe.
+## Non vérifié
 
-## Non vérifié — DAT-06 reste « en cours »
-
-- « Activée seulement si un modèle le demande » : aucun chemin ne crée encore une base à partir d'un manifeste
-  (ni PostgreSQL ni MariaDB). La grappe est installée sans condition par la simulation. À fermer avec la chaîne de
-  déploiement d'une application.
-- Limite de taille (DAT-04) : seulement déclarée dans `plateforme.limites_bases`, sans application dure.
+- « Activée seulement si un modèle le demande » : `mariadbDemandee` n'est appelée par aucun code ; la simulation
+  installe l'opérateur sans condition. À brancher dans la chaîne de déploiement des applications (non écrite).
+- Limite de taille (DAT-04) : mesurée et sanctionnée par des fonctions pures éprouvées sur la grappe, pas
+  encore déclenchée automatiquement.
 - `sqlAttributionMariadb` n'est appelée que par l'essai.
+
+## Exécuté
+
+Voir `tests/grappe/mariadb.test.ts` (résultats dans le rapport de session).
