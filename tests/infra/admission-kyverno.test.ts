@@ -57,12 +57,16 @@ describe('SEC-11 — politiques Kyverno : échec fermé et signatures', () => {
     expect(au<unknown>(ivp, 'spec.matchImageReferences')).toEqual([{ glob: '*' }]);
     expect(au<boolean>(ivp, 'spec.validationConfigurations.required'), 'signature facultative').toBe(true);
     expect(au<boolean>(ivp, 'spec.validationConfigurations.verifyDigest')).toBe(true);
-    const moa = au<Doc[]>(ivp, 'spec.attestors').find((a) => a['name'] === 'moa');
-    expect(au<string>(moa, 'cosign.key.expression')).toContain('variables.cles.data.cles');
-    expect(au<boolean>(moa, 'cosign.ctlog.insecureIgnoreTlog'), 'journal public de transparence interrogé (E-19)').toBe(
-      true,
-    );
-    expect(au<boolean>(moa, 'cosign.ctlog.insecureIgnoreSCT')).toBe(true);
+    const moas = au<Doc[]>(ivp, 'spec.attestors');
+    expect(moas.map((a) => a['name'])).toEqual(['moa1', 'moa2', 'moa3']);
+    moas.forEach((moa, i) => {
+      expect(au<string>(moa, 'cosign.key.expression')).toContain(`variables.cles.data['cle-${String(i + 1)}']`);
+      expect(
+        au<boolean>(moa, 'cosign.ctlog.insecureIgnoreTlog'),
+        'journal public de transparence interrogé (E-19)',
+      ).toBe(true);
+      expect(au<boolean>(moa, 'cosign.ctlog.insecureIgnoreSCT')).toBe(true);
+    });
     const v = JSON.stringify(au<unknown>(ivp, 'spec.validations'));
     expect(v).toContain('verifyImageSignatures');
     expect(v).toContain('images.containers');
@@ -74,7 +78,7 @@ describe('SEC-11 — politiques Kyverno : échec fermé et signatures', () => {
     const texte = lire(FICHIER);
     expect(texte).not.toMatch(/BEGIN (EC |RSA )?PRIVATE KEY|BEGIN PUBLIC KEY/);
     const cm = docs(texte).find((d) => d['kind'] === 'ConfigMap' && nom(d) === 'souverain-cles-cosign');
-    expect(au<string>(cm, 'data.cles'), 'des clés sont écrites dans le dépôt').toBe('');
+    expect(Object.values(au<Doc>(cm, 'data')), 'des clés sont écrites dans le dépôt').toEqual(['', '', '']);
   });
 
   it('SEC-11, APP-11, APP-13, APP-14, APP-15 : chaque règle de l’ancienne politique native est portée par une validation Kyverno', () => {

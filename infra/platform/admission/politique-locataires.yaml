@@ -37,9 +37,12 @@ metadata:
   namespace: kube-system
   labels: { 'souverain.internal/role': cles-cosign, 'cache.kyverno.io/enabled': 'true' }
 data:
-  # Clé publique ECDSA P-256 du MOA (PEM) ; plusieurs clés se mettent bout à bout (rotation). Posée par le plan
-  # de contrôle depuis la configuration du MOA (E-28 §3). VIDE ici : sans clé, AUCUNE image n'est admise.
-  cles: ''
+  # Clés publiques ECDSA P-256 du MOA (PEM), une par emplacement : trois emplacements, pour qu'une rotation ait la
+  # clé qui sort et celle qui entre en même temps. Posées par le plan de contrôle depuis la configuration du MOA
+  # (E-28 §3). VIDES ici : sans clé, AUCUNE image n'est admise.
+  cle-1: ''
+  cle-2: ''
+  cle-3: ''
 ---
 apiVersion: policies.kyverno.io/v1
 kind: ImageValidatingPolicy
@@ -73,10 +76,26 @@ spec:
     - name: cles
       expression: "resource.Get('v1', 'configmaps', 'kube-system', 'souverain-cles-cosign')"
   attestors:
-    - name: moa
+    - name: moa1
       cosign:
         key:
-          expression: 'variables.cles.data.cles'
+          expression: "variables.cles.data['cle-1']"
+          hashAlgorithm: sha256
+        # E-19, E-28 §3 : ni journal de transparence public (Rekor), ni certificat de transparence (Fulcio) :
+        # seules les clés du MOA font foi, aucun appel à un service public.
+        ctlog: { insecureIgnoreSCT: true, insecureIgnoreTlog: true }
+    - name: moa2
+      cosign:
+        key:
+          expression: "variables.cles.data['cle-2']"
+          hashAlgorithm: sha256
+        # E-19, E-28 §3 : ni journal de transparence public (Rekor), ni certificat de transparence (Fulcio) :
+        # seules les clés du MOA font foi, aucun appel à un service public.
+        ctlog: { insecureIgnoreSCT: true, insecureIgnoreTlog: true }
+    - name: moa3
+      cosign:
+        key:
+          expression: "variables.cles.data['cle-3']"
           hashAlgorithm: sha256
         # E-19, E-28 §3 : ni journal de transparence public (Rekor), ni certificat de transparence (Fulcio) :
         # seules les clés du MOA font foi, aucun appel à un service public.
@@ -84,7 +103,9 @@ spec:
   validations:
     - expression: >-
         (images.containers + images.initContainers + images.ephemeralContainers).all(image,
-          verifyImageSignatures(image, [attestors.moa]) > 0)
+          verifyImageSignatures(image, [attestors.moa1]) > 0 ||
+          verifyImageSignatures(image, [attestors.moa2]) > 0 ||
+          verifyImageSignatures(image, [attestors.moa3]) > 0)
       message: 'SEC-11 : image non signée par une clé du MOA (souverain-signatures-images)'
 ---
 apiVersion: policies.kyverno.io/v1

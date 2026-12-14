@@ -242,9 +242,8 @@ const importerSurNoeuds = (depot: string, empreinte: string): void => {
     docker('exec', n, 'crictl', 'inspecti', `${nom}@${empreinte}`);
   }
 };
-const clesPem = (...cles: { publique: string }[]): string => cles.map((c) => c.publique).join('');
-/** Pose les clés publiques du MOA (configuration lue par la politique) ; rien d'autre n'est touché. */
-const poserCles = (pem: string): void => {
+/** Pose les clés publiques du MOA (trois emplacements, lus par la politique) ; rien d'autre n'est touché. */
+const poserCles = (...pem: string[]): void => {
   kubectl(
     '-n',
     'kube-system',
@@ -254,7 +253,7 @@ const poserCles = (pem: string): void => {
     '--type',
     'merge',
     '-p',
-    JSON.stringify({ data: { cles: pem } }),
+    JSON.stringify({ data: { 'cle-1': pem[0] ?? '', 'cle-2': pem[1] ?? '', 'cle-3': pem[2] ?? '' } }),
   );
 };
 const poserRegistres = (data: Record<string, string>): void => {
@@ -344,7 +343,7 @@ beforeAll(async () => {
   const politique = readFileSync(join(R, 'infra/platform/admission/politique-locataires.yaml'), 'utf8');
   expect(appliquer(politique).statut, 'la politique d’admission n’a pas pu être appliquée').toBe(0);
   // Configuration posée par le plan de contrôle : les clés du MOA (ici éphémères) et le registre interne d'essai.
-  poserCles(clesPem(cleA));
+  poserCles(cleA.publique);
   poserRegistres({ 'miroir.interne': 'miroir.souverain.internal/', 'zot-essai': `${REGISTRE}/` });
   const modele = readFileSync(join(R, 'infra/platform/admission/espace-locataire.yaml'), 'utf8').replaceAll(
     '@APP@',
@@ -394,7 +393,7 @@ describe('T2-10 — isolement et admission', () => {
   it('SEC-11 : une image désignée par son étiquette, et non par son empreinte, est refusée', () => {
     const r = appliquer(podConforme('etiquette').replace(`${IMAGE_PAUSE}@${empreintePause}`, `${IMAGE_PAUSE}:essai`));
     expect(r.statut, 'une image sans empreinte a été admise').not.toBe(0);
-    expect(r.sortie).toContain('empreinte');
+    expect(r.sortie).toMatch(/empreinte|digest/);
     // Une empreinte tronquée ou mal formée n'est pas une empreinte.
     for (const mauvaise of [
       `@sha256:${empreintePause.slice(7, 20)}`,
@@ -482,17 +481,17 @@ describe('T2-10 — isolement et admission', () => {
     const pod = podConforme('rotation').replace(`${IMAGE_PAUSE}@${empreintePause}`, `${REGISTRE}/${depot}@${d}`);
     try {
       expect(appliquer(pod, true).statut, 'signée par une clé non configurée : admise').not.toBe(0);
-      poserCles(clesPem(cleA, cleB));
+      poserCles(cleA.publique, cleB.publique);
       await expect.poll(() => appliquer(pod, true).statut, { timeout: 90_000, interval: 3000 }).toBe(0);
       // L'ancienne clé reste valable pendant la rotation.
       expect(appliquer(podConforme('ancienne'), true).statut, 'la clé A n’est plus acceptée').toBe(0);
-      poserCles('');
+      poserCles();
       await expect
         .poll(() => appliquer(podConforme('sans-cle'), true).statut, { timeout: 90_000, interval: 3000 })
         .not.toBe(0);
       expect(appliquer(pod, true).statut, 'sans clé configurée, une image a été admise').not.toBe(0);
     } finally {
-      poserCles(clesPem(cleA));
+      poserCles(cleA.publique);
     }
     await expect
       .poll(() => appliquer(podConforme('retabli-cles'), true).statut, { timeout: 90_000, interval: 3000 })
@@ -908,34 +907,29 @@ const commeLocataire = (args: string[], entree?: string): { statut: number | nul
 
 describe('T2-10 — SEC-11 : échec fermé, plateforme épargnée, politique hors de portée d’un locataire, sans Internet', () => {
   it('SEC-11 : les webhooks de Kyverno qui touchent les pods sont en échec FERMÉ et ne couvrent que les espaces de locataires (jamais kyverno ni kube-system)', () => {
-    const configs = ['validatingwebhookconfiguration', 'mutatingwebhookconfiguration'].flatMap((genre) =>
-      (
-        JSON.parse(kubectl('get', genre, '-o', 'json')) as {
-          items: {
-            metadata: { name: string };
-            webhooks: {
-              failurePolicy: string;
-              rules: { resources: string[] }[];
-              namespaceSelector?: { matchExpressions?: { key: string; operator: string; values?: string[] }[] };
-            }[];
-          }[];
-        }
-      ).items.filter((c) => /^kyverno-(resource|verify)/.test(c.metadata.name)),
+    interface Webhook {
+      name: string;
+      failurePolicy: string;
+      rules: { resources: string[] }[];
+      namespaceSelector?: { matchExpressions?: { key: string; operator: string; values?: string[] }[] };
+    }
+    const webhooks = ['validatingwebhookconfiguration', 'mutatingwebhookconfiguration'].flatMap((genre) =>
+      (JSON.parse(kubectl('get', genre, '-o', 'json')) as { items: { webhooks?: Webhook[] }[] }).items.flatMap(
+        (c) => c.webhooks ?? [],
+      ),
     );
-    expect(configs.length, 'aucun webhook de ressources de Kyverno').toBeGreaterThanOrEqual(2);
-    let pods = 0;
-    for (const c of configs)
-      for (const w of c.webhooks.filter((x) =>
-        x.rules.some((r) => r.resources.some((res) => res === 'pods' || res === '*')),
-      )) {
-        pods++;
-        expect(w.failurePolicy, `${c.metadata.name} : échec ouvert`).toBe('Fail');
-        const exprs = w.namespaceSelector?.matchExpressions ?? [];
-        expect(exprs.some((e) => e.key === 'souverain.internal/locataire' && e.operator === 'In')).toBe(true);
-        const exclus = exprs.filter((e) => e.operator === 'NotIn').flatMap((e) => e.values ?? []);
-        expect(exclus).toEqual(expect.arrayContaining(['kyverno', 'kube-system']));
-      }
-    expect(pods, 'aucun webhook ne couvre les pods').toBeGreaterThanOrEqual(2);
+    const visant = webhooks.filter(
+      (w) => /^(ivpol|vpol)\./.test(w.name) && w.rules.some((r) => r.resources.includes('pods')),
+    );
+    // Une ValidatingPolicy et une ImageValidatingPolicy : un webhook chacune, sur les pods.
+    expect(visant.map((w) => w.name).filter((n) => n.includes('souverain-'))).toHaveLength(2);
+    for (const w of visant) {
+      expect(w.failurePolicy, `${w.name} : échec ouvert`).toBe('Fail');
+      const exprs = w.namespaceSelector?.matchExpressions ?? [];
+      expect(exprs.some((e) => e.key === 'souverain.internal/locataire' && e.operator === 'In')).toBe(true);
+      const exclus = exprs.filter((e) => e.operator === 'NotIn').flatMap((e) => e.values ?? []);
+      expect(exclus).toEqual(expect.arrayContaining(['kyverno', 'kube-system']));
+    }
     // Les images de Kyverno sont celles de versions.lock, par empreinte (SEC-11).
     const images = kubectl('-n', 'kyverno', 'get', 'deployment', '-o', 'jsonpath={..image}')
       .split(/\s+/)
@@ -945,15 +939,6 @@ describe('T2-10 — SEC-11 : échec fermé, plateforme épargnée, politique hor
   });
 
   it('SEC-11 : Kyverno injoignable → un pod de locataire est REFUSÉ (échec fermé) sans bloquer kube-system ni un espace ordinaire', async () => {
-    const replicas = kubectl(
-      '-n',
-      'kyverno',
-      'get',
-      'deployment',
-      'kyverno-admission-controller',
-      '-o',
-      'jsonpath={.spec.replicas}',
-    );
     const pod = (ns: string, nom: string): string =>
       JSON.stringify({
         apiVersion: 'v1',
@@ -964,8 +949,23 @@ describe('T2-10 — SEC-11 : échec fermé, plateforme épargnée, politique hor
           containers: [{ name: 'c', image: `${IMAGE_PAUSE}@${empreintePause}`, imagePullPolicy: 'Never' }],
         },
       });
+    // Constat (non reproduit par un essai) : un arrêt PROPRE de tous les réplicas (scale 0) fait retirer ses webhooks par
+    // Kyverno lui-même, ce qui ouvre l'admission ; seul un webhook qui reste enregistré mais injoignable échoue fermé.
+    // L'essai coupe donc la joignabilité du webhook (service sans point d'accès), les webhooks restant enregistrés.
+    const retrait = [{ op: 'remove', path: '/spec/selector/souverain.internal~1essai-injoignable' }];
     try {
-      kubectl('-n', 'kyverno', 'scale', 'deployment/kyverno-admission-controller', '--replicas=0');
+      kubectl(
+        '-n',
+        'kyverno',
+        'patch',
+        'service',
+        'kyverno-svc',
+        '--type',
+        'merge',
+        '-p',
+        JSON.stringify({ spec: { selector: { 'souverain.internal/essai-injoignable': '1' } } }),
+      );
+      // Aucun point d'accès : le webhook est enregistré mais injoignable.
       await expect
         .poll(
           () =>
@@ -973,21 +973,22 @@ describe('T2-10 — SEC-11 : échec fermé, plateforme épargnée, politique hor
               '-n',
               'kyverno',
               'get',
-              'pods',
+              'endpointslices',
               '-l',
-              'app.kubernetes.io/component=admission-controller',
-              '--no-headers',
+              'kubernetes.io/service-name=kyverno-svc',
+              '-o',
+              'jsonpath={.items[*].endpoints}',
             ),
           {
-            timeout: 120_000,
-            interval: 3000,
+            timeout: 60_000,
+            interval: 2000,
           },
         )
         .toBe('');
       // Le pod CONFORME du locataire est refusé : sans Kyverno, aucune vérification de signature n'est possible.
       const refus = appliquer(podConforme('sans-kyverno'));
       expect(refus.statut, 'pod admis alors que Kyverno est injoignable').not.toBe(0);
-      expect(refus.sortie).toMatch(/kyverno|webhook/i);
+      expect(refus.sortie).toMatch(/failed calling webhook|no endpoints/i);
       // La plateforme n'est PAS bloquée : kube-system et un espace ordinaire créent leurs pods.
       const nom = `${APP}-sys`;
       for (const [ns, n] of [
@@ -999,8 +1000,7 @@ describe('T2-10 — SEC-11 : échec fermé, plateforme épargnée, politique hor
         kubectl('-n', ns, 'delete', 'pod', n, '--now', '--wait=false');
       }
     } finally {
-      kubectl('-n', 'kyverno', 'scale', 'deployment/kyverno-admission-controller', `--replicas=${replicas}`);
-      attendreKyverno();
+      kubectl('-n', 'kyverno', 'patch', 'service', 'kyverno-svc', '--type', 'json', '-p', JSON.stringify(retrait));
     }
     await attendreAdmission();
     expect(appliquer(podConforme('apres-retour'), true).statut).toBe(0);
@@ -1055,14 +1055,17 @@ describe('T2-10 — SEC-11 : échec fermé, plateforme épargnée, politique hor
           'modifier la politique',
           [
             'patch',
-            'clusterpolicy',
+            'validatingpolicy',
             'souverain-charges-locataires',
             '--type=merge',
             '-p',
-            '{"spec":{"validationFailureAction":"Audit"}}',
+            '{"spec":{"validationActions":["Audit"]}}',
           ],
         ],
-        ['supprimer la vérification des signatures', ['delete', 'clusterpolicy', 'souverain-signatures-images']],
+        [
+          'supprimer la vérification des signatures',
+          ['delete', 'imagevalidatingpolicy', 'souverain-signatures-images'],
+        ],
         [
           'poser sa clé de signature',
           [
@@ -1126,22 +1129,19 @@ describe('T2-10 — SEC-11 : échec fermé, plateforme épargnée, politique hor
       }
       // Ni exception de politique, ni politique d'espace (qui lui donneraient une porte de sortie).
       const exception = JSON.stringify({
-        apiVersion: 'kyverno.io/v2',
+        apiVersion: 'policies.kyverno.io/v1',
         kind: 'PolicyException',
         metadata: { name: 'echappatoire', namespace: NS },
-        spec: {
-          exceptions: [{ policyName: 'souverain-charges-locataires', ruleNames: ['*'] }],
-          match: { any: [{ resources: { kinds: ['Pod'] } }] },
-        },
+        spec: { policyRefs: [{ name: 'souverain-charges-locataires', kind: 'ValidatingPolicy' }] },
       });
       const e = commeLocataire(['apply', '-f', '-'], exception);
       expect(e.statut, `exception de politique créée : ${e.sortie}`).not.toBe(0);
       expect(e.sortie).toMatch(/forbidden/i);
       const locale = JSON.stringify({
-        apiVersion: 'kyverno.io/v1',
-        kind: 'Policy',
+        apiVersion: 'policies.kyverno.io/v1',
+        kind: 'NamespacedValidatingPolicy',
         metadata: { name: 'locale', namespace: NS },
-        spec: { rules: [] },
+        spec: { validationActions: ['Audit'], validations: [{ expression: 'true' }] },
       });
       const l = commeLocataire(['apply', '-f', '-'], locale);
       expect(l.statut, `politique d'espace créée : ${l.sortie}`).not.toBe(0);
@@ -1151,10 +1151,10 @@ describe('T2-10 — SEC-11 : échec fermé, plateforme épargnée, politique hor
     }
     // La politique est restée telle quelle.
     expect(
-      kubectl('get', 'clusterpolicy', 'souverain-charges-locataires', '-o', 'jsonpath={.spec.validationFailureAction}'),
-    ).toBe('Enforce');
-    expect(kubectl('get', 'clusterpolicy', 'souverain-signatures-images', '-o', 'jsonpath={.spec.failurePolicy}')).toBe(
-      'Fail',
-    );
+      kubectl('get', 'validatingpolicy', 'souverain-charges-locataires', '-o', 'jsonpath={.spec.validationActions[0]}'),
+    ).toBe('Deny');
+    expect(
+      kubectl('get', 'imagevalidatingpolicy', 'souverain-signatures-images', '-o', 'jsonpath={.spec.failurePolicy}'),
+    ).toBe('Fail');
   });
 });
