@@ -292,7 +292,13 @@ paths:
     post:
       tags: [applications]
       operationId: creerApplication
-      description: APP-01 — tâche asynchrone à étapes idempotentes ; le manifeste est validé (APP-04, APP-16).
+      description: |
+        APP-01 — tâche asynchrone à étapes idempotentes ; le manifeste est validé (APP-04, APP-16).
+        PRF-04, E-35 — si le manifeste déclare `limits.bandwidthMbps`, la somme des plafonds déclarés de la région
+        (`spec.region`) ne dépasse pas sa capacité montante mesurée restante après perte de la plus grande liaison.
+        Refus 422 : `UPLINK_CAPACITY_EXCEEDED` (somme au-delà de la capacité) ; `UPLINK_CAPACITY_UNMEASURED`
+        (aucune mesure pour la région : refus protecteur, lecture à ratifier par le MOA). Sans plafond déclaré,
+        rien n'est évalué.
       parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
       requestBody:
         required: true

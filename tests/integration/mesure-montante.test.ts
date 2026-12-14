@@ -4,7 +4,9 @@
  * contrôle (vraie base, migration 0050) ; le panneau en mode réel affiche la valeur relue de la base.
  * Limite (non vérifié sur matériel) : le banc mesure des ponts Docker sur une machine, pas la liaison montante
  * d'un opérateur ; le script n'a jamais tourné sur une liaison réelle. Seul le chemin mesure → stockage → affichage
- * est éprouvé. La route HTTP (gardée par noeud.lire / region.gerer) est éprouvée par tests/integration/plateforme.test.ts.
+ * est éprouvé. Les routes HTTP (POST /uplink-measurements, GET /uplink-capacity) sont éprouvées de bout en bout
+ * par tests/integration/uplink-http.test.ts ; seule la garde par rôle l'est aussi par plateforme.test.ts (ADM-01) ;
+ * la prise en compte à la création d'une application l'est par tests/integration/debit-creation.test.ts.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
@@ -18,7 +20,6 @@ import { transaction } from '../../apps/api/src/donnees/base.js';
 import { capacitesMontantes, enregistrerMesures } from '../../apps/api/src/domaine/mesures-montantes.js';
 import { Tableau } from '../../apps/web/src/ecrans/Tableau.js';
 import { t } from '../../apps/web/src/messages.js';
-import { capaciteMontanteRegion } from '../../contracts/src/montant.js';
 import { baseDeTest } from './base.js';
 
 const R = new URL('../../', import.meta.url).pathname;
@@ -148,7 +149,26 @@ describe('PRF-04 — iperf3 réel, stockage, affichage', () => {
         ),
       );
     const lue = (await capacitesMontantes(pool)).find((r) => r.region === REGION);
-    const attendu = capaciteMontanteRegion(LIAISONS.map((l) => ({ liaison: l, sorties: sorties.get(l) ?? [] })));
+    // Valeur attendue recalculée ICI, à la main, depuis les sorties brutes (ni le code de production ni
+    // capaciteMontanteRegion) : par liaison le minimum des séries (débit reçu, Mbit/s entiers inférieurs),
+    // puis total moins la plus grande liaison.
+    const parLiaison = LIAISONS.map((l) =>
+      Math.floor(
+        Math.min(
+          ...(sorties.get(l) ?? []).map(
+            (s) =>
+              (JSON.parse(s) as { end: { sum_received: { bits_per_second: number } } }).end.sum_received
+                .bits_per_second / 1e6,
+          ),
+        ),
+      ),
+    );
+    const somme = parLiaison.reduce((a, v) => a + v, 0);
+    const attendu = {
+      totalMbps: somme,
+      apresPerteMbps: somme - Math.max(...parLiaison),
+    };
+    expect(lue?.liaisons.map((l) => l.mbps)).toEqual(parLiaison);
     expect(lue?.apresPerteMbps).toBe(attendu.apresPerteMbps);
     expect(lue?.totalMbps).toBe(attendu.totalMbps);
     expect(attendu.apresPerteMbps).toBeGreaterThan(0);
@@ -158,6 +178,24 @@ describe('PRF-04 — iperf3 réel, stockage, affichage', () => {
     expect(html).toContain(t('tableau.montante.region', { region: REGION }));
     expect(html).toContain(t('unite.mbps', { valeur: String(attendu.apresPerteMbps) }));
     expect(html).not.toContain(t('tableau.montante.demonstration'));
+  });
+
+  it('PRF-04 : valeur fixée en dur — deux liaisons de 940 Mbit/s : 1880 au total, 940 après perte, 940 affiché', async () => {
+    const region = `${REGION}-fixe`;
+    const sortie = (mbps: number): unknown => ({ end: { sum_received: { bits_per_second: mbps * 1e6 } } });
+    for (const l of LIAISONS)
+      await transaction(pool, (c) => enregistrerMesures(c, region, l, [sortie(940), sortie(960)]));
+    const lue = (await capacitesMontantes(pool)).find((r) => r.region === region);
+    expect(lue?.liaisons).toEqual([
+      { liaison: 'lien-a', mbps: 940 },
+      { liaison: 'lien-b', mbps: 940 },
+    ]);
+    expect(lue?.totalMbps).toBe(1880);
+    expect(lue?.apresPerteMbps).toBe(940);
+    const html = renderToStaticMarkup(
+      createElement(Tableau, { flux: [], clients: 0, demonstration: false, montantes: lue ? [vue(lue)] : [] }),
+    );
+    expect(html).toContain(t('unite.mbps', { valeur: '940' }));
   });
 
   it('PRF-04 : une sortie iperf3 en échec est refusée (422) et ne laisse aucun zéro stocké', async () => {
