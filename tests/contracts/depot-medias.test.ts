@@ -14,7 +14,8 @@ import {
 } from '../../apps/api/src/domaine/cycle-de-vie.js';
 import { deposerMedia, lireMedia, type DepotObjets } from '../../apps/api/src/domaine/depot-medias.js';
 import type { Limites } from '../../apps/api/src/domaine/medias.js';
-import { entetesDeService, nomSur } from '../../apps/api/src/domaine/service-medias.js';
+import { demanderEnvoi, promouvoir } from '../../apps/api/src/domaine/envoi-presigne.js';
+import { entetesDeService, nomSur, servirMedia } from '../../apps/api/src/domaine/service-medias.js';
 import {
   EXPIRATION_PRESIGNEE_MAX_S,
   urlPresignee,
@@ -226,5 +227,268 @@ describe('DAT-12 — règle de cycle de vie', () => {
     expect(x).toContain('<DaysAfterInitiation>1</DaysAfterInitiation>');
     expect(x).toContain(`<Prefix>${PREFIXE_TEMPORAIRE}</Prefix>`);
     expect(x).toContain('<Expiration><Days>1</Days></Expiration>');
+  });
+});
+
+/* ---------------- correctifs après refus : contenu actif, quarantaine, quota réservé ---------------- */
+const enc = (s: string): Uint8Array => new TextEncoder().encode(s);
+
+describe('DAT-11 — HTML, SVG et JavaScript ne passent pas pour du texte brut', () => {
+  const actifs: [string, string][] = [
+    ['HTML', '<!DOCTYPE html><html><body>x</body></html>'],
+    ['HTML nu', '  <script>alert(1)</script>'],
+    ['SVG', '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'],
+    ['XML', '<?xml version="1.0"?><a/>'],
+    ['gestionnaire inline', '<p onclick="x()">a</p>'],
+    ['JS const', 'const a = 1;\nconsole.log(a)'],
+    ['JS function', 'function f() { return 1 }'],
+    ['JS import', "import x from './y.js'"],
+    ['JS flèche', 'x.map((a) => { return a })'],
+    ['JS document', 'document.cookie'],
+  ];
+  for (const [nom, texte] of actifs)
+    it(`DAT-11 : ${nom} déclaré text/plain — refusé, aucune écriture ; servi en octet-stream si déjà stocké`, async () => {
+      const depot = faux();
+      const r = await deposerMedia({
+        depot,
+        analyseur: sain,
+        cle: 'a/x.txt',
+        octets: enc(texte),
+        typeDeclare: 'text/plain',
+        limites,
+      });
+      expect(r).toMatchObject({ refus: { code: 'CONTENU_ACTIF' } });
+      expect(depot.ecritures.size).toBe(0);
+      const e = entetesDeService(enc(texte), 'text/plain');
+      expect(e['Content-Type']).toBe('application/octet-stream');
+      expect(e['Content-Disposition']).toMatch(/^attachment/);
+    });
+  it('DAT-11 : un texte ordinaire reste admis (pas de faux positif sur la prose)', async () => {
+    const depot = faux();
+    const r = await deposerMedia({
+      depot,
+      analyseur: sain,
+      cle: 'a/n.txt',
+      octets: enc('Let me know: 3 < 5 et le prix est > 2.\nLa fonction du sel est de saler.'),
+      typeDeclare: 'text/plain',
+      limites,
+    });
+    expect(r).toEqual({ type: 'text/plain', chiffre: false });
+  });
+});
+
+describe('DAT-10/DAT-11 — URL présignée : type et taille signés', () => {
+  const base = {
+    methode: 'PUT',
+    base: 'http://10.0.0.1:3900',
+    compartiment: 'q',
+    cle: 'q/x',
+    region: 'souverain',
+    acces: { id: 'GKtest', secret: 'a'.repeat(64) },
+    maintenant: new Date('2026-12-07T10:15:00Z'),
+  } as const;
+  it('DAT-11 : content-length et content-type figurent dans SignedHeaders ; toute valeur change la signature', () => {
+    const a = urlPresignee({ ...base, entetes: { 'content-type': 'image/png', 'content-length': '10' } });
+    expect(new URL(a).searchParams.get('X-Amz-SignedHeaders')).toBe('content-length;content-type;host');
+    const sig = (u: string): string => new URL(u).searchParams.get('X-Amz-Signature') ?? '';
+    const b = urlPresignee({ ...base, entetes: { 'content-type': 'image/png', 'content-length': '11' } });
+    const c = urlPresignee({ ...base, entetes: { 'content-type': 'image/gif', 'content-length': '10' } });
+    expect(new Set([sig(a), sig(b), sig(c), sig(urlPresignee(base))]).size).toBe(4);
+    expect(new URL(urlPresignee(base)).searchParams.get('X-Amz-SignedHeaders')).toBe('host');
+    expect(() => urlPresignee({ ...base, entetes: { 'x-amz-acl': 'public-read' } })).toThrow(RangeError);
+  });
+});
+
+describe('DAT-11/DAT-12 — envoi présigné : quarantaine, contrôle serveur, promotion', () => {
+  const registre = (plafond = 10_000) => {
+    const lignes = new Map<string, { octets: number; etat: string }>();
+    let id = 0;
+    const total = (): number =>
+      [...lignes.values()].filter((l) => l.etat !== 'LIBEREE').reduce((n, l) => n + l.octets, 0);
+    return {
+      lignes,
+      total,
+      reserver: (_l: string, _a: string, _c: string, octets: number) => {
+        if (total() + octets > plafond) return Promise.resolve({ refus: 'QUOTA_LOCATAIRE' as const });
+        const r = `r${String(++id)}`;
+        lignes.set(r, { octets, etat: 'RESERVEE' });
+        return Promise.resolve({ reservation: r });
+      },
+      confirmer: (r: string, o: number) => {
+        const l = lignes.get(r);
+        if (l?.etat !== 'RESERVEE') return Promise.resolve(false);
+        lignes.set(r, { octets: o, etat: 'CONFIRMEE' });
+        return Promise.resolve(true);
+      },
+      liberer: (r: string) => {
+        const l = lignes.get(r);
+        if (l) lignes.set(r, { ...l, etat: 'LIBEREE' });
+        return Promise.resolve();
+      },
+    };
+  };
+  const depot = () => {
+    const m = new Map<string, Uint8Array>();
+    return {
+      m,
+      deposer: (c: string, o: Uint8Array) => {
+        m.set(c, o);
+        return Promise.resolve();
+      },
+      lire: (c: string) => Promise.resolve(m.get(c) ?? null),
+      taille: (c: string) => Promise.resolve(m.get(c)?.length ?? null),
+      supprimer: (c: string) => {
+        m.delete(c);
+        return Promise.resolve();
+      },
+    };
+  };
+  const acces = {
+    base: 'http://10.0.0.1:3900',
+    region: 'souverain',
+    compartimentQuarantaine: 'q-app',
+    cleQuarantaine: { id: 'GKq', secret: 'b'.repeat(64) },
+  };
+  const demande = (reg: ReturnType<typeof registre>, o: { taille?: number; type?: string } = {}) =>
+    demanderEnvoi({
+      registre: reg,
+      acces,
+      locataire: 'loc',
+      application: 'app',
+      cle: 'media/x.png',
+      typeDeclare: o.type ?? 'image/png',
+      taille: o.taille ?? 100,
+      fichierOctets: 1000,
+      plafonds: { application: 10_000, locataire: 10_000 },
+    });
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+
+  it('DAT-11 : l’URL vise la quarantaine, signe type et taille ; trop grand ou type inconnu : aucune URL, aucune réservation', async () => {
+    const reg = registre();
+    const e = await demande(reg, { taille: 100 });
+    if ('refus' in e) throw new Error('refus inattendu');
+    const u = new URL(e.url ?? '');
+    expect(u.pathname).toBe(`/q-app/q/${e.reservation}`);
+    expect(u.searchParams.get('X-Amz-SignedHeaders')).toBe('content-length;content-type;host');
+    expect(reg.total()).toBe(100);
+    expect(await demande(reg, { taille: 1001 })).toMatchObject({ refus: { code: 'FICHIER_TROP_GRAND' } });
+    expect(await demande(reg, { type: 'text/html' })).toMatchObject({ refus: { code: 'TYPE_NON_ADMIS_DECLARE' } });
+    expect(await demande(reg, { type: 'application/x-elf' })).toMatchObject({
+      refus: { code: 'TYPE_NON_ADMIS_DECLARE' },
+    });
+    expect(reg.total()).toBe(100);
+  });
+
+  it('DAT-12 : le quota est réservé côté serveur ; au-delà, refus sans URL', async () => {
+    const reg = registre(250);
+    expect('url' in (await demande(reg, { taille: 100 }))).toBe(true);
+    expect('url' in (await demande(reg, { taille: 100 }))).toBe(true);
+    expect(await demande(reg, { taille: 100 })).toMatchObject({ refus: { code: 'QUOTA_LOCATAIRE' } });
+  });
+
+  const promo = (
+    reg: ReturnType<typeof registre>,
+    q: ReturnType<typeof depot>,
+    s: ReturnType<typeof depot>,
+    r: string,
+    extra = {},
+  ) =>
+    promouvoir({
+      registre: reg,
+      quarantaine: q,
+      servi: s,
+      analyseur: sain,
+      locataire: 'loc',
+      reservation: r,
+      cleQuarantaine: `q/${r}`,
+      cle: 'media/x.png',
+      typeDeclare: 'image/png',
+      tailleReservee: 100,
+      fichierOctets: 1000,
+      ...extra,
+    });
+
+  it('DAT-11 : ELF déclaré image/png déposé en quarantaine — refusé, supprimé, quota rendu, trace, rien servi', async () => {
+    const reg = registre();
+    const e = await demande(reg);
+    if ('refus' in e) throw new Error('refus');
+    const q = depot();
+    const s = depot();
+    q.m.set(e.cleQuarantaine, new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0]));
+    const evts: string[] = [];
+    const r = await promo(reg, q, s, e.reservation, { journal: (x: { evenement: string }) => evts.push(x.evenement) });
+    expect(r).toMatchObject({ refus: { code: 'TYPE_EXECUTABLE' } });
+    expect(q.m.size).toBe(0);
+    expect(s.m.size).toBe(0);
+    expect(reg.total()).toBe(0);
+    expect(evts).toEqual(['ENVOI_REFUSE']);
+  });
+
+  it('DAT-11/DAT-12 : infecté, trop gros pour sa réservation, absent : refusés ; sain : promu, usage confirmé à la taille réelle', async () => {
+    const reg = registre();
+    const q = depot();
+    const s = depot();
+    const nouveau = async (o: Uint8Array | null) => {
+      const e = await demande(reg);
+      if ('refus' in e) throw new Error('refus');
+      if (o) q.m.set(e.cleQuarantaine, o);
+      return e.reservation;
+    };
+    const virus: AnalyseurAntivirus = { analyser: () => Promise.resolve({ etat: 'infecte', signature: 'X' }) };
+    expect(await promo(reg, q, s, await nouveau(PNG), { analyseur: virus })).toMatchObject({
+      refus: { code: 'VIRUS' },
+    });
+    expect(await promo(reg, q, s, await nouveau(new Uint8Array(101).fill(1)))).toMatchObject({
+      refus: { code: 'TAILLE_DEPASSEE' },
+    });
+    expect(await promo(reg, q, s, await nouveau(null))).toMatchObject({ refus: { code: 'ABSENT' } });
+    expect(await promo(reg, q, s, await nouveau(PNG), { analyseur: undefined })).toMatchObject({
+      refus: { code: 'ANALYSE_INDISPONIBLE' },
+    });
+    expect(s.m.size).toBe(0);
+    expect(reg.total()).toBe(0);
+    const ok = await nouveau(PNG);
+    expect(await promo(reg, q, s, ok)).toEqual({ type: 'image/png', chiffre: false });
+    expect(s.m.get('media/x.png')).toEqual(PNG);
+    expect(q.m.size).toBe(0);
+    expect(reg.total()).toBe(PNG.length);
+    // Rejouée, la promotion ne passe pas deux fois.
+    q.m.set(`q/${ok}`, PNG);
+    expect(await promo(reg, q, s, ok)).toMatchObject({ refus: { code: 'RESERVATION_CLOSE' } });
+  });
+
+  it('DAT-14 : sensible sans clé du coffre — refus, jamais écrit en clair ; avec clé — chiffré', async () => {
+    const reg = registre();
+    const q = depot();
+    const s = depot();
+    const e1 = await demande(reg);
+    if ('refus' in e1) throw new Error('refus');
+    q.m.set(e1.cleQuarantaine, PNG);
+    expect(await promo(reg, q, s, e1.reservation, { sensible: true })).toMatchObject({
+      refus: { code: 'CLE_ABSENTE' },
+    });
+    expect(s.m.size).toBe(0);
+    const e2 = await demande(reg);
+    if ('refus' in e2) throw new Error('refus');
+    q.m.set(e2.cleQuarantaine, PNG);
+    const cle = randomBytes(32);
+    const r = await promo(reg, q, s, e2.reservation, { sensible: true, cleDonnees: () => Promise.resolve(cle) });
+    expect(r).toEqual({ type: 'image/png', chiffre: true });
+    expect(estChiffre(s.m.get('media/x.png') ?? new Uint8Array())).toBe(true);
+  });
+});
+
+describe('DAT-11 — chemin réel de service : servirMedia applique les en-têtes', () => {
+  it('DAT-11 : attachment, nosniff, sandbox ; objet absent : 404 ; déchiffré si sensible', async () => {
+    const depot = faux();
+    depot.ecritures.set('a/p.png', new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const r = await servirMedia({ depot, cle: 'a/p.png', typeStocke: 'image/png', nomFichier: 'p.png' });
+    expect(r.statut).toBe(200);
+    if (r.statut === 200) {
+      expect(r.entetes['Content-Disposition']).toMatch(/^attachment/);
+      expect(r.entetes['X-Content-Type-Options']).toBe('nosniff');
+      expect(r.entetes['Content-Security-Policy']).toContain('sandbox');
+    }
+    expect(await servirMedia({ depot, cle: 'absent', typeStocke: 'image/png' })).toEqual({ statut: 404 });
   });
 });

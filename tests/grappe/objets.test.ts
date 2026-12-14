@@ -585,3 +585,324 @@ describe('T2-08 — DAT-11 et DAT-14 : dépôt réel — un refus n’atteint ja
     expect(() => dechiffrerObjet(octetsBruts, cleDonnees, 'autre.txt')).toThrow();
   }, 300_000);
 });
+
+/* ------- envoi présigné en QUARANTAINE, service et quota : sur Garage réel (correctifs après refus) ------- */
+import { createServer } from 'node:http';
+import { configurationCycleDeVieQuarantaine } from '../../apps/api/src/domaine/cycle-de-vie.js';
+import { demanderEnvoi, promouvoir, type Evenement } from '../../apps/api/src/domaine/envoi-presigne.js';
+import { parametresLecture, servirMedia } from '../../apps/api/src/domaine/service-medias.js';
+
+describe('T2-08 — DAT-10/DAT-11/DAT-12 : envoi présigné → quarantaine → contrôle serveur → promotion (Garage réel)', () => {
+  const PNG = (n: number): Uint8Array => {
+    const o = new Uint8Array(n);
+    o.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    return o;
+  };
+  const ELF = (n: number): Uint8Array => {
+    const o = new Uint8Array(n);
+    o.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]);
+    return o;
+  };
+  /** Registre d'usage en mémoire (le registre PostgreSQL est éprouvé dans tests/integration/usage-stockage.test.ts). */
+  const registreMemoire = () => {
+    const l = new Map<string, { o: number; etat: string }>();
+    let n = 0;
+    const total = (): number => [...l.values()].filter((x) => x.etat !== 'LIBEREE').reduce((a, x) => a + x.o, 0);
+    return {
+      total,
+      reserver: (_a: string, _b: string, _c: string, o: number, p: { locataire: number }) => {
+        if (total() + o > p.locataire) return Promise.resolve({ refus: 'QUOTA_LOCATAIRE' as const });
+        const id = `r${String(++n)}`;
+        l.set(id, { o, etat: 'RESERVEE' });
+        return Promise.resolve({ reservation: id });
+      },
+      confirmer: (id: string, o: number) => {
+        if (l.get(id)?.etat !== 'RESERVEE') return Promise.resolve(false);
+        l.set(id, { o, etat: 'CONFIRMEE' });
+        return Promise.resolve(true);
+      },
+      liberer: (id: string) => {
+        const x = l.get(id);
+        if (x) l.set(id, { ...x, etat: 'LIBEREE' });
+        return Promise.resolve();
+      },
+    };
+  };
+  const sain: AnalyseurAntivirus = { analyser: () => Promise.resolve({ etat: 'sain' }) };
+
+  /** Deux compartiments, DEUX clés : la zone servie (c-) et la quarantaine (q-), sans droit croisé. */
+  const monter = async (prefixe: string) => {
+    const app = `${prefixe}${randomBytes(3).toString('hex')}`;
+    const servie = await attribuer(app);
+    const sortie = garage('key', 'create', `cleq-${app}`);
+    const id = /GK[0-9a-f]+/.exec(sortie)?.[0] ?? '';
+    const secret = /Secret key:\s+([0-9a-f]{64})/.exec(sortie)?.[1] ?? '';
+    garage('bucket', 'create', `q-${app}`);
+    garage('bucket', 'allow', '--read', '--write', '--owner', `q-${app}`, '--key', `cleq-${app}`);
+    const quar: Cle = { id, secret };
+    let suite = 0;
+    for (let i = 0; i < 60 && suite < 6; i++) {
+      suite = (await s3(quar, 'HEAD', `/q-${app}`)).statut === 200 ? suite + 1 : 0;
+      if (suite < 6) await dormir(500);
+    }
+    expect(suite, 'permissions de quarantaine non propagées').toBe(6);
+    return {
+      app,
+      servie,
+      quar,
+      depotServi: new DepotGarage({ base: s3Base, region: REGION, compartiment: `c-${app}`, acces: servie }),
+      depotQuar: new DepotGarage({ base: s3Base, region: REGION, compartiment: `q-${app}`, acces: quar }),
+      acces: { base: s3Base, region: REGION, compartimentQuarantaine: `q-${app}`, cleQuarantaine: quar, expireS: 120 },
+    };
+  };
+  const demande = (m: Awaited<ReturnType<typeof monter>>, reg: ReturnType<typeof registreMemoire>, o: object) =>
+    demanderEnvoi({
+      registre: reg,
+      acces: m.acces,
+      locataire: 'loc',
+      application: m.app,
+      cle: 'media/image.png',
+      typeDeclare: 'image/png',
+      taille: 1000,
+      fichierOctets: 4 * 1024 * 1024,
+      plafonds: { application: 100 * 1024 * 1024, locataire: 100 * 1024 * 1024 },
+      ...o,
+    });
+
+  it('DAT-11 : CONTOURNEMENT FERMÉ — ELF de 3 Mio déclaré image/png envoyé par URL présignée : refusé, jamais servi, quarantaine vidée', async () => {
+    const m = await monter('x');
+    const reg = registreMemoire();
+    const taille = 3 * 1024 * 1024;
+    const e = await demande(m, reg, { taille });
+    if ('refus' in e) throw new Error(JSON.stringify(e));
+    // Le client dépose l'ELF : l'URL l'accepte (la signature ne couvre pas les octets) — mais en quarantaine seulement.
+    const put = await fetch(e.url ?? '', {
+      method: 'PUT',
+      headers: { 'content-type': 'image/png' },
+      body: ELF(taille).slice().buffer,
+    });
+    expect(put.status, await put.text()).toBe(200);
+    expect(await m.depotQuar.taille(e.cleQuarantaine)).toBe(taille);
+    // Rien n'est servi : ni dans la zone servie, ni lisible par la clé de dépôt ; et la clé de dépôt n'ouvre pas la zone servie.
+    expect((await s3(m.servie, 'HEAD', `/c-${m.app}/media/image.png`)).statut).toBe(404);
+    expect((await s3(m.quar, 'GET', `/c-${m.app}/media/image.png`)).statut).toBe(403);
+    expect((await s3(m.quar, 'PUT', `/c-${m.app}/media/image.png`, { corps: PNG(10) })).statut).toBe(403);
+    const evts: Evenement[] = [];
+    const r = await promouvoir({
+      registre: reg,
+      quarantaine: m.depotQuar,
+      servi: m.depotServi,
+      analyseur: sain,
+      locataire: 'loc',
+      reservation: e.reservation,
+      cleQuarantaine: e.cleQuarantaine,
+      cle: 'media/image.png',
+      typeDeclare: 'image/png',
+      tailleReservee: taille,
+      fichierOctets: 4 * 1024 * 1024,
+      journal: (x) => evts.push(x),
+    });
+    expect(r).toMatchObject({ refus: { code: 'TYPE_EXECUTABLE' } });
+    expect((await s3(m.servie, 'HEAD', `/c-${m.app}/media/image.png`)).statut).toBe(404);
+    expect(await m.depotQuar.taille(e.cleQuarantaine), 'la quarantaine n’a pas été vidée').toBeNull();
+    expect(reg.total()).toBe(0);
+    expect(evts.map((x) => x.evenement)).toEqual(['ENVOI_REFUSE']);
+  }, 600_000);
+
+  it('DAT-11/DAT-12 : la signature impose type et taille — autre type ou autre taille : refusé par Garage ; taille trop grande refusée avant toute URL', async () => {
+    const m = await monter('y');
+    const reg = registreMemoire();
+    const e = await demande(m, reg, { taille: 100 });
+    if ('refus' in e) throw new Error('refus');
+    const mauvaisType = await fetch(e.url ?? '', {
+      method: 'PUT',
+      headers: { 'content-type': 'text/html' },
+      body: PNG(100).slice().buffer,
+    });
+    expect([400, 403], await mauvaisType.text()).toContain(mauvaisType.status);
+    const plusGros = await fetch(e.url ?? '', {
+      method: 'PUT',
+      headers: { 'content-type': 'image/png' },
+      body: PNG(101).slice().buffer,
+    });
+    expect([400, 403], await plusGros.text()).toContain(plusGros.status);
+    const sansType = await fetch(e.url ?? '', { method: 'PUT', body: PNG(100).slice().buffer });
+    expect([400, 403]).toContain(sansType.status);
+    expect(await m.depotQuar.taille(e.cleQuarantaine), 'un envoi non conforme a été écrit').toBeNull();
+    // Témoin : l'envoi conforme passe.
+    const bon = await fetch(e.url ?? '', {
+      method: 'PUT',
+      headers: { 'content-type': 'image/png' },
+      body: PNG(100).slice().buffer,
+    });
+    expect(bon.status, await bon.text()).toBe(200);
+    expect(await demande(m, reg, { taille: 5 * 1024 * 1024 })).toMatchObject({ refus: { code: 'FICHIER_TROP_GRAND' } });
+  }, 300_000);
+
+  it('DAT-12 : le quota du locataire est appliqué sur le chemin présigné (réservation avant URL)', async () => {
+    const m = await monter('z');
+    const reg = registreMemoire();
+    const p = { application: 1000, locataire: 1500 };
+    expect('url' in (await demande(m, reg, { taille: 1000, plafonds: p }))).toBe(true);
+    expect(await demande(m, reg, { taille: 1000, plafonds: p })).toMatchObject({ refus: { code: 'QUOTA_LOCATAIRE' } });
+  }, 300_000);
+
+  it('DAT-11 : un envoi sain est promu ; servi par l’API avec attachment/nosniff/sandbox (HTTP réel) ; la lecture présignée force type et disposition', async () => {
+    const m = await monter('s');
+    const reg = registreMemoire();
+    const e = await demande(m, reg, { taille: 2000 });
+    if ('refus' in e) throw new Error('refus');
+    const put = await fetch(e.url ?? '', {
+      method: 'PUT',
+      headers: { 'content-type': 'image/png' },
+      body: PNG(2000).slice().buffer,
+    });
+    expect(put.status, await put.text()).toBe(200);
+    const r = await promouvoir({
+      registre: reg,
+      quarantaine: m.depotQuar,
+      servi: m.depotServi,
+      analyseur: sain,
+      locataire: 'loc',
+      reservation: e.reservation,
+      cleQuarantaine: e.cleQuarantaine,
+      cle: 'media/image.png',
+      typeDeclare: 'image/png',
+      tailleReservee: 2000,
+      fichierOctets: 4 * 1024 * 1024,
+    });
+    expect(r).toEqual({ type: 'image/png', chiffre: false });
+    expect(await m.depotQuar.taille(e.cleQuarantaine)).toBeNull();
+    expect(reg.total()).toBe(2000);
+    // Chemin réel de service : un serveur HTTP dont la réponse vient de servirMedia sur la zone servie de Garage.
+    const serveur = createServer((_req, res) => {
+      void servirMedia({
+        depot: m.depotServi,
+        cle: 'media/image.png',
+        typeStocke: 'image/png',
+        nomFichier: 'photo.png',
+      }).then((s) => {
+        res.writeHead(s.statut, s.statut === 200 ? s.entetes : {});
+        res.end(s.statut === 200 ? Buffer.from(s.corps) : '');
+      });
+    });
+    await new Promise<void>((ok) => serveur.listen(0, '127.0.0.1', ok));
+    try {
+      const port = (serveur.address() as { port: number }).port;
+      const rep = await fetch(`http://127.0.0.1:${String(port)}/`);
+      expect(rep.status).toBe(200);
+      expect(rep.headers.get('content-disposition')).toMatch(/^attachment; filename="photo\.png"/);
+      expect(rep.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(rep.headers.get('content-security-policy')).toContain('sandbox');
+      expect(rep.headers.get('content-type')).toBe('image/png');
+      expect((await rep.arrayBuffer()).byteLength).toBe(2000);
+    } finally {
+      serveur.close();
+    }
+    // Lecture présignée directe : Garage applique response-content-type et response-content-disposition signés.
+    const url = urlPresignee({
+      methode: 'GET',
+      base: s3Base,
+      compartiment: `c-${m.app}`,
+      cle: 'media/image.png',
+      region: REGION,
+      acces: m.servie,
+      expireS: 60,
+      parametres: parametresLecture('photo.png'),
+    });
+    const lu = await fetch(url);
+    expect(lu.status, await lu.text()).toBe(200);
+    expect(lu.headers.get('content-type')).toBe('application/octet-stream');
+    expect(lu.headers.get('content-disposition')).toMatch(/^attachment/);
+  }, 600_000);
+
+  it('DAT-11 : texte actif (HTML) déposé en quarantaine comme text/plain — refusé à la promotion, jamais servi', async () => {
+    const m = await monter('h');
+    const reg = registreMemoire();
+    const html = new TextEncoder().encode('<html><script>alert(1)</script></html>');
+    const e = await demande(m, reg, { taille: html.length, typeDeclare: 'text/plain', cle: 'notes.txt' });
+    if ('refus' in e) throw new Error('refus');
+    const put = await fetch(e.url ?? '', {
+      method: 'PUT',
+      headers: { 'content-type': 'text/plain' },
+      body: html.slice().buffer,
+    });
+    expect(put.status, await put.text()).toBe(200);
+    const r = await promouvoir({
+      registre: reg,
+      quarantaine: m.depotQuar,
+      servi: m.depotServi,
+      analyseur: sain,
+      locataire: 'loc',
+      reservation: e.reservation,
+      cleQuarantaine: e.cleQuarantaine,
+      cle: 'notes.txt',
+      typeDeclare: 'text/plain',
+      tailleReservee: html.length,
+      fichierOctets: 1 << 20,
+    });
+    expect(r).toMatchObject({ refus: { code: 'CONTENU_ACTIF' } });
+    expect((await s3(m.servie, 'HEAD', `/c-${m.app}/notes.txt`)).statut).toBe(404);
+  }, 300_000);
+
+  it('DAT-10/DAT-11 : envoi FRACTIONNÉ présigné et REPRIS : la partie 1 déjà envoyée n’est pas renvoyée ; contrôlé puis promu', async () => {
+    const m = await monter('f');
+    const reg = registreMemoire();
+    const p1 = 5 * 1024 * 1024;
+    const p2 = 1000;
+    const e = await demande(m, reg, { taille: p1 + p2, fractionne: true, fichierOctets: 8 * 1024 * 1024 });
+    if ('refus' in e || !e.fractionne) throw new Error('refus');
+    const ouv = await fetch(e.fractionne.ouverture, { method: 'POST', headers: { 'content-type': 'image/png' } });
+    const xml = await ouv.text();
+    expect(ouv.status, xml).toBe(200);
+    const id = /<UploadId>([^<]+)<\/UploadId>/.exec(xml)?.[1] ?? '';
+    const a = await fetch(e.fractionne.partie(id, 1, p1), { method: 'PUT', body: PNG(p1).slice().buffer });
+    expect(a.status, await a.text()).toBe(200);
+    const etag1 = (a.headers.get('etag') ?? '').replaceAll('"', '');
+    // Interruption : la reprise relit les parties déjà reçues et n'envoie que la suivante.
+    const parties = await s3(m.quar, 'GET', `/q-${m.app}/${e.cleQuarantaine}`, { requete: `uploadId=${id}` });
+    expect(parties.corps).toContain('<PartNumber>1</PartNumber>');
+    expect(parties.corps).not.toContain('<PartNumber>2</PartNumber>');
+    const b = await fetch(e.fractionne.partie(id, 2, p2), { method: 'PUT', body: new Uint8Array(p2).fill(9).buffer });
+    expect(b.status, await b.text()).toBe(200);
+    const etag2 = (b.headers.get('etag') ?? '').replaceAll('"', '');
+    const fin = await fetch(e.fractionne.achevement(id), {
+      method: 'POST',
+      body: `<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>"${etag1}"</ETag></Part><Part><PartNumber>2</PartNumber><ETag>"${etag2}"</ETag></Part></CompleteMultipartUpload>`,
+    });
+    expect(fin.status, await fin.text()).toBe(200);
+    expect((await s3(m.servie, 'HEAD', `/c-${m.app}/media/image.png`)).statut).toBe(404);
+    const r = await promouvoir({
+      registre: reg,
+      quarantaine: m.depotQuar,
+      servi: m.depotServi,
+      analyseur: sain,
+      locataire: 'loc',
+      reservation: e.reservation,
+      cleQuarantaine: e.cleQuarantaine,
+      cle: 'media/image.png',
+      typeDeclare: 'image/png',
+      tailleReservee: p1 + p2,
+      fichierOctets: 8 * 1024 * 1024,
+    });
+    expect(r).toEqual({ type: 'image/png', chiffre: false });
+    expect((await s3(m.servie, 'HEAD', `/c-${m.app}/media/image.png`)).statut).toBe(200);
+    expect(await m.depotQuar.taille(e.cleQuarantaine)).toBeNull();
+  }, 900_000);
+
+  it('DAT-12 : la règle de cycle de vie de la quarantaine est posée et relue (l’effet du passage quotidien : non vérifié)', async () => {
+    const m = await monter('v');
+    let relue = '';
+    for (let i = 0; i < 30 && !relue.includes('expiration-quarantaine'); i++) {
+      try {
+        await m.depotQuar.poserCycleDeVie(configurationCycleDeVieQuarantaine());
+        relue = (await m.depotQuar.lireCycleDeVie()) ?? '';
+      } catch {
+        /* propagation des permissions : reprise bornée */
+      }
+      if (!relue.includes('expiration-quarantaine')) await dormir(1000);
+    }
+    expect(relue).toContain('<ID>expiration-quarantaine</ID>');
+    expect(relue).toContain(`<ID>${REGLE_ENVOIS_INACHEVES}</ID>`);
+  }, 300_000);
+});

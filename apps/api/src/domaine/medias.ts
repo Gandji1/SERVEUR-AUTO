@@ -61,6 +61,26 @@ export function executable(octets: Uint8Array): string | null {
   return null;
 }
 
+/**
+ * Contenu ACTIF déguisé en texte brut (DAT-11) : HTML, SVG, XML, JavaScript. Un navigateur qui sniffe, ou un
+ * client qui ouvre le fichier, l'interpréterait ; « text/plain » n'est donc admis que pour du texte inerte.
+ * Retourne la famille reconnue, `null` si le texte est inerte. Heuristique PRUDENTE (elle refuse dans le doute
+ * sur les balises) : un texte légitime qui cite « <script> » est refusé, c'est le prix du refus par défaut.
+ */
+export function contenuActif(octets: Uint8Array): string | null {
+  const t = new TextDecoder('utf-8', { fatal: false }).decode(octets).replace(/^\uFEFF/, '');
+  if (/<\s*(!doctype|html|head|body|svg|script|iframe|object|embed|style|link|meta|form|img|math|\?xml)\b/i.test(t))
+    return 'HTML, SVG ou XML';
+  if (/<\s*[a-z][a-z0-9-]*\b[^>]*\bon[a-z]+\s*=/i.test(t) || /\bjavascript\s*:/i.test(t)) return 'HTML, SVG ou XML';
+  if (
+    /^\s*(const|let|var)\s+[\w$]+\s*=|^\s*(async\s+)?function\s*[\w$]*\s*\(|^\s*(import|export)\s+(.+\sfrom\s|default\b|[{*])|\b(eval|require)\s*\(|\b(document|window|globalThis)\.[a-z]|=>\s*[{(]|^\s*\(function\b/im.test(
+      t,
+    )
+  )
+    return 'JavaScript';
+  return null;
+}
+
 export interface Limites {
   /** DAT-12 : taille maximale d'un fichier. */
   readonly fichierOctets: number;
@@ -77,6 +97,7 @@ export interface Limites {
 export type RefusEnvoi =
   | { readonly code: 'TYPE_INCONNU' }
   | { readonly code: 'TYPE_EXECUTABLE'; readonly format: string }
+  | { readonly code: 'CONTENU_ACTIF'; readonly famille: string }
   | { readonly code: 'TYPE_NON_ADMIS'; readonly type: TypeMedia }
   | { readonly code: 'TYPE_DECLARE_FAUX'; readonly declare: string; readonly reel: TypeMedia }
   | { readonly code: 'FICHIER_TROP_GRAND'; readonly limite: number }
@@ -97,6 +118,10 @@ export function controlerEnvoi(
   if (exe !== null) return { refus: { code: 'TYPE_EXECUTABLE', format: exe } };
   const reel = typeReel(octets);
   if (reel === null) return { refus: { code: 'TYPE_INCONNU' } };
+  if (reel === 'text/plain') {
+    const actif = contenuActif(octets);
+    if (actif !== null) return { refus: { code: 'CONTENU_ACTIF', famille: actif } };
+  }
   const admis = limites.typesAdmis ?? [];
   if (admis.length > 0 && !admis.includes(reel)) return { refus: { code: 'TYPE_NON_ADMIS', type: reel } };
   // Le type déclaré doit correspondre au réel : sinon l'objet serait servi sous un type qui n'est pas le sien.
