@@ -1,0 +1,30 @@
+# EXP-05 — manifeste de RÉFÉRENCE de l'application d'exemple : celui de la production. La pré-production reçoit les
+# mêmes fichiers ; le changement d'essai (changement-delai.yaml) n'en modifie qu'un paramètre.
+apiVersion: v1
+kind: Namespace
+metadata: { name: exemple-changement }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: exemple, namespace: exemple-changement, labels: { app: exemple } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: exemple } }
+  template:
+    metadata: { labels: { app: exemple } }
+    spec:
+      containers:
+        - name: exemple
+          image: docker.io/library/busybox:1.37.0
+          imagePullPolicy: IfNotPresent
+          command: ['sh', '-c', 'while true; do sleep 5; done']
+          env:
+            - { name: DELAI_S, value: '30' }
+          securityContext:
+            {
+              allowPrivilegeEscalation: false,
+              runAsNonRoot: true,
+              runAsUser: 65534,
+              capabilities: { drop: [ALL] },
+              seccompProfile: { type: RuntimeDefault },
+            }

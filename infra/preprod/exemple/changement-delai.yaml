@@ -1,0 +1,26 @@
+# Changement d'essai (inoffensif) : le délai de l'application d'exemple passe de 30 à 45 secondes. Seul le paramètre
+# DELAI_S diffère de reference.yaml ; l'empreinte du changement est celle de CE fichier.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: exemple, namespace: exemple-changement, labels: { app: exemple } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: exemple } }
+  template:
+    metadata: { labels: { app: exemple } }
+    spec:
+      containers:
+        - name: exemple
+          image: docker.io/library/busybox:1.37.0
+          imagePullPolicy: IfNotPresent
+          command: ['sh', '-c', 'while true; do sleep 5; done']
+          env:
+            - { name: DELAI_S, value: '45' }
+          securityContext:
+            {
+              allowPrivilegeEscalation: false,
+              runAsNonRoot: true,
+              runAsUser: 65534,
+              capabilities: { drop: [ALL] },
+              seccompProfile: { type: RuntimeDefault },
+            }
