@@ -110,7 +110,8 @@ CREATE TRIGGER derogations_waf_revocation_maintenant BEFORE UPDATE ON derogation
 CREATE TABLE parametres_derogation (
   cle text PRIMARY KEY CHECK (cle = 'duree_max_secondes'),
   valeur bigint NOT NULL CHECK (valeur > 0),
-  modifie_le timestamptz NOT NULL DEFAULT now()
+  modifie_le timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT parametres_derogation_sans_secret CHECK (sans_secret(to_jsonb(cle)))
 );
 
 CREATE TABLE demandes_derogation (
