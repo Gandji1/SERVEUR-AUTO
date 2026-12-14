@@ -40,6 +40,8 @@ import { collecterConnexions, type ConfigCollecte } from './domaine/connexions-i
 import { creerPool, transaction } from './donnees/base.js';
 import { enregistrerEvenement } from './donnees/evenements.js';
 import { recontrolerExtensions } from './domaine/extensions.js';
+import { inscrireCertificats, surveillerEcheances } from './domaine/echeances.js';
+import { lireChainePem } from './domaine/pki.js';
 import { clesDeConfiance } from './domaine/configuration-signee.js';
 import { sceller } from './donnees/audit.js';
 import { purgerIdempotence } from './donnees/idempotence.js';
@@ -166,6 +168,20 @@ export function clesConfigurationDeLEnvironnement(env: Env, profil: Profil): Key
   const pems = readFileSync(fichier, 'utf8').match(/-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/g);
   if (pems === null) throw new Error('SOUVERAIN_CLES_CONFIGURATION : aucune clé publique PEM');
   return clesDeConfiance(pems);
+}
+
+/**
+ * PKI-06, E-18 : chaîne publiée active (racine et intermédiaires, certificats PEM PUBLICS) désignée par
+ * SOUVERAIN_CHAINE_PUBLIEE : le PEM lui-même, ou le chemin d'un fichier PEM. Une clé privée est refusée (ENG-10), de
+ * même qu'une valeur sans certificat. Absente : aucune extension ne peut être créée (422 EXTENSION_CHAIN_REQUIRED),
+ * dans tous les profils ; le démarrage n'est pas refusé (l'API sert le reste).
+ */
+export function chainePublieeDeLEnvironnement(env: Env): string[] | undefined {
+  const v = env['SOUVERAIN_CHAINE_PUBLIEE'];
+  if (v === undefined || v.trim() === '') return undefined;
+  const pem = v.includes('-----BEGIN') ? v : readFileSync(v, 'utf8');
+  lireChainePem([pem]);
+  return [pem];
 }
 
 const exiger = (env: Env, nom: string): string => {
@@ -415,6 +431,8 @@ export interface Intervalles {
   readonly alertesMs: number;
   /** DNS-15 : relevé des numéros de série (30 s par défaut). */
   readonly seriesMs?: number;
+  /** PKI-05 : surveillance des échéances de certificats (1 h par défaut ; les seuils sont en jours). */
+  readonly echeancesMs?: number;
 }
 
 export async function demarrer(
@@ -457,11 +475,13 @@ export async function demarrer(
   const [hoteProxy, portProxy] = proxy?.split(':') ?? [];
   const grappe = grappeDeLEnvironnement(env);
   const clesConfiguration = clesConfigurationDeLEnvironnement(env, profil);
+  const chainePubliee = chainePublieeDeLEnvironnement(env);
   const config: ConfigApi = {
     profil,
     pool,
     ...(grappe !== undefined ? { grappe } : {}),
     ...(clesConfiguration !== undefined ? { clesConfiguration } : {}),
+    ...(chainePubliee !== undefined ? { chainePubliee } : {}),
     ...configurationIdentite(env),
     ...(valkey !== undefined && abonne !== undefined ? { valkey, abonneValkey: abonne } : {}),
     curseurs: { courante: { id: 'k1', cle: cle(env, 'SOUVERAIN_CLE_CURSEURS', profil) } },
@@ -510,6 +530,30 @@ export async function demarrer(
     }).catch(() => undefined);
   }, 86_400_000);
   recontrole.unref();
+  // PKI-05 : la chaîne publiée alimente l'inventaire ; chaque certificat sous son seuil (10 j site, 180 j autorité)
+  // est alerté UNE fois (INV-07). Un seul tour à la fois dans l'instance.
+  let tourEcheances: Promise<void> | undefined;
+  const surveillanceEcheances = (): void => {
+    if (tourEcheances !== undefined) return;
+    tourEcheances = (async () => {
+      if (chainePubliee !== undefined)
+        await transaction(pool, (c) => inscrireCertificats(c, lireChainePem(chainePubliee)));
+      await surveillerEcheances(pool, (config.horloge ?? (() => new Date()))(), (niveau, message, champs) => {
+        config.journal?.(niveau, message, champs);
+      });
+    })()
+      .catch((e: unknown) => {
+        config.journal?.('alerte', 'surveillance des échéances de certificats en échec (PKI-05)', {
+          nom: e instanceof Error ? e.name : '',
+        });
+      })
+      .finally(() => {
+        tourEcheances = undefined;
+      });
+  };
+  const echeances = setInterval(surveillanceEcheances, intervalles.echeancesMs ?? 3_600_000);
+  echeances.unref();
+  surveillanceEcheances();
   // ADM-06 : ancre hors site, comparaison base ↔ ancre et chaîne, chaque minute ; écart ou panne → alerte.
   const entrepot = dossier === undefined ? undefined : entrepotDossier(dossier);
   const ancrage = setInterval(() => {
@@ -598,6 +642,8 @@ export async function demarrer(
       arreterSeries();
       clearInterval(scellement);
       clearInterval(recontrole);
+      clearInterval(echeances);
+      await tourEcheances;
       clearInterval(ancrage);
       clearInterval(alertesSecours);
       clearInterval(collecteConnexions);

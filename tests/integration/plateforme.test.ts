@@ -10,16 +10,20 @@ import { executerSuivante } from '../../apps/api/src/domaine/taches.js';
 import { transaction } from '../../apps/api/src/donnees/base.js';
 import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
 import { VerificateurOidc } from '../../apps/api/src/http/oidc.js';
-import { executantsOrganisation, routesPlateforme } from '../../apps/api/src/http/serveur.js';
+import { creerServeur, executantsOrganisation, routesPlateforme } from '../../apps/api/src/http/serveur.js';
 import { autoriser, type Role } from '../../contracts/src/droits.js';
 import { banc, requete, type Banc } from './api-base.js';
+import { chaineEssai } from '../securite/pki-outils.js';
 import { autoriserExtensions, listeExtensions, signataire } from './liste-signee.js';
 
 const KC = inject('keycloakUrl');
 const suffixe = randomBytes(4).toString('hex');
 // DNS-01 (D34) : signataire de la liste des extensions de cet essai ; ses noms sont seuls autorisés à la création.
 const LISTE = signataire();
-const AUTORISEES = [`bni${suffixe}`, `recheck${suffixe}`, `audit${suffixe}`];
+const AUTORISEES = [`bni${suffixe}`, `recheck${suffixe}`, `audit${suffixe}`, `pki06${suffixe}`];
+// PKI-06 : chaîne publiée d'essai (éphémère) dont la contrainte de noms couvre les extensions créées ici, y compris
+// celles que DNS-02 doit refuser pour une autre raison (collision publique) : ces refus restent exercés.
+const CHAINE = chaineEssai([...AUTORISEES, `d34${suffixe}`, 'com', 'africa', 'localhost', 'internal']);
 const REALM = `plateforme-${suffixe}`;
 const AUTRE = `locataires-${suffixe}`;
 const AUDIENCE = 'souverain-api';
@@ -148,7 +152,7 @@ beforeAll(async () => {
     { issuer: `${KC}/realms/${REALM}`, realm: 'plateforme', audience: AUDIENCE },
     { issuer: `${KC}/realms/${AUTRE}`, realm: 'locataires', audience: AUDIENCE },
   ]);
-  b = await banc({ config: { oidc, clesConfiguration: LISTE.cles } });
+  b = await banc({ config: { oidc, clesConfiguration: LISTE.cles, chainePubliee: CHAINE.chaine } });
   await autoriserExtensions(b.pool, AUTORISEES, LISTE);
   for (const [login, roles] of [
     ['sa1', ['super_administrateur']],
@@ -174,6 +178,7 @@ beforeAll(async () => {
   obtenusLe = Date.now();
 }, 180_000);
 afterAll(async () => {
+  CHAINE.nettoyer();
   await b.fermer();
   await jetonAdmin();
   for (const r of [REALM, AUTRE]) await adminJson(`/${r}`, 'DELETE').catch(() => undefined);
@@ -291,6 +296,39 @@ describe('ADM-01 et E-32 — droits de la plateforme', () => {
       const r = await requete(b.serveur, m, url, { jeton: j(qui), ...(corps !== undefined ? { corps } : {}) });
       expect({ qui, m, url, statut: r.statut }).toEqual({ qui, m, url, statut });
     }
+  });
+
+  it('PKI-06 : la création d’une extension vérifie la contrainte de noms de la chaîne publiée (422 EXTENSION_CHAIN_REQUIRED)', async () => {
+    const creer = (serveur: Banc['serveur'], nom: string) =>
+      requete(serveur, 'POST', '/api/v1/extensions', { jeton: j('sa1'), corps: { nom } });
+    await b.viderDebit(); // seau de débit propre à cet essai (plusieurs requêtes du même principal)
+    const existe = async (nom: string): Promise<boolean> =>
+      (await b.pool.query('SELECT 1 FROM extensions WHERE nom = $1', [nom])).rowCount === 1;
+    // Extension couverte par la racine et l'intermédiaire de la chaîne publiée : créée.
+    const couverte = `pki06${suffixe}`;
+    expect(await creer(b.serveur, couverte)).toMatchObject({ statut: 201, corps: { nom: couverte, etat: 'ACTIVE' } });
+    // Hors contrainte : refusée, avec une raison par autorité fautive, et rien n'est créé.
+    const hors = `horscontrainte${suffixe}`;
+    const refus = await creer(b.serveur, hors);
+    expect(refus.statut).toBe(422);
+    expect(refus.corps['code']).toBe('EXTENSION_CHAIN_REQUIRED');
+    const details = refus.corps['erreurs'] as { code: string }[];
+    expect(details.length).toBeGreaterThanOrEqual(2);
+    expect(details.every((d) => d.code === 'NAME_CONSTRAINT')).toBe(true);
+    expect(await existe(hors)).toBe(false);
+    // Sans chaîne publiée configurée (absente ou vide) : refus, jamais de contournement.
+    const { chainePubliee, ...sansChaine } = b.config;
+    expect(chainePubliee).toBeDefined();
+    for (const config of [sansChaine, { ...sansChaine, chainePubliee: [] }]) {
+      const s = await creerServeur(config);
+      try {
+        const r = await creer(s, `bni${suffixe}`);
+        expect({ statut: r.statut, code: r.corps['code'] }).toEqual({ statut: 422, code: 'EXTENSION_CHAIN_REQUIRED' });
+      } finally {
+        await s.fermer();
+      }
+    }
+    await b.viderDebit();
   });
 
   it('DNS-01 (D34) : seule la dernière liste signée chargée autorise la création d’une extension', async () => {

@@ -55,3 +55,25 @@ export function construireVerificateurGo(): string {
   });
   return bin;
 }
+
+/**
+ * PKI-06 : chaîne publiée d'essai ÉPHÉMÈRE (racine + intermédiaire, tous deux contraints aux `extensions`), au format
+ * attendu par `ConfigApi.chainePubliee` (PEM public seulement, aucune clé). Le dossier — clés comprises — est supprimé
+ * par `nettoyer()` ; les clés ne sont jamais écrites dans le dépôt (ENG-10).
+ */
+export function chaineEssai(extensions: readonly string[]): { chaine: string[]; nettoyer: () => void } {
+  const a = ouvrirAtelier({ extensions });
+  try {
+    a.lancer('racine', ['racine']);
+    a.lancer('intermediaire', ['racine', 'inter']);
+    return {
+      chaine: [readFileSync(join(a.dossier, 'inter', 'chaine.pem'), 'utf8')],
+      nettoyer: () => {
+        a.nettoyer();
+      },
+    };
+  } catch (e) {
+    a.nettoyer();
+    throw e;
+  }
+}

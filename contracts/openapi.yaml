@@ -827,6 +827,11 @@ paths:
         DNS-02, DNS-17, D1 — super-administrateur seulement. Refus 422 EXTENSION_REFUSED : collision avec la
         racine publique d'Internet (instantané IANA versionné), nom à usage spécial ; 409 EXTENSION_EXISTS.
         D34 : 422 EXTENSION_NOT_AUTHORIZED si l'extension est absente de la dernière liste signée chargée.
+        PKI-06, E-18 : 422 EXTENSION_CHAIN_REQUIRED (détails : un élément par autorité fautive, code
+        NAME_CONSTRAINT) tant que la chaîne publiée active (SOUVERAIN_CHAINE_PUBLIEE : racine et intermédiaires)
+        n'a pas, pour CHAQUE autorité, une contrainte de noms conforme qui couvre l'extension : publier d'abord un
+        nouvel intermédiaire. Sans chaîne publiée configurée, la création est refusée de la même façon, dans tous
+        les profils (aucun contournement d'essai) ; la vérification précède les autres contrôles.
       parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
       requestBody:
         required: true
@@ -845,6 +850,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Extension' }
+        '422': { $ref: '#/components/responses/Probleme' }
         default: { $ref: '#/components/responses/Probleme' }
   /extensions/configuration:
     post:

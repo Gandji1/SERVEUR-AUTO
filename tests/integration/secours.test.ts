@@ -11,10 +11,14 @@ import { transaction } from '../../apps/api/src/donnees/base.js';
 import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
 import { VerificateurOidc } from '../../apps/api/src/http/oidc.js';
 import { banc, requete, type Banc } from './api-base.js';
+import { chaineEssai } from '../securite/pki-outils.js';
 import { autoriserExtensions, listeExtensions, signataire } from './liste-signee.js';
 
 const graine = Number(process.env['FC_SEED']);
 let b: Banc;
+// PKI-06 : l'extension créée avec le compte de secours doit être couverte par la chaîne publiée d'essai (éphémère).
+const NOM_SECOURS = `secours${randomBytes(3).toString('hex')}`;
+const CHAINE = chaineEssai([NOM_SECOURS]);
 const parts: string[] = [];
 const alertes: string[] = [];
 
@@ -22,6 +26,7 @@ beforeAll(async () => {
   // Keycloak « arrêté » : l'API n'a aucun vérificateur de jetons d'identité.
   b = await banc({
     config: {
+      chainePubliee: CHAINE.chaine,
       journal: (niveau, message) => {
         if (niveau === 'alerte') alertes.push(message);
       },
@@ -32,7 +37,10 @@ beforeAll(async () => {
     return Promise.resolve();
   });
 }, 120_000);
-afterAll(async () => b.fermer(), 60_000);
+afterAll(async () => {
+  CHAINE.nettoyer();
+  await b.fermer();
+}, 60_000);
 
 const activer = (p: string[]) =>
   requete(b.serveur, 'POST', '/api/v1/secours/activation', { corps: { parts: p }, cle: randomUUID() });
@@ -71,7 +79,7 @@ describe('SEC-07 et E-31 — activation sans fournisseur d’identité', () => {
     expect(duree).toBeGreaterThan(3_500_000);
     expect(duree).toBeLessThanOrEqual(3_600_000);
     expect(alertes.some((a) => a.includes('compte de secours ACTIVÉ'))).toBe(true);
-    const nom = `secours${randomBytes(3).toString('hex')}`;
+    const nom = NOM_SECOURS;
     // DNS-01 (D34) : ce banc n'a aucune clé de confiance ; la liste ne peut y être chargée par l'API (503)…
     const s = signataire();
     const contenu = listeExtensions([nom]);
