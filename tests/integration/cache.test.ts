@@ -300,8 +300,10 @@ describe('T2-09 — cache (DAT-17)', () => {
     const fichiers: string[] = [];
     const parcourir = (d: string): void => {
       for (const e of readdirSync(d, { withFileTypes: true })) {
-        if (e.isDirectory()) parcourir(join(d, e.name));
-        else if (e.name.endsWith('.ts')) fichiers.push(join(d, e.name));
+        // dist/ et node_modules/ sont des copies produites par la construction, pas du code de la plateforme.
+        if (e.isDirectory()) {
+          if (e.name !== 'dist' && e.name !== 'node_modules') parcourir(join(d, e.name));
+        } else if (e.name.endsWith('.ts')) fichiers.push(join(d, e.name));
       }
     };
     parcourir(racine);
