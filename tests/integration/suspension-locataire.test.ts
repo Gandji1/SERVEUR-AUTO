@@ -139,7 +139,7 @@ const reactiver = (org: string): Promise<void> =>
   });
 /** Empreinte de tout ce que la suspension ne doit pas toucher. */
 async function inventaire(org: string): Promise<unknown> {
-  const q = async (sql: string): Promise<unknown[]> => (await pool.query(sql, [org])).rows;
+  const q = async (sql: string): Promise<unknown[]> => (await pool.query<unknown>(sql, [org])).rows;
   return {
     deploiements: await q(
       'SELECT d.numero, d.image, d.etat FROM deploiements d JOIN applications a ON a.id = d.application_id WHERE a.organisation_id = $1 ORDER BY a.id, d.numero',
