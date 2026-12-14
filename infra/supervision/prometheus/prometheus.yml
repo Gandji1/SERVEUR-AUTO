@@ -1,0 +1,36 @@
+# Supervision principale (ADR-18, OBS-01, OBS-02). Les seuils sont ceux du TDR §17.1 ; ne pas les élargir sans ADR.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    region: region-1
+
+rule_files:
+  - /etc/prometheus/regles/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['sup-alertmanager:9093']
+
+scrape_configs:
+  # Nœuds : l'agent Alloy expose les métriques système (disque, mémoire). Injoignable plus de 60 s : alerte haute.
+  - job_name: noeuds
+    metrics_path: /api/v0/component/prometheus.exporter.unix.noeud/metrics
+    static_configs:
+      - targets: ['sup-noeud:12345']
+        labels: { ressource: noeud-1 }
+  # Sites : un contrôle toutes les 30 s ; 3 contrôles consécutifs en échec = site indisponible (TDR §17.1).
+  - job_name: sites
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    fallback_scrape_protocol: PrometheusText1.0.0 # le site d'essai (busybox) n'envoie pas d'en-tête Content-Type
+    static_configs:
+      - targets: ['sup-site-argent:80']
+        labels: { ressource: site-argent, classe: argent }
+      - targets: ['sup-site-bronze:80']
+        labels: { ressource: site-bronze, classe: bronze }
+  # La supervision se surveille aussi elle-même ; l'observateur extérieur (OBS-03) en est la preuve indépendante.
+  - job_name: supervision
+    static_configs:
+      - targets: ['localhost:9090', 'sup-alertmanager:9093']

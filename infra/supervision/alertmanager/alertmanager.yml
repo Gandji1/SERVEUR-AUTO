@@ -1,0 +1,20 @@
+# OBS-01 : toute alerte est affichée par Alertmanager (liste et API), avec cause probable, ressource, procédure.
+# OBS-02 : les alertes hautes et critiques sont AUSSI envoyées hors bande. Le courriel n'est pas un canal hors
+# bande tant que D7 est différé (E-24 §3) : le canal est la passerelle SMS des modems du socle (SVC-10), sur son
+# propre réseau, hors de la grappe.
+route:
+  receiver: tableau
+  group_by: [alertname, ressource]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+    - matchers: ['severity=~"haute|critique"']
+      receiver: hors-bande
+receivers:
+  - name: tableau # affichage seul : aucune intégration, l'alerte reste visible dans Alertmanager
+  - name: hors-bande
+    webhook_configs:
+      - url: http://sup-passerelle-sms:8080/alerte
+        send_resolved: true
+        max_alerts: 20

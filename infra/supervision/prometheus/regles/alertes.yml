@@ -1,0 +1,51 @@
+# Règles d'alerte versionnées (OBS-01). Chaque alerte porte : gravité, ressource, cause probable, procédure.
+# Seuils : TDR §17.1. Les alertes critiques renvoient à un guide testé (OBS-06, docs/exploitation/guides/).
+groups:
+  - name: noeuds-et-sites
+    rules:
+      - alert: NoeudInjoignable
+        expr: up{job="noeuds"} == 0
+        for: 1m # TDR §17.1 : « > 60 s »
+        labels: { severity: haute }
+        annotations:
+          resume: 'Le nœud {{ $labels.ressource }} ne répond plus aux contrôles depuis plus de 60 s.'
+          ressource: '{{ $labels.ressource }} ({{ $labels.instance }})'
+          cause_probable: 'Nœud arrêté, coupure d’énergie ou de liaison locale, agent de supervision tombé.'
+          procedure: docs/exploitation/guides/noeud-injoignable.md
+      - alert: SiteIndisponible
+        expr: up{job="sites"} == 0
+        # 3 contrôles consécutifs de 30 s : le premier échec rend l'alerte « en attente », elle part à 60 s.
+        for: 1m
+        labels: { severity: haute }
+        annotations:
+          resume: 'Le site {{ $labels.ressource }} (classe {{ $labels.classe }}) est indisponible.'
+          ressource: '{{ $labels.ressource }} ({{ $labels.instance }})'
+          cause_probable: 'Application arrêtée ou plantée, passerelle ou réseau de la région coupé.'
+          procedure: docs/exploitation/guides/site-indisponible.md
+  - name: disque
+    rules:
+      # Seuils 70 / 80 / 85 % (TDR §17.1, DAT-18). Une seule alerte à la fois par volume.
+      - alert: DisqueSeuil70
+        expr: 100 * (1 - node_filesystem_avail_bytes{job="noeuds"} / node_filesystem_size_bytes{job="noeuds"}) >= 70 < 80
+        labels: { severity: moyenne }
+        annotations:
+          resume: 'Disque à {{ $value | printf "%.0f" }} % sur {{ $labels.mountpoint }}.'
+          ressource: '{{ $labels.ressource }} {{ $labels.mountpoint }}'
+          cause_probable: 'Croissance des données ou des journaux, sauvegardes locales non purgées.'
+          procedure: docs/exploitation/guides/disque.md
+      - alert: DisqueSeuil80
+        expr: 100 * (1 - node_filesystem_avail_bytes{job="noeuds"} / node_filesystem_size_bytes{job="noeuds"}) >= 80 < 85
+        labels: { severity: haute }
+        annotations:
+          resume: 'Disque à {{ $value | printf "%.0f" }} % sur {{ $labels.mountpoint }} : nouvelles allocations bloquées.'
+          ressource: '{{ $labels.ressource }} {{ $labels.mountpoint }}'
+          cause_probable: 'Croissance des données ou des journaux, sauvegardes locales non purgées.'
+          procedure: docs/exploitation/guides/disque.md
+      - alert: DisqueSeuil85
+        expr: 100 * (1 - node_filesystem_avail_bytes{job="noeuds"} / node_filesystem_size_bytes{job="noeuds"}) >= 85
+        labels: { severity: critique }
+        annotations:
+          resume: 'Disque à {{ $value | printf "%.0f" }} % sur {{ $labels.mountpoint }} : procédure d’urgence.'
+          ressource: '{{ $labels.ressource }} {{ $labels.mountpoint }}'
+          cause_probable: 'Croissance des données ou des journaux, sauvegardes locales non purgées.'
+          procedure: docs/exploitation/guides/disque-critique.md
