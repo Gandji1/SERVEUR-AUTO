@@ -977,7 +977,7 @@ describe('T2-10 — SEC-11 : échec fermé, plateforme épargnée, politique hor
               '-l',
               'kubernetes.io/service-name=kyverno-svc',
               '-o',
-              'jsonpath={.items[*].endpoints}',
+              'jsonpath={.items[*].endpoints[*].addresses}',
             ),
           {
             timeout: 60_000,
@@ -985,7 +985,25 @@ describe('T2-10 — SEC-11 : échec fermé, plateforme épargnée, politique hor
           },
         )
         .toBe('');
-      // Le pod CONFORME du locataire est refusé : sans Kyverno, aucune vérification de signature n'est possible.
+      // Les réplicas sont tués net (sans arrêt propre : Kyverno ne retire alors pas ses webhooks) pour couper aussi les
+      // connexions déjà ouvertes par l'API ; leurs remplaçants ne reçoivent aucun trafic (service sans point d'accès).
+      kubectl(
+        '-n',
+        'kyverno',
+        'delete',
+        'pods',
+        '-l',
+        'app.kubernetes.io/component=admission-controller',
+        '--grace-period=0',
+        '--force',
+        '--wait=false',
+      );
+      // Le pod CONFORME (signé, donc admis par Kyverno quand il répond) du locataire est refusé : sans Kyverno, aucune
+      // vérification de signature n'est possible. Une connexion déjà ouverte par l'API vers un ancien réplica peut survivre
+      // un moment : on attend le premier refus, qui doit venir de l'appel du webhook et non d'une règle.
+      await expect
+        .poll(() => appliquer(podConforme('sans-kyverno'), true).statut, { timeout: 180_000, interval: 3000 })
+        .not.toBe(0);
       const refus = appliquer(podConforme('sans-kyverno'));
       expect(refus.statut, 'pod admis alors que Kyverno est injoignable').not.toBe(0);
       expect(refus.sortie).toMatch(/failed calling webhook|no endpoints/i);
@@ -1002,8 +1020,11 @@ describe('T2-10 — SEC-11 : échec fermé, plateforme épargnée, politique hor
     } finally {
       kubectl('-n', 'kyverno', 'patch', 'service', 'kyverno-svc', '--type', 'json', '-p', JSON.stringify(retrait));
     }
+    attendreKyverno();
     await attendreAdmission();
-    expect(appliquer(podConforme('apres-retour'), true).statut).toBe(0);
+    await expect
+      .poll(() => appliquer(podConforme('apres-retour'), true).statut, { timeout: 120_000, interval: 3000 })
+      .toBe(0);
   }, 600_000);
 
   it('SEC-11 : sans accès Internet (nœuds sans route vers l’extérieur), Kyverno redémarré refuse l’image non signée et admet la signée', async () => {

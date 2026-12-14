@@ -11,7 +11,7 @@ ne vérifie pas une signature cosign, or SEC-11 exige « toute image signée, re
 | Fichier | Rôle |
 |---|---|
 | `espace-locataire.yaml` | Modèle d'espace d'une application : compte de service, réseau fermé, quota, plage de limites |
-| `politique-locataires.yaml` | Deux `ClusterPolicy` Kyverno (échec fermé, `Enforce`) + les ConfigMap des registres admis et des clés cosign : SEC-11, APP-11, APP-13, APP-14, APP-15 |
+| `politique-locataires.yaml` | Une `ImageValidatingPolicy` (signatures cosign) et une `ValidatingPolicy` (CEL) Kyverno, en échec fermé (`Fail`, `Deny`), + les ConfigMap des registres admis et des clés cosign : SEC-11, APP-11, APP-13, APP-14, APP-15 |
 | `kyverno/` | Publication amont v1.20.0 figée par empreinte (`kyverno-1.20.0.yaml`) et `rendre.mjs`, qui produit le manifeste installé |
 | `simulation.sh` | Installe Kyverno sur la grappe simulée (images importées sur les nœuds, sans accès Internet) |
 | `classe-gvisor.yaml` | RuntimeClass `gvisor` (gestionnaire `runsc`) |
@@ -28,17 +28,25 @@ chiffré ni exception de politique ; seule l'autorité interne est de confiance 
 politiques ni les exceptions).
 
 Configuration posée par le plan de contrôle, jamais dans le dépôt : `kube-system/souverain-cles-cosign` (clés publiques
-ECDSA P-256 du MOA, bout à bout pour une rotation ; VIDE dans le dépôt, donc aucune image admise) et
+ECDSA P-256 du MOA, trois emplacements `cle-1` à `cle-3` pour une rotation ; VIDES dans le dépôt, donc aucune image admise) et
 `kube-system/souverain-registres-admis` (préfixe à « / » final : tout le dépôt dessous ; sans « / » : ce dépôt exact
 seulement). Format de signature : celui de `apps/api/src/domaine/signature-image.ts` (étiquette `sha256-<hex>.sig`).
 
 Prouvé par des essais exécutés sur une grappe k3d (voir les titres « SEC-11 » de `tests/grappe/admission.test.ts`) :
 image non signée, signée par une clé inconnue, signature d'une autre image : refusées ; signée par une clé de la
 configuration : admise ; rotation (deux clés) et configuration sans clé (rien n'est admis) ; image par étiquette,
-empreinte mal formée, registre hors écosystème, dépôt signé hors préfixes : refusés ; Kyverno injoignable : un pod de
-locataire est refusé et `kube-system` comme un espace ordinaire ne sont pas bloqués ; redémarrage de Kyverno sur des
+empreinte mal formée, registre hors écosystème, dépôt signé hors préfixes : refusés ; webhook enregistré mais injoignable
+(service sans point d'accès) : un pod de locataire est refusé, `kube-system` et un espace ordinaire ne sont pas bloqués ; redémarrage de Kyverno sur des
 nœuds sans route vers Internet ; un locataire administrateur de son espace ne peut modifier ni la politique, ni les clés,
 ni les registres, ni le webhook, ni créer d'exception.
+
+**Constat important (Kyverno 1.20.0, banc)** : Kyverno 1.20 n'accepte plus de créer des `ClusterPolicy` héritées
+(« removed execution of legacy kyverno.io policy types ») ; les politiques sont donc des types `policies.kyverno.io`.
+Autre constat : l'arrêt PROPRE de tous les réplicas du contrôleur d'admission (`scale --replicas=0`) fait retirer ses
+webhooks par Kyverno : l'admission est alors OUVERTE tant qu'il est arrêté. L'échec fermé vaut pour un webhook qui
+reste enregistré (plantage, réseau coupé, service sans point d'accès, essayé) ; l'arrêt propre relève d'un droit
+d'administration de la plateforme (RBAC : aucun locataire ne peut mettre à l'échelle ou modifier Kyverno, prouvé), à
+surveiller par une alerte (non faite) — à faire trancher par le MOA.
 
 Non vérifié :
 - **Zot réel de production** : l'essai emploie le Zot de `versions.lock` en TLS avec une autorité éphémère ; l'autorité
@@ -52,8 +60,7 @@ Non vérifié :
 - **Limite de la grappe d'essai** : 3 réplicas d'admission sur 4 nœuds ; la reprise sur perte d'un nœud n'est pas essayée.
 - Deux autres politiques natives (`admission-noeuds.yaml`, CLU-04 ; `identites-revoquees.yaml`, CLU-08) restent des
   ValidatingAdmissionPolicy : hors de ce ticket, à porter dans Kyverno si le MOA veut une seule technologie (INV-06).
-- `ClusterPolicy` est dépréciée par l'amont (v1.20.0) mais servie ; migration vers `ValidatingPolicy` / `ImageValidatingPolicy`
-  à prévoir avant la prochaine montée majeure (ADR, ENG-01).
+- Les politiques sont de type `policies.kyverno.io/v1` (v1 stable en 1.20.0) ; les `ClusterPolicy` héritées sont refusées par Kyverno 1.20.
 
 ## APP-12 — réseau fermé : prouvé par des connexions réelles
 
