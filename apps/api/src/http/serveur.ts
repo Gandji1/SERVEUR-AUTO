@@ -1714,7 +1714,6 @@ class ControleurMedias {
         ? {
             fractionne: {
               ouverture: e.fractionne.ouverture,
-              achevement: e.fractionne.achevement('{uploadId}'),
               taillePartie: e.fractionne.plan.taillePartie,
               nombreParties: e.fractionne.plan.nombre,
             },
@@ -1756,6 +1755,29 @@ class ControleurMedias {
       if (e instanceof RangeError) throw new ErreurMetier('PART_REFUSED', 422, e.message);
       throw e;
     }
+  }
+
+  @Post('applications/:applicationId/media/uploads/:reservationId/completion')
+  @HttpCode(200)
+  @Exige('applications:ecrire')
+  async achevement(
+    @Req() req: Requete,
+    @Param('applicationId') id: string,
+    @Param('reservationId') reservation: string,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    const m = this.medias();
+    const n = validerCorps('acheverEnvoiMedia', corps) as { identifiant: string };
+    const a = await this.application(req, id);
+    const res = await m.registre.lire(identifiant(reservation));
+    if (
+      res?.locataire !== a.locataire ||
+      res.application !== a.application ||
+      res.etat !== 'RESERVEE' ||
+      res.type === null
+    )
+      throw new ErreurMetier('NOT_FOUND', 404, 'ressource introuvable');
+    return { url: urlsFractionnees(m.portes(a).acces, res.id, res.type, res.octets).achevement(n.identifiant) };
   }
 
   @Post('applications/:applicationId/media/uploads/:reservationId/actions/promouvoir')

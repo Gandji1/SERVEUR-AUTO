@@ -253,6 +253,20 @@ describe('DAT-10, DAT-11, DAT-12 — routes HTTP des médias (serveur réel)', (
     });
     expect(ok.statut, JSON.stringify(ok.corps)).toBe(200);
     expect(new URL(String(ok.corps['url'])).searchParams.get('partNumber')).toBe('1');
+    // L'URL d'achèvement est signée pour l'envoi demandé, dans la quarantaine de CETTE réservation.
+    const fin = await requete(
+      b.serveur,
+      'POST',
+      `/api/v1/applications/${a.id}/media/uploads/${String(e.corps['reservation'])}/completion`,
+      {
+        jeton: l.jeton,
+        corps: { identifiant: 'ID' },
+      },
+    );
+    expect(fin.statut, JSON.stringify(fin.corps)).toBe(200);
+    const uf = new URL(String(fin.corps['url']));
+    expect(uf.searchParams.get('uploadId')).toBe('ID');
+    expect(uf.pathname).toBe(`/q-${a.technique}/q/${String(e.corps['reservation'])}`);
   });
 
   it('DAT-12 : quota du locataire appliqué sur la route (507) ; réservation abandonnée purgée par le tour périodique du serveur', async () => {

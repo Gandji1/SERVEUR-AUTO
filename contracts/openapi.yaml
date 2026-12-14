@@ -392,10 +392,9 @@ paths:
                   url: { type: string, description: PUT unique (absent si fractionné). }
                   fractionne:
                     type: object
-                    required: [ouverture, achevement, taillePartie, nombreParties]
+                    required: [ouverture, taillePartie, nombreParties]
                     properties:
                       ouverture: { type: string }
-                      achevement: { type: string }
                       taillePartie: { type: integer }
                       nombreParties: { type: integer }
         '404': { $ref: '#/components/responses/Probleme' }
@@ -442,6 +441,40 @@ paths:
                   url: { type: string }
         '404': { $ref: '#/components/responses/Probleme' }
         '422': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /applications/{applicationId}/media/uploads/{reservationId}/completion:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+      - name: reservationId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    post:
+      tags: [applications]
+      operationId: acheverEnvoiMedia
+      description: DAT-10 — URL d'achèvement de l'envoi fractionné `identifiant` de la réservation.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [identifiant]
+              properties:
+                identifiant: { type: string, minLength: 1, maxLength: 512 }
+      responses:
+        '200':
+          description: URL d'achèvement
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url]
+                properties:
+                  url: { type: string }
+        '404': { $ref: '#/components/responses/Probleme' }
         default: { $ref: '#/components/responses/Probleme' }
   /applications/{applicationId}/media/uploads/{reservationId}/actions/promouvoir:
     parameters:
