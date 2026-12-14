@@ -1,7 +1,8 @@
 # APP-09 : modèle technique « PHP avec MariaDB ». Le bloc `modele` décrit classe, ressources, services et sondes ; le bloc
 # `manifeste` est le manifeste de l'application d'exemple (APP-10), validé par contracts/souverain.schema.json.
-# L'empreinte de l'image d'exemple est un emplacement (zéros) : le banc construit l'image, la pousse au registre interne
-# et substitue son empreinte réelle avant le déploiement (tests/grappe/modeles-techniques.test.ts).
+# L'empreinte de l'image d'exemple est un emplacement (zéros) : le déploiement réel d'un modèle non statique (image construite,
+# poussée au registre interne, sauvegarde et restauration) n'est PAS vérifié par T2-13 ; seule la cohérence du manifeste, de la
+# capacité et du placement l'est (tests/sites/modeles.test.ts).
 # MariaDB complète (Galera) : déploiement du modèle prouvé sur le moteur ; branchement MariaDB réel hors de ce ticket (non vérifié).
 modele:
   id: php-mariadb

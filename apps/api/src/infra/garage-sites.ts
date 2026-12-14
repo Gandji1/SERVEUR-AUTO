@@ -81,7 +81,8 @@ export function sitesGarage(a: AccesSites): PorteSites & { depotDe(site: string)
       if (suite < 3) throw new Error('droits du site non propagés');
     },
     async deposer(site, chemin, octets, type) {
-      await (await depotDe(site)).deposer(chemin, octets, type);
+      // Copie exacte : un Buffer issu d'une archive est une vue sur toute l'archive (son `.buffer` serait l'archive entière).
+      await (await depotDe(site)).deposer(chemin, new Uint8Array(octets), type);
     },
     async lire(site, chemin) {
       return (await depotDe(site)).lire(chemin);

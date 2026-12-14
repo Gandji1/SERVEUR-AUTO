@@ -202,7 +202,7 @@ export async function sauvegarderSite(
   const zip = construireArchive(entrees);
   const sha256 = createHash('sha256').update(zip).digest('hex');
   const id = `${site}/${sha256}`;
-  await depot.deposer(`sauvegardes/${id}.zip`, zip, 'application/zip');
+  await depot.deposer(`sauvegardes/${id}.zip`, new Uint8Array(zip), 'application/zip');
   // Relecture : une sauvegarde n'est « faite » que si elle se relit à l'identique.
   const relu = await depot.lire(`sauvegardes/${id}.zip`);
   if (relu === null || createHash('sha256').update(relu).digest('hex') !== sha256)

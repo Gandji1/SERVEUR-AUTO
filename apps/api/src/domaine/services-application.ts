@@ -1,3 +1,5 @@
+import { CONCURRENCE_TRANSCODAGE } from './file-transcodage.js';
+
 /**
  * APP-07, §10.4 — catalogue des services offerts aux applications. Chaque service a des variables d'environnement
  * (le NOM des variables est un contrat stable), un quota (champ du manifeste, ou limite de la plateforme), une
@@ -62,7 +64,7 @@ export const SERVICES_APPLICATION: readonly ServiceApplication[] = [
     id: 'transcodage',
     titre: 'Transcodage (FFmpeg)',
     variables: ['MEDIA_API_URL', 'MEDIA_TOKEN'],
-    quotaPlateforme: `${String(CONCURRENCE_TRANSCODAGE_DEFAUT())} transcodages simultanés au plus pour toute la plateforme, priorité basse`,
+    quotaPlateforme: `${String(CONCURRENCE_TRANSCODAGE)} transcodages simultanés au plus pour toute la plateforme, priorité basse`,
     documentation: 'modeles/services/transcodage.md',
     exemple: 'modeles/services/exemples/transcodage.mjs',
   },
@@ -75,8 +77,3 @@ export const SERVICES_APPLICATION: readonly ServiceApplication[] = [
     exemple: 'modeles/services/exemples/courriel.mjs',
   },
 ];
-
-/** Concurrence maximale du transcodage (APP-07) : valeur de départ, à ajuster par les essais de charge. */
-function CONCURRENCE_TRANSCODAGE_DEFAUT(): number {
-  return 2;
-}

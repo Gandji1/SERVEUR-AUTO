@@ -3,7 +3,7 @@
  * bibliothèques, mesures d'audience). Analyse STATIQUE du HTML, du CSS et du JavaScript livrés : elle rend les
  * références qui désignent une autre origine que celle du site. Elle complète — sans la remplacer — la CSP stricte
  * posée par la passerelle (CSP_SITE_STATIQUE), qui est la garde à l'exécution ; l'analyse sert à refuser un modèle
- * AVANT sa livraison, et le test en navigateur (tests/securite/modeles-navigateur.test.ts) prouve le résultat.
+ * AVANT sa livraison, et le test en navigateur (tests/sites/navigateur.test.ts) prouve le résultat.
  *
  * Une référence est « extérieure » si elle porte un schéma (http:, https:, ftp:, ws:, wss:…) ou commence par « // ».
  * Les URL « data: », « blob: » et relatives sont de même origine. Un lien de navigation (<a href>) n'est pas une
