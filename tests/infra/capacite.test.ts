@@ -138,8 +138,15 @@ describe('CLU-10 — réservations, limites et quota par espace de noms', () => 
   });
 
   it('CLU-10 : la politique d’admission exige les limites de chaque conteneur', () => {
-    const texte = lire('infra/platform/admission/politique-locataires.yaml');
-    expect(texte).toContain("'cpu' in c.resources.limits && 'memory' in c.resources.limits");
+    // Admission par Kyverno (D39) : la règle refuse tout conteneur dont les limites de processeur ou de mémoire manquent.
+    const regle = docs('infra/platform/admission/politique-locataires.yaml')
+      .filter((d) => d['kind'] === 'ClusterPolicy')
+      .flatMap((d) => au<Doc[]>(d, 'spec.rules'))
+      .find((r) => r['name'] === 'limites-par-conteneur');
+    expect(regle, 'règle limites-par-conteneur absente').toBeDefined();
+    const cles = au<{ key: string }[]>(regle, 'validate.foreach.0.deny.conditions.any').map((c) => c.key);
+    expect(cles.some((k) => k.includes('element.resources.limits.cpu'))).toBe(true);
+    expect(cles.some((k) => k.includes('element.resources.limits.memory'))).toBe(true);
   });
 });
 

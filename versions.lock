@@ -176,6 +176,30 @@ version = v1.20.0
 image = ghcr.io/kyverno/kyverno
 empreinte = sha256:9de49c5416ea536f00a205527197ac048abdf32c5a75d633cd9afff8928f359d
 
+[kyverno-pre]
+adr = ADR-32
+version = v1.20.0
+image = ghcr.io/kyverno/kyvernopre
+empreinte = sha256:339067e083430e0c97007541bef9cfdbac89bee13f7228772c77ae8aead14b8b
+
+[kyverno-background]
+adr = ADR-32
+version = v1.20.0
+image = ghcr.io/kyverno/background-controller
+empreinte = sha256:c72df38320a48fc9de10f9d23d087a117853bb08207b7f60f6d1e8457fb3ddb7
+
+[kyverno-cleanup]
+adr = ADR-32
+version = v1.20.0
+image = ghcr.io/kyverno/cleanup-controller
+empreinte = sha256:0f9ce0c203561c52499e871a987ff987371f57385fcafe7af1a01dfd6db1feee
+
+[kyverno-reports]
+adr = ADR-32
+version = v1.20.0
+image = ghcr.io/kyverno/reports-controller
+empreinte = sha256:f54e3cc106fadb1a615d0ec11c42f741f51d3580a5f70dfbe7bd7ec58864ef03
+
 [falco]
 adr = ADR-33
 version = 0.45.2

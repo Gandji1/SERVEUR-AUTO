@@ -1,125 +1,284 @@
-# T2-10 — admission des charges d'un locataire (APP-11, APP-12, APP-13, APP-14, APP-15, SEC-11, corrigé par E-28).
+# T2-10 — admission des charges d'un locataire (APP-11, APP-13, APP-14, APP-15, SEC-11), par KYVERNO (ADR-32,
+# E-28, E-06 ; la décision D35, qui retenait la politique d’admission native de Kubernetes, est renversée par D39 : CEL ne vérifie
+# pas une signature cosign, et SEC-11 exige « toute image signée, refusée sinon »).
 #
 # E-28 : la politique est STRICTE ET SANS EXCEPTION sur les espaces de locataires. Elle est appliquée par
 # l'admission du plan de contrôle lui-même : aucune charge ne s'exécute dans un espace de locataire si elle
 # ne la respecte pas, quel que soit le manifeste déposé. Les espaces de la plateforme (Longhorn, Falco, CSI,
-# agent réseau) ont les mêmes règles avec une liste d'exceptions versionnée (exceptions.yaml).
+# agent réseau) auront les mêmes règles avec une liste d'exceptions versionnée (exceptions.yaml) : aucun n'est
+# encore déployé, et le webhook ne les couvre pas (kyverno et kube-system n'y passent jamais, E-28 §4).
 #
 # La politique s'applique aux espaces portant l'étiquette souverain.internal/locataire=true, posée par le
 # modèle espace-locataire.yaml — un nom d'espace ne suffirait pas, un locataire pourrait en choisir un autre.
+# Échec FERMÉ partout (spec.failurePolicy: Fail, validationFailureAction: Enforce) : Kyverno injoignable, liste
+# des registres ou clés absentes, vérification en erreur = charge refusée.
 #
-# Les registres admis sont une donnée de configuration (ConfigMap), réécrite par le plan de contrôle : la
-# liste n'est pas figée dans la politique, pour qu'un registre retiré le soit sans redéployer l'admission.
+# Les registres admis et les clés de signature sont des données de configuration (ConfigMap), réécrites par le
+# plan de contrôle : la liste n'est pas figée dans la politique, pour qu'un registre ou une clé retirés le soient
+# sans redéployer l'admission. Aucune clé PRIVÉE n'est jamais dans le dépôt.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: souverain-registres-admis
   namespace: kube-system
-  labels: { 'souverain.internal/role': registres-admis }
+  labels: { 'souverain.internal/role': registres-admis, 'cache.kyverno.io/enabled': 'true' }
 data:
-  # Un préfixe par clé. Le miroir interne de l'écosystème (Zot, OBS-07) et, en simulation, l'image de bac à
-  # sable figée. Aucun registre public : SEC-11 les refuse (E-28 §3, images d'amont re-signées à l'entrée).
+  # Un préfixe par clé. Une valeur qui se termine par « / » admet tout le dépôt dessous ; sans « / » final, elle
+  # désigne UN dépôt exact (l'image doit être « <valeur>@sha256:… »). Le miroir interne de l'écosystème (Zot,
+  # OBS-07) ; aucun registre public : SEC-11 les refuse (E-28 §3, images d'amont re-signées à l'entrée).
   miroir.interne: 'miroir.souverain.internal/'
-  bac-a-sable: 'docker.io/rancher/mirrored-pause'
 ---
-apiVersion: admissionregistration.k8s.io/v1
-kind: ValidatingAdmissionPolicy
-metadata: { name: souverain-charges-locataires }
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: souverain-cles-cosign
+  namespace: kube-system
+  labels: { 'souverain.internal/role': cles-cosign, 'cache.kyverno.io/enabled': 'true' }
+data:
+  # Clé publique ECDSA P-256 du MOA (PEM) ; plusieurs clés se mettent bout à bout (rotation). Posée par le plan
+  # de contrôle depuis la configuration du MOA (E-28 §3). VIDE ici : sans clé, AUCUNE image n'est admise.
+  cles: ''
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: souverain-signatures-images
+  annotations:
+    # Le pod est le point unique d'application : pas de règles dérivées sur les Deployment, Job, etc.
+    pod-policies.kyverno.io/autogen-controllers: none
+    policies.kyverno.io/title: SEC-11 — toute image est signée (cosign)
 spec:
   failurePolicy: Fail
-  paramKind: { apiVersion: v1, kind: ConfigMap }
-  matchConstraints:
-    resourceRules:
-      - apiGroups: ['']
-        apiVersions: [v1]
-        operations: [CREATE, UPDATE]
-        resources: [pods]
-  variables:
-    - name: conteneurs
-      expression: >-
-        object.spec.containers + object.spec.?initContainers.orValue([]) + object.spec.?ephemeralContainers.orValue([])
-    - name: prefixes
-      # CEL n'offre pas « .values() » sur une table : les préfixes sont lus clé par clé.
-      expression: 'params.?data.orValue({}).map(k, params.data[k])'
-  validations:
-    # SEC-11 : toute image est déployée PAR EMPREINTE. Une étiquette peut être déplacée, une empreinte non.
-    - expression: "variables.conteneurs.all(c, c.image.contains('@sha256:'))"
-      message: 'SEC-11 : chaque image doit être désignée par son empreinte (@sha256:…)'
-      reason: Forbidden
-    # SEC-11 : seuls les registres de l'écosystème. Un registre hors écosystème est refusé, pas signalé.
-    - expression: 'variables.conteneurs.all(c, variables.prefixes.exists(p, c.image.startsWith(p)))'
-      message: 'SEC-11 : image hors des registres de l’écosystème'
-      reason: Forbidden
+  validationFailureAction: Enforce
+  background: false
+  webhookTimeoutSeconds: 30
+  rules:
+    - name: signature-cosign
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              operations: [CREATE, UPDATE]
+              namespaceSelector: { matchLabels: { 'souverain.internal/locataire': 'true' } }
+      context:
+        - name: cles
+          configMap: { name: souverain-cles-cosign, namespace: kube-system }
+      verifyImages:
+        - imageReferences: ['*']
+          type: Cosign
+          required: true
+          mutateDigest: false
+          verifyDigest: true
+          attestors:
+            - count: 1
+              entries:
+                - keys:
+                    publicKeys: '{{ cles.data.cles }}'
+                    signatureAlgorithm: sha256
+                    # E-19, E-28 §3 : ni journal de transparence public (Rekor), ni certificat de transparence
+                    # (Fulcio) : seules les clés du MOA font foi, aucun appel à un service public.
+                    rekor: { ignoreTlog: true }
+                    ctlog: { ignoreSCT: true }
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: souverain-charges-locataires
+  annotations:
+    pod-policies.kyverno.io/autogen-controllers: none
+    policies.kyverno.io/title: SEC-11, APP-11, APP-13, APP-14, APP-15 — charges des locataires
+spec:
+  failurePolicy: Fail
+  validationFailureAction: Enforce
+  background: false
+  webhookTimeoutSeconds: 30
+  rules:
+    # SEC-11 : toute image est déployée PAR EMPREINTE (64 hexadécimaux exactement). Une étiquette peut être
+    # déplacée, une empreinte non.
+    - name: image-par-empreinte
+      match: &cible
+        any:
+          - resources:
+              kinds: [Pod]
+              operations: [CREATE, UPDATE]
+              namespaceSelector: { matchLabels: { 'souverain.internal/locataire': 'true' } }
+      validate:
+        message: 'SEC-11 : chaque image doit être désignée par son empreinte (@sha256:… de 64 hexadécimaux)'
+        foreach:
+          - list: &conteneurs "request.object.spec.[containers, initContainers || `[]`, ephemeralContainers || `[]`][]"
+            deny:
+              conditions:
+                all:
+                  - key: "{{ regex_match('^.+@sha256:[0-9a-f]{64}$', '{{ element.image }}') }}"
+                    operator: Equals
+                    value: false
+    # SEC-11 : seuls les registres de l'écosystème. Un registre hors écosystème est refusé, pas signalé. Un préfixe
+    # à « / » final admet le dépôt dessous ; sans « / », seul le dépôt exact (« <préfixe>@sha256:… ») est admis :
+    # « docker.io/rancher/mirrored-pause » n'admet donc pas « docker.io/rancher/mirrored-pause-evil ».
+    - name: registre-ecosysteme
+      match: *cible
+      context:
+        - name: registres
+          configMap: { name: souverain-registres-admis, namespace: kube-system }
+      validate:
+        message: 'SEC-11 : image hors des registres de l’écosystème'
+        foreach:
+          - list: *conteneurs
+            deny:
+              conditions:
+                all:
+                  - key: "{{ length(values(registres.data || `{}`)[?(ends_with(@, '/') && starts_with('{{ element.image }}', @)) || starts_with('{{ element.image }}', join('', [@, '@']))]) }}"
+                    operator: Equals
+                    value: 0
     # APP-13 : utilisateur non privilégié, aucune élévation, capacités retirées.
-    - expression: >-
-        variables.conteneurs.all(c, !c.?securityContext.privileged.orValue(false))
-      message: 'APP-13 : aucun conteneur privilégié'
-      reason: Forbidden
-    - expression: >-
-        variables.conteneurs.all(c, !c.?securityContext.allowPrivilegeEscalation.orValue(true))
-      message: 'APP-13 : allowPrivilegeEscalation doit être faux'
-      reason: Forbidden
-    - expression: >-
-        variables.conteneurs.all(c, c.?securityContext.capabilities.drop.orValue([]).exists(d, d == 'ALL'))
-      message: 'APP-13 : les capacités système doivent être retirées (drop: [ALL])'
-      reason: Forbidden
-    - expression: >-
-        object.spec.?securityContext.runAsNonRoot.orValue(false) ||
-        variables.conteneurs.all(c, c.?securityContext.runAsNonRoot.orValue(false))
-      message: 'APP-13 : l’exécution doit être non privilégiée (runAsNonRoot)'
-      reason: Forbidden
+    - name: aucun-conteneur-privilegie
+      match: *cible
+      validate:
+        message: 'APP-13 : aucun conteneur privilégié'
+        foreach:
+          - list: *conteneurs
+            deny:
+              conditions:
+                all:
+                  - key: '{{ element.securityContext.privileged || `false` }}'
+                    operator: Equals
+                    value: true
+    - name: pas-d-elevation
+      match: *cible
+      validate:
+        message: 'APP-13 : allowPrivilegeEscalation doit être faux'
+        foreach:
+          - list: *conteneurs
+            deny:
+              conditions:
+                all:
+                  - key: '{{ element.securityContext.allowPrivilegeEscalation }}'
+                    operator: NotEquals
+                    value: false
+    - name: capacites-retirees
+      match: *cible
+      validate:
+        message: 'APP-13 : les capacités système doivent être retirées (drop: [ALL])'
+        foreach:
+          - list: *conteneurs
+            deny:
+              conditions:
+                all:
+                  - key: "{{ contains(element.securityContext.capabilities.drop || `[]`, 'ALL') }}"
+                    operator: Equals
+                    value: false
+    # runAsNonRoot : posé au niveau du pod ou du conteneur ; un conteneur qui le met à faux l'emporte sur le pod.
+    - name: execution-non-privilegiee
+      match: *cible
+      validate:
+        message: 'APP-13 : l’exécution doit être non privilégiée (runAsNonRoot)'
+        foreach:
+          - list: *conteneurs
+            deny:
+              conditions:
+                any:
+                  - key: '{{ element.securityContext.runAsNonRoot }}'
+                    operator: Equals
+                    value: false
+                  - all:
+                      - key: '{{ request.object.spec.securityContext.runAsNonRoot || `false` }}'
+                        operator: NotEquals
+                        value: true
+                      - key: '{{ element.securityContext.runAsNonRoot || `false` }}'
+                        operator: NotEquals
+                        value: true
     # APP-13 : aucun montage de l'hôte, aucun partage de ses espaces de noms.
-    - expression: '!object.spec.?volumes.orValue([]).exists(v, has(v.hostPath))'
-      message: 'APP-13 : aucun montage de l’hôte (hostPath)'
-      reason: Forbidden
-    - expression: >-
-        !object.spec.?hostNetwork.orValue(false) && !object.spec.?hostPID.orValue(false) &&
-        !object.spec.?hostIPC.orValue(false)
-      message: 'APP-13 : aucun partage du réseau, des processus ou de la mémoire de l’hôte'
-      reason: Forbidden
+    - name: aucun-montage-hote
+      match: *cible
+      validate:
+        message: 'APP-13 : aucun montage de l’hôte (hostPath)'
+        deny:
+          conditions:
+            all:
+              - key: '{{ length(request.object.spec.volumes[?hostPath] || `[]`) }}'
+                operator: GreaterThan
+                value: 0
+    - name: aucun-partage-hote
+      match: *cible
+      validate:
+        message: 'APP-13 : aucun partage du réseau, des processus ou de la mémoire de l’hôte'
+        deny:
+          conditions:
+            any:
+              - key: '{{ request.object.spec.hostNetwork || `false` }}'
+                operator: Equals
+                value: true
+              - key: '{{ request.object.spec.hostPID || `false` }}'
+                operator: Equals
+                value: true
+              - key: '{{ request.object.spec.hostIPC || `false` }}'
+                operator: Equals
+                value: true
     # APP-11 : chaque application a SON compte de service ; le compte par défaut n'est pas le sien.
-    - expression: "object.spec.?serviceAccountName.orValue('default') != 'default'"
-      message: 'APP-11 : chaque application s’exécute sous son propre compte de service'
-      reason: Forbidden
+    - name: compte-de-service-propre
+      match: *cible
+      validate:
+        message: 'APP-11 : chaque application s’exécute sous son propre compte de service'
+        deny:
+          conditions:
+            all:
+              - key: "{{ request.object.spec.serviceAccountName || 'default' }}"
+                operator: Equals
+                value: default
     # APP-15 : des limites de processeur et de mémoire sur chaque conteneur ; une application saturée ne
     # dégrade pas les autres. Les quotas d'espace (ResourceQuota) les complètent, ils ne les remplacent pas :
     # sans limite par conteneur, un seul pod consommerait tout le quota.
-    - expression: >-
-        variables.conteneurs.all(c, has(c.resources) && has(c.resources.limits) &&
-          'cpu' in c.resources.limits && 'memory' in c.resources.limits)
-      message: 'APP-15 : chaque conteneur déclare ses limites de processeur et de mémoire'
-      reason: Forbidden
-    # APP-15 : débit de sortie déclaré et plafonné par pod. Le greffon « bandwidth » du réseau de pods le
-    # traduit en limitation de débit (prouvé par l'essai) ; sans l'annotation, un pod saturerait la liaison du nœud.
-    # Le plafond (100M, en bit/s) est PROVISOIRE : valeur à faire trancher par le MOA (README, ENG-11).
-    - expression: >-
-        object.metadata.?annotations[?'kubernetes.io/egress-bandwidth'].hasValue() &&
-        isQuantity(object.metadata.annotations['kubernetes.io/egress-bandwidth']) &&
-        quantity(object.metadata.annotations['kubernetes.io/egress-bandwidth']).compareTo(quantity('100M')) <= 0
-      message: 'APP-15 : chaque pod déclare son débit de sortie (annotation kubernetes.io/egress-bandwidth, au plus 100M)'
-      reason: Forbidden
+    - name: limites-par-conteneur
+      match: *cible
+      validate:
+        message: 'APP-15 : chaque conteneur déclare ses limites de processeur et de mémoire'
+        foreach:
+          - list: *conteneurs
+            deny:
+              conditions:
+                any:
+                  - key: "{{ element.resources.limits.cpu || '' }}"
+                    operator: Equals
+                    value: ''
+                  - key: "{{ element.resources.limits.memory || '' }}"
+                    operator: Equals
+                    value: ''
+    # APP-15 : débit de sortie déclaré et plafonné par pod (100M, en bit/s : PROVISOIRE, à faire trancher par le MOA,
+    # README, ENG-11). Absent, illisible (pas une quantité Kubernetes) ou au-delà du plafond : refusé.
+    - name: debit-de-sortie
+      match: *cible
+      context:
+        - name: debit
+          variable:
+            jmesPath: "request.object.metadata.annotations.\"kubernetes.io/egress-bandwidth\" || ''"
+      validate:
+        message: 'APP-15 : chaque pod déclare son débit de sortie (annotation kubernetes.io/egress-bandwidth, au plus 100M)'
+        deny:
+          conditions:
+            any:
+              - key: "{{ regex_match('^[0-9]+([.][0-9]+)?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E|m|n|u)?$', '{{ debit }}') }}"
+                operator: Equals
+                value: false
+              - key: '{{ debit }}'
+                operator: GreaterThan
+                value: 100M
     # APP-14 : le code non vérifié ne s'exécute QUE sous la classe gVisor. L'étiquette est posée par le moteur de
-    # déploiement (T2-11) ; un pod qui la porte sans la classe est refusé, et il ne peut pas la retirer sans que
-    # le moteur le sache. Le cas d'un pod SANS étiquette est une décision du MOA (README).
-    - expression: >-
-        object.metadata.?labels[?'souverain.internal/code'].orValue('') != 'non-verifie' ||
-        object.spec.?runtimeClassName.orValue('') == 'gvisor'
-      message: 'APP-14 : le code non vérifié (souverain.internal/code=non-verifie) exige runtimeClassName gvisor'
-      reason: Forbidden
----
-apiVersion: admissionregistration.k8s.io/v1
-kind: ValidatingAdmissionPolicyBinding
-metadata: { name: souverain-charges-locataires }
-spec:
-  policyName: souverain-charges-locataires
-  validationActions: [Deny]
-  paramRef:
-    name: souverain-registres-admis
-    namespace: kube-system
-    # Sans la liste, aucune image ne serait admise : la politique échouerait FERMÉ, ce qui arrêterait les
-    # locataires. Le choix est délibéré et l'inverse de celui de la liste de révocation (CLU-08), où
-    # l'absence de liste ne doit rien refuser.
-    parameterNotFoundAction: Deny
-  matchResources:
-    namespaceSelector:
-      matchLabels: { 'souverain.internal/locataire': 'true' }
+    # déploiement (T2-11) ; un pod qui la porte sans la classe est refusé. Le cas d'un pod SANS étiquette est une
+    # décision du MOA (README).
+    - name: code-non-verifie-sous-gvisor
+      match: *cible
+      context:
+        - name: code
+          variable:
+            jmesPath: "request.object.metadata.labels.\"souverain.internal/code\" || ''"
+      validate:
+        message: 'APP-14 : le code non vérifié (souverain.internal/code=non-verifie) exige runtimeClassName gvisor'
+        deny:
+          conditions:
+            all:
+              - key: '{{ code }}'
+                operator: Equals
+                value: non-verifie
+              - key: "{{ request.object.spec.runtimeClassName || '' }}"
+                operator: NotEquals
+                value: gvisor

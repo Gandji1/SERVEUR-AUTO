@@ -4,8 +4,10 @@
  * connexions réellement tentées (refusées, et une déclarée qui aboutit). APP-13 : profil restreint. APP-14 : règle
  * d'admission de la classe gVisor (l'isolation elle-même n'est pas prouvée ici). APP-15 : limites et quotas,
  * processus, processeur, mémoire et débit mesurés, et une application qui sature ne dégrade pas son voisin.
- * SEC-11 (E-28) : image par empreinte, registre de l'écosystème, ni privilège ni montage de l'hôte — refusés dans
- * un espace de locataire.
+ * SEC-11 (E-28, ADR-32) : par KYVERNO, installé sur la grappe d'essai (infra/platform/admission/simulation.sh) en échec
+ * fermé — image signée (cosign, clés du MOA, registre interne Zot en TLS), par empreinte, registre de l'écosystème, ni
+ * privilège ni montage de l'hôte : refusés dans un espace de locataire. Grappe : SOUVERAIN_GRAPPE (défaut : la grappe
+ * d'essai partagée) ; les clés de signature et l'autorité du registre sont ÉPHÉMÈRES (aucune clé du MOA).
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -14,22 +16,33 @@ import { join } from 'node:path';
 import { setTimeout as attente } from 'node:timers/promises';
 import { parse } from 'yaml';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { cleEphemere } from '../integration/outils/registre-essai.js';
+import { attendreZotTls, demarrerZotTls, pousserImage, signerImageTls, type ZotTls } from './outils/registre-tls.js';
 
 const R = new URL('../../', import.meta.url).pathname;
-const NOM = 'souverain-grappe-essai';
-/** Image admise dans la simulation : celle du bac à sable, présente sur les nœuds et figée par empreinte. */
-const IMAGE_PAUSE = 'docker.io/rancher/mirrored-pause';
+const NOM = process.env['SOUVERAIN_GRAPPE'] ?? 'souverain-grappe-essai';
+/** Registre interne d'essai (Zot, TLS) : son nom est celui de son conteneur, sur le réseau Docker de la grappe. */
+const ZOT_NOM = `${NOM}-zot-adm`;
+const REGISTRE = `${ZOT_NOM}:5000`;
+/** Images d'essai : bac à sable et image à interpréteur et `nc` (sondes réseau, charges de saturation), poussées au Zot et SIGNÉES. */
+const IMAGE_PAUSE = `${REGISTRE}/pause`;
+const IMAGE_SONDE = `${REGISTRE}/busybox`;
+const PAUSE_MIROIR = 'mirror.gcr.io/rancher/mirrored-pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4';
+const BUSYBOX_MIROIR = 'mirror.gcr.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec';
 let empreintePause = '';
-/** Image d'essai à interpréteur et `nc` (sondes réseau, charges de saturation) : importée sur les nœuds par simulation.sh. */
-const IMAGE_SONDE = 'docker.io/library/busybox';
 let empreinteSonde = '';
+let zot: ZotTls;
+/** Clés d'essai : A (celle de la configuration), B (seconde clé, rotation), I (inconnue du MOA). */
+const cleA = cleEphemere();
+const cleB = cleEphemere();
+const cleInconnue = cleEphemere();
 const APP = `e${randomBytes(3).toString('hex')}`;
 const NS = `t-${APP}`;
 /** Second locataire (voisin) et espace témoin, hors politique, qui prouve que les cibles sondées sont joignables. */
 const APP2 = `e${randomBytes(3).toString('hex')}`;
 const NS2 = `t-${APP2}`;
 const NS_TEMOIN = `temoin-${APP}`;
-const EXTERIEUR = `souverain-ext-${APP}`;
+const EXTERIEUR = `${NOM}-ext-${APP}`;
 const NOEUD_VOISINS = `k3d-${NOM}-agent-0`;
 
 const docker = (...a: string[]): string =>
@@ -195,93 +208,97 @@ const argKubeletReference = (fichier: string, nom: string): string => {
   return (a ?? '').slice(nom.length + 1);
 };
 
-/** Empreinte d'une image présente sur TOUS les nœuds ; le nom par empreinte y est créé (les nœuds n'atteignent aucun registre). */
-const releverEmpreinte = (noeuds: string[], ref: string, tag: string): string => {
-  const e = noeuds.map(
-    (n) =>
-      docker('exec', n, 'ctr', '-n', 'k8s.io', 'images', 'ls', `name==${ref}:${tag}`)
-        .split('\n')
-        .slice(1)
-        .map((l) => l.split(/\s+/)[2] ?? '')
-        .find((d) => d.startsWith('sha256:')) ?? '',
-  );
-  expect(new Set(e).size, `les nœuds ne portent pas la même empreinte pour ${ref}`).toBe(1);
-  const d = e[0] ?? '';
-  expect(d).toMatch(/^sha256:[0-9a-f]{64}$/);
-  for (const n of noeuds) {
-    docker('exec', n, 'ctr', '-n', 'k8s.io', 'images', 'tag', '--force', `${ref}:${tag}`, `${ref}@${d}`);
-    docker('exec', n, 'crictl', 'inspecti', `${ref}@${d}`);
+const NOEUDS = ['server-0', 'server-1', 'server-2', 'agent-0'].map((n) => `k3d-${NOM}-${n}`);
+
+/** Importe sur chaque nœud (qui n'atteint aucun registre) l'image poussée au Zot, sous son nom PAR EMPREINTE. */
+const importerSurNoeuds = (source: string, depot: string, empreinte: string): void => {
+  const nom = `${REGISTRE}/${depot}`;
+  for (const n of NOEUDS) {
+    if (spawnSync('docker', ['exec', n, 'crictl', 'inspecti', `${nom}@${empreinte}`]).status === 0) continue;
+    const r = spawnSync('bash', ['-c', `docker save ${source} | docker exec -i ${n} ctr -n k8s.io images import --digests -`], {
+      encoding: 'utf8',
+    });
+    expect(r.status, `import de ${source} sur ${n} : ${r.stderr}`).toBe(0);
+    const src = docker('exec', n, 'ctr', '-n', 'k8s.io', 'images', 'ls')
+      .split('\n')
+      .map((l) => l.split(/\s+/))
+      .find((c) => c[2] === empreinte)?.[0];
+    expect(src, `${n} : aucune image importée ne porte l’empreinte ${empreinte}`).toBeTruthy();
+    docker('exec', n, 'ctr', '-n', 'k8s.io', 'images', 'tag', '--force', src ?? '', `${nom}@${empreinte}`);
+    docker('exec', n, 'crictl', 'inspecti', `${nom}@${empreinte}`);
   }
-  return d;
+};
+const clesPem = (...cles: { publique: string }[]): string => cles.map((c) => c.publique).join('');
+/** Pose les clés publiques du MOA (configuration lue par la politique) ; rien d'autre n'est touché. */
+const poserCles = (pem: string): void => {
+  kubectl('-n', 'kube-system', 'patch', 'configmap', 'souverain-cles-cosign', '--type', 'merge', '-p', JSON.stringify({ data: { cles: pem } }));
+};
+const poserRegistres = (data: Record<string, string>): void => {
+  kubectl('-n', 'kube-system', 'patch', 'configmap', 'souverain-registres-admis', '--type', 'json', '-p', JSON.stringify([{ op: 'replace', path: '/data', value: data }]));
+};
+const attendreAdmission = async (): Promise<void> => {
+  // Le webhook est prêt quand une image non signée est refusée ET qu'un pod conforme est admis.
+  await expect
+    .poll(
+      () => {
+        const r = appliquer(podConforme('attente-nonsigne').replace(`@${empreintePause}`, `@sha256:${'0'.repeat(64)}`), true);
+        return r.statut !== 0 && /souverain-/.test(r.sortie);
+      },
+      { timeout: 240_000, interval: 3000 },
+    )
+    .toBe(true);
+};
+const attendreKyverno = (): void => {
+  for (const d of ['kyverno-admission-controller', 'kyverno-background-controller', 'kyverno-reports-controller'])
+    kubectl('-n', 'kyverno', 'rollout', 'status', `deployment/${d}`, '--timeout=300s');
 };
 
-beforeAll(() => {
+beforeAll(async () => {
   execFileSync(join(R, 'infra/grappe/simulation.sh'), ['creer'], { stdio: 'ignore', timeout: 900_000 });
-  // L'empreinte de l'image du bac à sable est relevée SUR LES NŒUDS : c'est elle que l'admission exigera.
-  // Et le nom par empreinte y est créé, sinon le nœud, qui n'atteint aucun registre, tenterait un
-  // téléchargement (même constat que pour CloudNativePG, CLU-18).
-  const noeuds = ['server-0', 'server-1', 'server-2', 'agent-0'].map((n) => `k3d-${NOM}-${n}`);
-  const empreintes = noeuds.map(
-    (n) =>
-      docker('exec', n, 'ctr', '-n', 'k8s.io', 'images', 'ls', `name==${IMAGE_PAUSE}:3.10.2`)
-        .split('\n')
-        .slice(1)
-        .map((l) => l.split(/\s+/)[2] ?? '')
-        .find((d) => d.startsWith('sha256:')) ?? '',
-  );
-  expect(new Set(empreintes).size, 'les nœuds ne portent pas la même empreinte').toBe(1);
-  empreintePause = empreintes[0] ?? '';
-  expect(empreintePause).toMatch(/^sha256:[0-9a-f]{64}$/);
-  for (const n of noeuds) {
-    docker(
-      'exec',
-      n,
-      'ctr',
-      '-n',
-      'k8s.io',
-      'images',
-      'tag',
-      '--force',
-      `${IMAGE_PAUSE}:3.10.2`,
-      `${IMAGE_PAUSE}@${empreintePause}`,
-    );
-    docker('exec', n, 'crictl', 'inspecti', `${IMAGE_PAUSE}@${empreintePause}`);
+  // SEC-11 : Kyverno (ADR-32), images figées par empreinte, importées sur les nœuds (aucun accès Internet côté grappe).
+  execFileSync(join(R, 'infra/platform/admission/simulation.sh'), ['installer'], { stdio: 'inherit', timeout: 900_000 });
+  // Registre interne d'essai en TLS ; Kyverno ne fait confiance qu'à SON autorité (ConfigMap kyverno/souverain-ca-interne).
+  zot = demarrerZotTls(ZOT_NOM, `k3d-${NOM}`);
+  await attendreZotTls(zot);
+  const dejaCa = kubectl('-n', 'kyverno', 'get', 'configmap', 'souverain-ca-interne', '-o', 'jsonpath={.data.ca\\.crt}');
+  if (dejaCa !== zot.ca.trim()) {
+    kubectl('-n', 'kyverno', 'patch', 'configmap', 'souverain-ca-interne', '--type', 'merge', '-p', JSON.stringify({ data: { 'ca.crt': zot.ca } }));
+    // La racine est lue au premier usage : les contrôleurs repartent pour la prendre en compte.
+    kubectl('-n', 'kyverno', 'rollout', 'restart', 'deployment/kyverno-admission-controller', 'deployment/kyverno-reports-controller');
   }
+  attendreKyverno();
+  // Images d'essai : poussées au Zot, SIGNÉES par la clé A, importées sur les nœuds par empreinte.
+  const pousser = async (miroir: string, depot: string): Promise<string> => {
+    execFileSync('docker', ['pull', '-q', miroir]);
+    const d = pousserImage(zot, miroir, depot, 'essai');
+    await signerImageTls(zot, depot, d, cleA.privee);
+    importerSurNoeuds(miroir, depot, d);
+    return d;
+  };
+  empreintePause = await pousser(PAUSE_MIROIR, 'pause');
+  empreinteSonde = await pousser(BUSYBOX_MIROIR, 'busybox');
+  expect(empreintePause).toMatch(/^sha256:[0-9a-f]{64}$/);
 
   const politique = readFileSync(join(R, 'infra/platform/admission/politique-locataires.yaml'), 'utf8');
   expect(appliquer(politique).statut, 'la politique d’admission n’a pas pu être appliquée').toBe(0);
-  const modele = readFileSync(join(R, 'infra/platform/admission/espace-locataire.yaml'), 'utf8').replaceAll(
-    '@APP@',
-    APP,
-  );
+  // Configuration posée par le plan de contrôle : les clés du MOA (ici éphémères) et le registre interne d'essai.
+  poserCles(clesPem(cleA));
+  poserRegistres({ 'miroir.interne': 'miroir.souverain.internal/', 'zot-essai': `${REGISTRE}/` });
+  const modele = readFileSync(join(R, 'infra/platform/admission/espace-locataire.yaml'), 'utf8').replaceAll('@APP@', APP);
   expect(appliquer(modele).statut, 'l’espace du locataire n’a pas pu être créé').toBe(0);
-  // Le registre admis déclare le préfixe de l'image de bac à sable : sans lui, rien ne serait admis.
-  kubectl(
-    '-n',
-    'kube-system',
-    'patch',
-    'configmap',
-    'souverain-registres-admis',
-    '--type',
-    'merge',
-    '-p',
-    `{"data":{"bac-a-sable":"${IMAGE_PAUSE}","sonde":"${IMAGE_SONDE}"}}`,
-  );
   // APP-14 : la classe d'exécution gVisor est déclarée.
   expect(
     appliquer(readFileSync(join(R, 'infra/platform/admission/classe-gvisor.yaml'), 'utf8')).statut,
     'la classe gVisor n’a pas pu être déclarée',
   ).toBe(0);
-  empreinteSonde = releverEmpreinte(noeuds, IMAGE_SONDE, '1.37.0');
-  // Second locataire (le voisin) ; espace témoin, hors politique (aucune NetworkPolicy), qui joue le rôle de
-  // « réseau ouvert » pour prouver que les cibles des sondes sont joignables quand rien ne les ferme.
+  await attendreAdmission();
+  // Second locataire (le voisin) ; espace témoin, hors politique, qui prouve que les cibles des sondes sont joignables.
   expect(appliquer(modele.replaceAll(APP, APP2)).statut, 'le second espace n’a pas pu être créé').toBe(0);
   kubectl('create', 'namespace', NS_TEMOIN);
-  // « Internet » de la simulation : un hôte hors de la grappe, sur le réseau Docker des nœuds (les nœuds n'ont
-  // pas d'accès Internet dans ce banc ; un hôte extérieur joignable est ce qui rend la sonde significative).
+  // « Internet » de la simulation : un hôte hors de la grappe, sur le réseau Docker des nœuds.
   docker('rm', '-f', EXTERIEUR);
-  docker('run', '-d', '--name', EXTERIEUR, '--network', `k3d-${NOM}`, `${IMAGE_SONDE}:1.37.0`, 'sh', '-c', ECOUTEUR);
-}, 1_200_000);
+  docker('run', '-d', '--name', EXTERIEUR, '--network', `k3d-${NOM}`, BUSYBOX_MIROIR, 'sh', '-c', ECOUTEUR);
+}, 1_800_000);
 
 afterAll(() => {
   try {
@@ -291,6 +308,7 @@ afterAll(() => {
   }
   try {
     docker('rm', '-f', EXTERIEUR);
+    zot.arreter();
   } catch {
     /* Docker indisponible */
   }
@@ -309,9 +327,14 @@ describe('T2-10 — isolement et admission', () => {
   }, 300_000);
 
   it('SEC-11 : une image désignée par son étiquette, et non par son empreinte, est refusée', () => {
-    const r = appliquer(podConforme('etiquette').replace(`${IMAGE_PAUSE}@${empreintePause}`, `${IMAGE_PAUSE}:3.10.2`));
+    const r = appliquer(podConforme('etiquette').replace(`${IMAGE_PAUSE}@${empreintePause}`, `${IMAGE_PAUSE}:essai`));
     expect(r.statut, 'une image sans empreinte a été admise').not.toBe(0);
     expect(r.sortie).toContain('empreinte');
+    // Une empreinte tronquée ou mal formée n'est pas une empreinte.
+    for (const mauvaise of [`@sha256:${empreintePause.slice(7, 20)}`, `@sha256:${'Z'.repeat(64)}`, `@sha256:${empreintePause.slice(7)}0`]) {
+      const m = appliquer(podConforme('mal-formee').replace(`@${empreintePause}`, mauvaise), true);
+      expect(m.statut, `empreinte « ${mauvaise} » admise`).not.toBe(0);
+    }
   });
 
   it('SEC-11 : une image d’un registre hors écosystème est refusée', () => {
@@ -320,10 +343,81 @@ describe('T2-10 — isolement et admission', () => {
         `${IMAGE_PAUSE}@${empreintePause}`,
         `registry.example.com/x@${empreintePause}`,
       ),
+      true,
     );
     expect(r.statut, 'une image hors écosystème a été admise').not.toBe(0);
-    expect(r.sortie).toContain('écosystème');
   });
+
+  it('SEC-11 : une image SIGNÉE mais d’un dépôt hors des préfixes admis est refusée par la règle des registres ; un préfixe sans « / » ne vaut que pour son dépôt exact', async () => {
+    // Le même contenu, signé, sous un autre dépôt du même Zot : la signature est valable, le dépôt n'est pas admis.
+    const d = pousserImage(zot, PAUSE_MIROIR, 'autre/pause', 'essai');
+    await signerImageTls(zot, 'autre/pause', d, cleA.privee);
+    importerSurNoeuds(PAUSE_MIROIR, 'autre/pause', d);
+    const autre = podConforme('autre-depot').replace(`${IMAGE_PAUSE}@${empreintePause}`, `${REGISTRE}/autre/pause@${d}`);
+    expect(appliquer(autre, true).statut, 'le dépôt est sous le préfixe admis').toBe(0);
+    const precedent = JSON.parse(kubectl('-n', 'kube-system', 'get', 'configmap', 'souverain-registres-admis', '-o', 'json')) as {
+      data: Record<string, string>;
+    };
+    try {
+      // Préfixe SANS « / » : seul le dépôt exact « …/pause » est admis, ni « …/pause-x », ni « …/autre/pause ».
+      poserRegistres({ exact: `${REGISTRE}/pause` });
+      await expect
+        .poll(() => appliquer(autre, true).statut, { timeout: 60_000, interval: 2000 })
+        .not.toBe(0);
+      const r = appliquer(autre, true);
+      expect(r.sortie).toContain('écosystème');
+      expect(appliquer(podConforme('exact'), true).statut, 'le dépôt exact a été refusé').toBe(0);
+      const voisin = podConforme('voisin-prefixe').replace(`${IMAGE_PAUSE}@`, `${IMAGE_PAUSE}-x@`);
+      const v = appliquer(voisin, true);
+      expect(v.statut, 'un dépôt dont le nom commence comme le préfixe a été admis').not.toBe(0);
+      // Aucun registre configuré : rien n'est admis (échec fermé).
+      poserRegistres({});
+      await expect.poll(() => appliquer(podConforme('aucun-registre'), true).statut, { timeout: 60_000, interval: 2000 }).not.toBe(0);
+    } finally {
+      poserRegistres(precedent.data);
+    }
+    await expect.poll(() => appliquer(podConforme('retabli'), true).statut, { timeout: 60_000, interval: 2000 }).toBe(0);
+  }, 300_000);
+
+  it('SEC-11 : une image NON SIGNÉE, signée par une clé inconnue, ou dont la signature désigne une autre image, est refusée', async () => {
+    // Même contenu, trois dépôts : non signé, signé par une clé inconnue du MOA, signature d'une autre image.
+    const cas: [string, (d: string, depot: string) => Promise<void>][] = [
+      ['non-signe', async () => Promise.resolve()],
+      ['cle-inconnue', (d, depot) => signerImageTls(zot, depot, d, cleInconnue.privee)],
+      ['autre-image', (d, depot) => signerImageTls(zot, depot, d, cleA.privee, { chargePour: empreinteSonde })],
+    ];
+    for (const [quoi, signer] of cas) {
+      const depot = `essai-${quoi}`;
+      const d = pousserImage(zot, PAUSE_MIROIR, depot, 'essai');
+      await signer(d, depot);
+      importerSurNoeuds(PAUSE_MIROIR, depot, d);
+      poserRegistres({ 'zot-essai': `${REGISTRE}/` });
+      const r = appliquer(podConforme(quoi).replace(`${IMAGE_PAUSE}@${empreintePause}`, `${REGISTRE}/${depot}@${d}`));
+      expect(r.statut, `${quoi} : image admise`).not.toBe(0);
+      expect(r.sortie, quoi).toContain('souverain-signatures-images');
+    }
+  }, 300_000);
+
+  it('SEC-11 : la rotation des clés — une image signée par la seconde clé configurée est admise, retirée de la configuration elle ne l’est plus ; sans aucune clé, rien n’est admis', async () => {
+    const depot = 'rotation';
+    const d = pousserImage(zot, PAUSE_MIROIR, depot, 'essai');
+    await signerImageTls(zot, depot, d, cleB.privee);
+    importerSurNoeuds(PAUSE_MIROIR, depot, d);
+    const pod = podConforme('rotation').replace(`${IMAGE_PAUSE}@${empreintePause}`, `${REGISTRE}/${depot}@${d}`);
+    try {
+      expect(appliquer(pod, true).statut, 'signée par une clé non configurée : admise').not.toBe(0);
+      poserCles(clesPem(cleA, cleB));
+      await expect.poll(() => appliquer(pod, true).statut, { timeout: 90_000, interval: 3000 }).toBe(0);
+      // L'ancienne clé reste valable pendant la rotation.
+      expect(appliquer(podConforme('ancienne'), true).statut, 'la clé A n’est plus acceptée').toBe(0);
+      poserCles('');
+      await expect.poll(() => appliquer(podConforme('sans-cle'), true).statut, { timeout: 90_000, interval: 3000 }).not.toBe(0);
+      expect(appliquer(pod, true).statut, 'sans clé configurée, une image a été admise').not.toBe(0);
+    } finally {
+      poserCles(clesPem(cleA));
+    }
+    await expect.poll(() => appliquer(podConforme('retabli-cles'), true).statut, { timeout: 90_000, interval: 3000 }).toBe(0);
+  }, 400_000);
 
   it('APP-13 : conteneur privilégié, élévation, capacités conservées, exécution en root — tous refusés', () => {
     const fautifs: [string, string][] = [
@@ -719,5 +813,151 @@ describe('T2-10 — APP-14 : règle d’admission de la classe gVisor (l’isola
     expect(gv.statut, gv.sortie).toBe(0);
     const verifie = appliquer(etiquette(podConforme('verifie'), 'verifie'), true);
     expect(verifie.statut, verifie.sortie).toBe(0);
+  });
+});
+
+/** Exécute kubectl EN TANT QUE le compte de service de l'application (usurpation d'identité depuis l'administrateur du banc). */
+const commeLocataire = (args: string[], entree?: string): { statut: number | null; sortie: string } => {
+  const r = spawnSync(
+    'docker',
+    ['exec', '-i', `k3d-${NOM}-server-1`, 'kubectl', `--as=system:serviceaccount:${NS}:app-${APP}`, ...args],
+    { input: entree ?? '', encoding: 'utf8' },
+  );
+  return { statut: r.status, sortie: `${r.stdout}${r.stderr}` };
+};
+
+describe('T2-10 — SEC-11 : échec fermé, plateforme épargnée, politique hors de portée d’un locataire, sans Internet', () => {
+  it('SEC-11 : les webhooks de Kyverno qui touchent les pods sont en échec FERMÉ et ne couvrent que les espaces de locataires (jamais kyverno ni kube-system)', () => {
+    const configs = ['validatingwebhookconfiguration', 'mutatingwebhookconfiguration'].flatMap((genre) =>
+      (
+        JSON.parse(kubectl('get', genre, '-o', 'json')) as {
+          items: {
+            metadata: { name: string };
+            webhooks: {
+              failurePolicy: string;
+              rules: { resources: string[] }[];
+              namespaceSelector?: { matchExpressions?: { key: string; operator: string; values?: string[] }[] };
+            }[];
+          }[];
+        }
+      ).items.filter((c) => /^kyverno-(resource|verify)/.test(c.metadata.name)),
+    );
+    expect(configs.length, 'aucun webhook de ressources de Kyverno').toBeGreaterThanOrEqual(2);
+    let pods = 0;
+    for (const c of configs)
+      for (const w of c.webhooks.filter((x) => x.rules.some((r) => r.resources.some((res) => res === 'pods' || res === '*')))) {
+        pods++;
+        expect(w.failurePolicy, `${c.metadata.name} : échec ouvert`).toBe('Fail');
+        const exprs = w.namespaceSelector?.matchExpressions ?? [];
+        expect(exprs.some((e) => e.key === 'souverain.internal/locataire' && e.operator === 'In')).toBe(true);
+        const exclus = exprs.filter((e) => e.operator === 'NotIn').flatMap((e) => e.values ?? []);
+        expect(exclus).toEqual(expect.arrayContaining(['kyverno', 'kube-system']));
+      }
+    expect(pods, 'aucun webhook ne couvre les pods').toBeGreaterThanOrEqual(2);
+    // Les images de Kyverno sont celles de versions.lock, par empreinte (SEC-11).
+    const images = kubectl('-n', 'kyverno', 'get', 'deployment', '-o', 'jsonpath={..image}').split(/\s+/).filter(Boolean);
+    expect(images.length).toBeGreaterThanOrEqual(4);
+    for (const i of images) expect(i, 'image de Kyverno sans empreinte').toMatch(/@sha256:[0-9a-f]{64}$/);
+  });
+
+  it('SEC-11 : Kyverno injoignable → un pod de locataire est REFUSÉ (échec fermé) sans bloquer kube-system ni un espace ordinaire', async () => {
+    const replicas = kubectl('-n', 'kyverno', 'get', 'deployment', 'kyverno-admission-controller', '-o', 'jsonpath={.spec.replicas}');
+    const pod = (ns: string, nom: string): string =>
+      JSON.stringify({
+        apiVersion: 'v1',
+        kind: 'Pod',
+        metadata: { name: nom, namespace: ns },
+        spec: {
+          terminationGracePeriodSeconds: 0,
+          containers: [{ name: 'c', image: `${IMAGE_PAUSE}@${empreintePause}`, imagePullPolicy: 'Never' }],
+        },
+      });
+    try {
+      kubectl('-n', 'kyverno', 'scale', 'deployment/kyverno-admission-controller', '--replicas=0');
+      await expect
+        .poll(() => kubectl('-n', 'kyverno', 'get', 'pods', '-l', 'app.kubernetes.io/component=admission-controller', '--no-headers'), {
+          timeout: 120_000,
+          interval: 3000,
+        })
+        .toBe('');
+      // Le pod CONFORME du locataire est refusé : sans Kyverno, aucune vérification de signature n'est possible.
+      const refus = appliquer(podConforme('sans-kyverno'));
+      expect(refus.statut, 'pod admis alors que Kyverno est injoignable').not.toBe(0);
+      expect(refus.sortie).toMatch(/kyverno|webhook/i);
+      // La plateforme n'est PAS bloquée : kube-system et un espace ordinaire créent leurs pods.
+      const nom = `${APP}-sys`;
+      for (const [ns, n] of [['kube-system', nom], [NS_TEMOIN, nom]] as const) {
+        const ok = appliquer(pod(ns, n));
+        expect(ok.statut, `${ns} bloqué par l’arrêt de Kyverno : ${ok.sortie}`).toBe(0);
+        kubectl('-n', ns, 'delete', 'pod', n, '--now', '--wait=false');
+      }
+    } finally {
+      kubectl('-n', 'kyverno', 'scale', 'deployment/kyverno-admission-controller', `--replicas=${replicas}`);
+      attendreKyverno();
+    }
+    await attendreAdmission();
+    expect(appliquer(podConforme('apres-retour'), true).statut).toBe(0);
+  }, 600_000);
+
+  it('SEC-11 : sans accès Internet (nœuds sans route vers l’extérieur), Kyverno redémarré refuse l’image non signée et admet la signée', async () => {
+    for (const n of NOEUDS) {
+      const r = spawnSync('docker', ['exec', n, 'sh', '-c', 'wget -q -T 4 -O /dev/null http://1.1.1.1/ || wget -q -T 4 -O /dev/null https://ghcr.io/ ; echo $?'], {
+        encoding: 'utf8',
+      });
+      expect(r.stdout.trim().split('\n').pop(), `${n} atteint Internet : l’essai « sans Internet » ne prouverait rien`).not.toBe('0');
+    }
+    kubectl('-n', 'kyverno', 'rollout', 'restart', 'deployment/kyverno-admission-controller');
+    attendreKyverno();
+    await attendreAdmission();
+    expect(appliquer(podConforme('apres-redemarrage'), true).statut).toBe(0);
+    const nonSigne = appliquer(podConforme('apres-redemarrage-ns').replace(`@${empreintePause}`, `@sha256:${'1'.repeat(64)}`), true);
+    expect(nonSigne.statut).not.toBe(0);
+  }, 600_000);
+
+  it('SEC-11 : un locataire, même administrateur de son espace, ne peut modifier ni retirer la politique, ses clés, ses registres, le webhook, ni créer d’exception', () => {
+    kubectl('-n', NS, 'create', 'rolebinding', 'admin-essai', '--clusterrole=admin', `--serviceaccount=${NS}:app-${APP}`);
+    try {
+      // Le rôle « admin » est bien le plus large d'un espace : il peut créer un pod…
+      expect(commeLocataire(['auth', 'can-i', 'create', 'pods', '-n', NS]).sortie.trim()).toBe('yes');
+      const interdits: [string, string[], string?][] = [
+        ['modifier la politique', ['patch', 'clusterpolicy', 'souverain-charges-locataires', '--type=merge', '-p', '{"spec":{"validationFailureAction":"Audit"}}']],
+        ['supprimer la vérification des signatures', ['delete', 'clusterpolicy', 'souverain-signatures-images']],
+        ['poser sa clé de signature', ['-n', 'kube-system', 'patch', 'configmap', 'souverain-cles-cosign', '--type=merge', '-p', '{"data":{"cles":"x"}}']],
+        ['ajouter un registre', ['-n', 'kube-system', 'patch', 'configmap', 'souverain-registres-admis', '--type=merge', '-p', '{"data":{"x":"docker.io/"}}']],
+        ['retirer l’étiquette de son espace', ['label', 'namespace', NS, 'souverain.internal/locataire-', '--overwrite']],
+        ['modifier le webhook', ['patch', 'validatingwebhookconfiguration', 'kyverno-resource-validating-webhook-cfg', '--type=json', '-p', '[{"op":"replace","path":"/webhooks/0/failurePolicy","value":"Ignore"}]']],
+        ['arrêter Kyverno', ['-n', 'kyverno', 'scale', 'deployment/kyverno-admission-controller', '--replicas=0']],
+        ['changer l’autorité de confiance du registre', ['-n', 'kyverno', 'patch', 'configmap', 'souverain-ca-interne', '--type=merge', '-p', '{"data":{"ca.crt":"x"}}']],
+      ];
+      for (const [quoi, args] of interdits) {
+        const r = commeLocataire(args);
+        expect(r.statut, `le locataire a pu ${quoi} : ${r.sortie}`).not.toBe(0);
+        expect(r.sortie, quoi).toMatch(/forbidden/i);
+      }
+      // Ni exception de politique, ni politique d'espace (qui lui donneraient une porte de sortie).
+      const exception = JSON.stringify({
+        apiVersion: 'kyverno.io/v2',
+        kind: 'PolicyException',
+        metadata: { name: 'echappatoire', namespace: NS },
+        spec: { exceptions: [{ policyName: 'souverain-charges-locataires', ruleNames: ['*'] }], match: { any: [{ resources: { kinds: ['Pod'] } }] } },
+      });
+      const e = commeLocataire(['apply', '-f', '-'], exception);
+      expect(e.statut, `exception de politique créée : ${e.sortie}`).not.toBe(0);
+      expect(e.sortie).toMatch(/forbidden/i);
+      const locale = JSON.stringify({
+        apiVersion: 'kyverno.io/v1',
+        kind: 'Policy',
+        metadata: { name: 'locale', namespace: NS },
+        spec: { rules: [] },
+      });
+      const l = commeLocataire(['apply', '-f', '-'], locale);
+      expect(l.statut, `politique d'espace créée : ${l.sortie}`).not.toBe(0);
+      expect(l.sortie).toMatch(/forbidden/i);
+    } finally {
+      kubectl('-n', NS, 'delete', 'rolebinding', 'admin-essai');
+    }
+    // La politique est restée telle quelle.
+    expect(kubectl('get', 'clusterpolicy', 'souverain-charges-locataires', '-o', 'jsonpath={.spec.validationFailureAction}')).toBe('Enforce');
+    expect(kubectl('get', 'clusterpolicy', 'souverain-signatures-images', '-o', 'jsonpath={.spec.failurePolicy}')).toBe('Fail');
   });
 });
