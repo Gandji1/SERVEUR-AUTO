@@ -28,6 +28,19 @@ import { isIP } from 'node:net';
  *                              obligatoires en prod)
  *   SOUVERAIN_DNS_CONFIG       fichier JSON des zones (modèle infra/dns/service-dns.exemple.json) : active la
  *                              réconciliation registre → PowerDNS (T2-02 ; obligatoire en prod)
+ *   Moteur de déploiement (T2-11, APP-01 à APP-06 ; obligatoire en prod, tout ou rien) :
+ *   SOUVERAIN_REGISTRE_INTERNE hôte du registre interne tel que les pods le nomment (hôte[:port])
+ *   SOUVERAIN_REGISTRE_URL     adresse de l'API de distribution OCI du registre (lecture) ; SOUVERAIN_REGISTRE_CA
+ *                              (facultatif) : autorité de certificat
+ *   SOUVERAIN_CLES_SIGNATURE_IMAGES  fichier PEM des clés publiques ECDSA P-256 du MOA (signature des images)
+ *   SOUVERAIN_SYFT, SOUVERAIN_OSV_SCANNER  binaires (SBOM, analyse) ; SOUVERAIN_OSV_BASE  dossier de la base OSV
+ *                              locale (miroir interne, rempli par le travail planifié) ;
+ *                              SOUVERAIN_OSV_AGE_MAX_JOURS  âge maximal de cette base (SANS défaut : décision du MOA)
+ *   SOUVERAIN_MODELE_ESPACE    infra/platform/admission/espace-locataire.yaml
+ *   SOUVERAIN_QUOTAS_DEFAUT    JSON {memoireOctets, processeurMillicoeurs, disqueOctets} des organisations sans quotas
+ *   SOUVERAIN_BANC_SANS_GVISOR « oui » : nœuds sans gVisor (dev seulement)
+ *   L'API Kubernetes est celle de la grappe (compte de service du pod) ; aucun service de données (PorteDonnees) ni
+ *   magasin d'archives n'est branché : suppression et migration restent refusées, l'archive ZIP reste fermée.
  */
 import { randomBytes, type KeyObject } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -44,7 +57,7 @@ import { clesDeConfiance } from './domaine/configuration-signee.js';
 import { sceller } from './donnees/audit.js';
 import { purgerIdempotence } from './donnees/idempotence.js';
 import { migrer } from './donnees/migrations.js';
-import { executerSuivante, type Executant } from './domaine/taches.js';
+import { executerSuivante, reprendreOrphelines, type Executant } from './domaine/taches.js';
 import { livrerCrochets, planifierLivraisons, type ConfigCrochets } from './domaine/crochets.js';
 import { publier } from './donnees/evenements.js';
 import { diffuser } from './http/temps-reel.js';
@@ -60,6 +73,11 @@ import {
 import { politiqueSortie } from './http/sortie.js';
 import { executantsNoeuds, reconcilierNoeuds, SIGNAL_S, type PorteGrappe } from './domaine/noeuds.js';
 import { grappeKubernetes } from './infra/grappe-k8s.js';
+import { espacesKubernetes } from './infra/espaces-k8s.js';
+import { registreHttp } from './infra/registre-oci.js';
+import { executantsApplications, nomsHebergesParApplication, type Moteur } from './domaine/applications.js';
+import { analyseOsvHorsLigne, sbomSyft } from './domaine/construction.js';
+import { lireModeleEspace } from './domaine/deploiement.js';
 import { powerDns } from './infra/powerdns.js';
 import {
   demarrerReconciliationDns,
@@ -93,6 +111,67 @@ export function grappeDeLEnvironnement(
 
 /**
 /**
+ * T2-11 : moteur de déploiement. Obligatoire en production (la plateforme déploie des applications) ; en dev,
+ * absent si SOUVERAIN_REGISTRE_INTERNE ne l'est pas, et alors les routes `/applications` répondent 503. Tout ou
+ * rien : une configuration à moitié posée est refusée au démarrage. Aucune valeur n'est inventée ici (âge de la
+ * base OSV, quotas, clés de signature) : chacune est obligatoire.
+ */
+export function moteurDeLEnvironnement(
+  env: Env,
+  profil: Profil,
+  pool: Parameters<typeof executerSuivante>[0],
+  dossierServiceAccount = '/var/run/secrets/kubernetes.io/serviceaccount',
+): Moteur | undefined {
+  const registreInterne = env['SOUVERAIN_REGISTRE_INTERNE'];
+  if (registreInterne === undefined || registreInterne === '') {
+    if (profil === 'prod')
+      throw new Error('profil prod refusé : SOUVERAIN_REGISTRE_INTERNE requise (moteur de déploiement, T2-11)');
+    return undefined;
+  }
+  const hote = env['KUBERNETES_SERVICE_HOST'];
+  if (hote === undefined)
+    throw new Error(
+      'moteur de déploiement : KUBERNETES_SERVICE_HOST absent (le plan de contrôle doit tourner en grappe)',
+    );
+  const urlRegistre = exiger(env, 'SOUVERAIN_REGISTRE_URL');
+  const ca = env['SOUVERAIN_REGISTRE_CA'];
+  const pems = readFileSync(exiger(env, 'SOUVERAIN_CLES_SIGNATURE_IMAGES'), 'utf8').match(
+    /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/g,
+  );
+  if (pems === null) throw new Error('SOUVERAIN_CLES_SIGNATURE_IMAGES : aucune clé publique PEM');
+  const age = Number(exiger(env, 'SOUVERAIN_OSV_AGE_MAX_JOURS'));
+  const quotas = JSON.parse(exiger(env, 'SOUVERAIN_QUOTAS_DEFAUT')) as Moteur['quotas'];
+  for (const k of ['memoireOctets', 'processeurMillicoeurs', 'disqueOctets'] as const)
+    if (typeof quotas[k] !== 'number' || !(quotas[k] > 0)) throw new Error(`SOUVERAIN_QUOTAS_DEFAUT : ${k} invalide`);
+  const sansGvisor = env['SOUVERAIN_BANC_SANS_GVISOR'] === 'oui';
+  if (sansGvisor && profil === 'prod') throw new Error('profil prod refusé : SOUVERAIN_BANC_SANS_GVISOR');
+  const registre = new URL(urlRegistre);
+  return {
+    pool,
+    grappe: espacesKubernetes({
+      serveur: `https://${hote.includes(':') ? `[${hote}]` : hote}:${env['KUBERNETES_SERVICE_PORT'] ?? '443'}`,
+      ca: readFileSync(`${dossierServiceAccount}/ca.crt`),
+      jeton: () => readFileSync(`${dossierServiceAccount}/token`, 'utf8').trim(),
+    }),
+    chaine: {
+      registre: registreHttp(urlRegistre, ca !== undefined && ca !== '' ? readFileSync(ca) : undefined),
+      adresseRegistre: registre.host,
+      cles: pems.map((pem) => ({ pem })),
+      sbom: sbomSyft(exiger(env, 'SOUVERAIN_SYFT'), registre.protocol === 'http:'),
+      analyse: analyseOsvHorsLigne({
+        binaire: exiger(env, 'SOUVERAIN_OSV_SCANNER'),
+        dossierBase: exiger(env, 'SOUVERAIN_OSV_BASE'),
+        ageMaxJours: age,
+      }),
+    },
+    registreInterne,
+    quotas,
+    modeleEspace: lireModeleEspace(exiger(env, 'SOUVERAIN_MODELE_ESPACE')),
+    options: sansGvisor ? { bancSansGvisor: true } : {},
+  };
+}
+
+/**
  * T2-02 : zones du service de résolution (paramètres SOA/NS, régions et passerelles, zone d'amorçage), lues
  * dans le fichier SOUVERAIN_DNS_CONFIG. Obligatoire en production : sans lui, aucune zone n'est jamais créée.
  * Toute valeur invalide (modèle non rempli, adresse ou nom faux) est refusée AU DÉMARRAGE : sinon chaque tour
@@ -121,7 +200,7 @@ export function zonesDnsDeLEnvironnement(env: Env, profil: Profil): Configuratio
   } catch (e) {
     throw new Error(`SOUVERAIN_DNS_CONFIG invalide : ${e instanceof Error ? e.message : String(e)}`, { cause: e });
   }
-  // Noms liés à une application : fournis par le moteur de déploiement (T2-11) ; aucun pour l'instant.
+  // Noms liés à une application : lus dans le registre du moteur de déploiement (T2-11), rafraîchis par `demarrer`.
   return { parametres: c.parametres, zoneAmorcage: c.zoneAmorcage, amorcage: c.amorcage, heberges: new Set() };
 }
 
@@ -290,6 +369,9 @@ export function demarrerExecutant(
   let enCours: Promise<void> = Promise.resolve();
   let arrete = false;
   const tour = async (): Promise<void> => {
+    // APP-01 : les tâches laissées EN_COURS par un processus mort (bail perdu) reprennent ici, au démarrage et à
+    // chaque tour : reprise à l'étape idempotente, ou compensation. Aucun reliquat orphelin.
+    if (!arrete) await reprendreOrphelines(pool, executants);
     for (let i = 0; i < parTour && !arrete; i++) {
       if ((await executerSuivante(pool, executants)) === undefined) return;
     }
@@ -457,10 +539,12 @@ export async function demarrer(
   const [hoteProxy, portProxy] = proxy?.split(':') ?? [];
   const grappe = grappeDeLEnvironnement(env);
   const clesConfiguration = clesConfigurationDeLEnvironnement(env, profil);
+  const moteur = moteurDeLEnvironnement(env, profil, pool);
   const config: ConfigApi = {
     profil,
     pool,
     ...(grappe !== undefined ? { grappe } : {}),
+    ...(moteur !== undefined ? { moteur } : {}),
     ...(clesConfiguration !== undefined ? { clesConfiguration } : {}),
     ...configurationIdentite(env),
     ...(valkey !== undefined && abonne !== undefined ? { valkey, abonneValkey: abonne } : {}),
@@ -554,11 +638,32 @@ export async function demarrer(
         );
   // T2-02 : réconciliation registre → PowerDNS toutes les 30 s ; toute anomalie part en alerte.
   const zonesDns = zonesDnsDeLEnvironnement(env, profil);
+  // DNS-15 : les noms servis par une application viennent du registre du moteur (routes actives) ; l'ensemble lu à
+  // chaque tour de réconciliation est rafraîchi ici toutes les 15 s (rien de figé au démarrage).
+  const rafraichirHeberges = (): void => {
+    if (zonesDns === undefined) return;
+    void nomsHebergesParApplication(pool).then(
+      (noms) => {
+        const cible = zonesDns.heberges as Set<string>;
+        for (const n of cible) if (!noms.has(n)) cible.delete(n);
+        for (const n of noms) cible.add(n);
+      },
+      (e: unknown) => {
+        config.journal?.('alerte', 'noms hébergés : lecture en échec', { nom: e instanceof Error ? e.name : '' });
+      },
+    );
+  };
+  rafraichirHeberges();
+  const hebergesMinuterie = setInterval(rafraichirHeberges, 15_000);
+  hebergesMinuterie.unref();
   const arreterDns =
     dns === undefined || zonesDns === undefined
       ? (): Promise<void> => Promise.resolve()
       : demarrerReconciliationDns(pool, dns, zonesDns, (m, champs) => config.journal?.('alerte', m, champs));
-  const executants = grappe === undefined ? EXECUTANTS : { ...EXECUTANTS, ...executantsNoeuds() };
+  const executants = {
+    ...(grappe === undefined ? EXECUTANTS : { ...EXECUTANTS, ...executantsNoeuds() }),
+    ...(moteur === undefined ? {} : executantsApplications(moteur)),
+  };
   const arreterExecutant = demarrerExecutant(pool, executants, (e: unknown) => {
     config.journal?.('alerte', 'exécutant des tâches en échec', { nom: e instanceof Error ? e.name : '' });
   });
@@ -595,6 +700,7 @@ export async function demarrer(
     fermer: async () => {
       clearInterval(purge);
       clearInterval(nodes);
+      clearInterval(hebergesMinuterie);
       arreterSeries();
       clearInterval(scellement);
       clearInterval(recontrole);

@@ -23,27 +23,30 @@ import {
   nomsHebergesParApplication,
   purgerApplication,
   ressourcesInscrites,
+  TACHE_ACTION,
   TACHE_CREATION,
   type Moteur,
 } from '../../apps/api/src/domaine/applications.js';
 import type { ChaineConstruction } from '../../apps/api/src/domaine/construction.js';
 import { sbomSyft } from '../../apps/api/src/domaine/construction.js';
 import {
+  attendrePret,
   espaceDe,
   identifiantTechnique,
+  NOM_CHARGE,
   objetsCharge,
   type PorteDonnees,
   type PorteEspaces,
 } from '../../apps/api/src/domaine/deploiement.js';
 import { ErreurMetier } from '../../apps/api/src/domaine/erreurs.js';
 import { disponible } from '../../apps/api/src/domaine/noms.js';
-import { creerOrganisation, type Contexte } from '../../apps/api/src/domaine/organisations.js';
-import { executerSuivante, lireTache } from '../../apps/api/src/domaine/taches.js';
+import type { Contexte } from '../../apps/api/src/domaine/organisations.js';
+import { creerTache, executerSuivante, lireTache, transitionner } from '../../apps/api/src/domaine/taches.js';
 import { transaction } from '../../apps/api/src/donnees/base.js';
 import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
 import { espacesKubernetes, type AccesApi } from '../../apps/api/src/infra/espaces-k8s.js';
 import { registreHttp } from '../../apps/api/src/infra/registre-oci.js';
-import { baseDeTest } from '../integration/base.js';
+import { banc, type Banc, type Locataire } from '../integration/api-base.js';
 import {
   attendreZot,
   cleEphemere,
@@ -56,8 +59,10 @@ import type { Manifeste } from '../../contracts/src/manifeste.js';
 
 const R = new URL('../../', import.meta.url).pathname;
 const GRAPPE = 'souverain-grappe-essai';
-const REG = 'registre-a6.interne:5000';
-const CLE_REGISTRE = 'a6-t211';
+// Code de l'agent qui lance l'essai : noms de conteneur, de registre admis et de clé de ConfigMap propres à chacun.
+const AGENT = process.env['SOUVERAIN_AGENT'] ?? 'a6';
+const REG = `registre-${AGENT}.interne:5000`;
+const CLE_REGISTRE = `${AGENT}-t211`;
 
 const docker = (...a: string[]): string =>
   execFileSync('docker', a, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).trim();
@@ -84,6 +89,10 @@ let fermerBase: () => Promise<void>;
 let zot: ZotEssai;
 let acces: AccesApi;
 let org = '';
+let api: Banc;
+let loc: Locataire;
+/** Identifiant (étiquette) de l'organisation d'essai : premier segment du dépôt de ses images (APP-03). */
+let orgIdent = '';
 let extension = '';
 let modeleEspace = '';
 const cle = cleEphemere();
@@ -97,7 +106,7 @@ const DOCKERFILE_MAUVAISE = 'FROM mirror.gcr.io/library/busybox:1.37.0\nUSER 655
 
 /** Pousse l'image au Zot, la signe, et la rend disponible sur chaque nœud sous son nom interne (sans téléchargement). */
 async function preparerImage(nom: string, dockerfile: string): Promise<void> {
-  const depot = `a6/${nom}`;
+  const depot = `${orgIdent}/${nom}`;
   const digest = construireEtPousser(zot, depot, 'v1', dockerfile);
   await signerImage(zot, depot, digest, cle.privee);
   const ref = `${REG}/${depot}@${digest}`;
@@ -119,12 +128,15 @@ async function preparerImage(nom: string, dockerfile: string): Promise<void> {
 }
 
 beforeAll(async () => {
-  const b = await baseDeTest();
-  pool = b.pool;
-  fermerBase = b.fermer;
-  org = await transaction(pool, (c) =>
-    creerOrganisation(c, ctx(), `org-a6-${randomBytes(3).toString('hex')}`, 'org a6'),
-  );
+  // Serveur HTTP réel de l'API sur la même base que le moteur : la création de bout en bout passe par `/applications`.
+  api = await banc();
+  pool = api.pool;
+  fermerBase = () => api.fermer();
+  loc = await api.locataire();
+  org = loc.organisationId;
+  orgIdent =
+    (await pool.query<{ identifiant: string }>('SELECT identifiant FROM organisations WHERE id = $1', [org])).rows[0]
+      ?.identifiant ?? '';
   extension = `a6x${randomBytes(3).toString('hex')}`;
   await transaction(pool, async (c) => {
     const ident = `essai-${randomBytes(4).toString('hex')}`;
@@ -187,7 +199,7 @@ beforeAll(async () => {
     JSON.stringify({ data: { [CLE_REGISTRE]: `${REG}/` } }),
   );
   modeleEspace = readFileSync(join(R, 'infra/platform/admission/espace-locataire.yaml'), 'utf8');
-  zot = demarrerZot('a6-zot-app');
+  zot = demarrerZot(`${AGENT}-zot-app`);
   await attendreZot(zot);
   await preparerImage('v1', dockerfileHttp('v1'));
   await preparerImage('v2', dockerfileHttp('v2'));
@@ -236,7 +248,7 @@ const manifeste = (nom: string, image: string, classe = 'argent'): Manifeste =>
   ({
     apiVersion: 'souverain/v1',
     kind: 'Application',
-    metadata: { name: nom, organization: 'org-a6' },
+    metadata: { name: nom, organization: orgIdent },
     spec: {
       domain: `${nom}.${extension}`,
       template: 'web',
@@ -247,6 +259,8 @@ const manifeste = (nom: string, image: string, classe = 'argent'): Manifeste =>
       resources: { limits: { cpu: '100m', memory: '64Mi' } },
       health: { readiness: '/ok', liveness: '/ok' },
       subdomains: ['www'],
+      // DAT-16 : en Argent et Or le lieu des sessions est déclaré, et jamais la mémoire d'instance.
+      ...(classe === 'argent' || classe === 'or' ? { services: { cache: { memory: '64Mi' }, sessions: 'cache' } } : {}),
     },
   }) as unknown as Manifeste;
 const nouveauNom = (): string => `a6s${randomBytes(3).toString('hex')}`;
@@ -270,6 +284,9 @@ async function demander(nom: string, image: string, classe = 'argent'): Promise<
   return { ...d, nom, ns: espaceDe(id) };
 }
 const jouer = async (m: Moteur): Promise<string | undefined> => executerSuivante(pool, executantsApplications(m));
+const routesPasserelleActives = async (applicationId: string): Promise<number> =>
+  (await pool.query('SELECT 1 FROM routes_passerelle WHERE application_id = $1 AND actif', [applicationId])).rowCount ??
+  0;
 const etatApp = async (id: string): Promise<string> =>
   (await pool.query<{ etat: string }>('SELECT etat FROM applications WHERE id = $1', [id])).rows[0]?.etat ?? '';
 const etatTache = async (id: string): Promise<string> => (await lireTache(pool, id, org)).etat;
@@ -362,6 +379,7 @@ function avecPanne(
     supprimerEspace: envelopper('supprimerEspace'),
     espaceExiste: envelopper('espaceExiste'),
     etatDeploiement: envelopper('etatDeploiement'),
+    adresseService: envelopper('adresseService'),
   };
 }
 
@@ -456,6 +474,16 @@ describe('APP-01 — création : nominale, mesurée, idempotente', () => {
     expect(routes.map((r) => r.nom_complet)).toEqual([`${app.nom}.${extension}`, `www.${app.nom}.${extension}`]);
     expect(routes.every((r) => r.actif && r.service === 'app' && r.port === 8080)).toBe(true);
     expect(await nomsHebergesParApplication(pool)).toContain(`${app.nom}.${extension}`);
+    // Passerelle : le registre de ses routes porte les mêmes noms, vers l'adresse (IP:port) du service de l'espace.
+    const ip = kubectl('-n', app.ns, 'get', 'service', 'app', '-o', 'jsonpath={.spec.clusterIP}');
+    const rp = (
+      await pool.query<{ nom: string; amont: string; actif: boolean; region: string }>(
+        'SELECT nom, amont, actif, region FROM routes_passerelle WHERE application_id = $1 ORDER BY nom',
+        [app.applicationId],
+      )
+    ).rows;
+    expect(rp.map((r) => r.nom)).toEqual([`${app.nom}.${extension}`, `www.${app.nom}.${extension}`]);
+    expect(rp.every((r) => r.amont === `${ip}:8080` && r.actif && r.region === 'mere')).toBe(true);
     const ev = (
       await pool.query<{ type: string }>(
         "SELECT type FROM evenements_sortants WHERE agregat_type = 'application' AND agregat_id = $1 ORDER BY sequence",
@@ -850,10 +878,107 @@ describe('APP-02 et APP-06 — vie de l’application, mise à jour progressive,
     expect(await etatTache(await action('desactiver'))).toBe('REUSSIE');
     expect(await etatApp(app.applicationId)).toBe('DESACTIVEE');
     expect(await nomsHebergesParApplication(pool)).not.toContain(`${app.nom}.${extension}`);
+    expect(await routesPasserelleActives(app.applicationId), 'passerelle : routes retirées').toBe(0);
     expect(pods(app.ns).filter((p) => p.phase === 'Running')).toHaveLength(2);
     expect(await etatTache(await action('activer'))).toBe('REUSSIE');
     expect(await nomsHebergesParApplication(pool)).toContain(`${app.nom}.${extension}`);
+    expect(await routesPasserelleActives(app.applicationId), 'passerelle : routes rétablies').toBe(2);
   }, 600_000);
+
+  const replicasDeclares = (): number =>
+    Number(kubectl('-n', app.ns, 'get', 'deployment', 'app', '-o', 'jsonpath={.spec.replicas}'));
+  const generation = (): number =>
+    Number(kubectl('-n', app.ns, 'get', 'deployment', 'app', '-o', 'jsonpath={.metadata.generation}'));
+  const enFile = async (): Promise<void> => {
+    for (const { id } of (await pool.query<{ id: string }>("SELECT id FROM taches WHERE etat = 'EN_FILE'")).rows)
+      await transaction(pool, (c) => transitionner(c, ctx(), id, 'annuler'));
+  };
+
+  it('APP-02 : « désactiver » puis « arrêter » en file (essai du vérificateur) — la seconde est refusée, ou refusée avant d’agir si la file est contournée ; jamais EN_SERVICE à 0 instance', async () => {
+    await enFile();
+    expect(await etatApp(app.applicationId)).toBe('EN_SERVICE');
+    const t1 = (await transaction(pool, (c) => demanderAction(c, ctx(), app.applicationId, 'desactiver'))).tacheId;
+    const e2 = await transaction(pool, (c) => demanderAction(c, ctx(), app.applicationId, 'arreter')).catch(
+      (e: unknown) => e,
+    );
+    expect((e2 as ErreurMetier).code).toBe('OPERATION_IN_PROGRESS');
+    await jouer(moteur());
+    expect(await etatTache(t1)).toBe('REUSSIE');
+    expect(await etatApp(app.applicationId)).toBe('DESACTIVEE');
+    // File contournée : l'« arrêter » est joué sur une application désactivée. Il doit être refusé SANS toucher la grappe.
+    const gen = generation();
+    const t2 = await transaction(pool, (c) =>
+      creerTache(c, ctx(), {
+        organisationId: org,
+        type: TACHE_ACTION,
+        ressourceId: app.applicationId,
+        parametres: { applicationId: app.applicationId, action: 'arreter' },
+      }),
+    );
+    await jouer(moteur());
+    expect(await lireTache(pool, t2, org)).toMatchObject({ etat: 'COMPENSEE', erreurCode: 'TRANSITION_FORBIDDEN' });
+    expect(replicasDeclares(), 'aucune instance retirée').toBe(2);
+    expect(generation(), 'le déploiement n’a pas été modifié').toBe(gen);
+    expect(pods(app.ns).filter((p) => p.phase === 'Running')).toHaveLength(2);
+    expect(await etatApp(app.applicationId)).toBe('DESACTIVEE');
+    // « activer » : EN_SERVICE avec toutes ses instances (avant : EN_SERVICE à 0 instance).
+    expect(await etatTache(await action('activer'))).toBe('REUSSIE');
+    expect(await etatApp(app.applicationId)).toBe('EN_SERVICE');
+    expect(replicasDeclares()).toBe(2);
+    expect(await routesPasserelleActives(app.applicationId)).toBe(2);
+  }, 600_000);
+
+  it('APP-02 : une action qui échoue après avoir agi sur la grappe est compensée — les instances sont rétablies, l’état reste EN_SERVICE', async () => {
+    await enFile();
+    const reel = espacesKubernetes(acces);
+    let restantes = 4; // les quatre essais de l'étape : l'effet est produit, puis l'acquittement est perdu
+    const grappe: PorteEspaces = {
+      ...reel,
+      appliquer: async (o) => {
+        await reel.appliquer(o);
+        if (restantes-- > 0) throw new Error('acquittement perdu');
+      },
+    };
+    const { tacheId } = await transaction(pool, (c) => demanderAction(c, ctx(), app.applicationId, 'arreter'));
+    await jouer(moteur({ grappe }));
+    expect(await etatTache(tacheId)).toBe('COMPENSEE');
+    expect(await etatApp(app.applicationId)).toBe('EN_SERVICE');
+    expect(replicasDeclares(), 'instances rétablies par la compensation').toBe(2);
+    expect(await attendrePret(reel, app.ns.slice(2), await imageActive(), 120_000)).toBe('pret');
+    expect(pods(app.ns).filter((p) => p.phase === 'Running')).toHaveLength(2);
+  }, 600_000);
+
+  it('APP-06 : un retour arrière juste après un dépassement de délai n’est pas déclaré « échec » (condition périmée) — la version saine devient prête', async () => {
+    const reel = espacesKubernetes(acces);
+    const id = app.ns.slice(2);
+    const manifesteApp = (
+      await pool.query<{ manifeste: Manifeste }>('SELECT manifeste FROM applications WHERE id = $1', [
+        app.applicationId,
+      ])
+    ).rows[0]?.manifeste as Manifeste;
+    const bonne = await imageActive();
+    const court = { ...moteur().options, delaiProgressionS: 10 };
+    await reel.appliquer(objetsCharge(id, manifesteApp, bonne, court));
+    expect(await attendrePret(reel, id, bonne, 120_000)).toBe('pret');
+    const mesures: string[] = [];
+    for (let essai = 1; essai <= 3; essai++) {
+      // Mauvaise version : Kubernetes renonce après 10 s (ProgressDeadlineExceeded) — dépassement RÉEL.
+      await reel.appliquer(objetsCharge(id, manifesteApp, images['mauvaise']?.ref ?? '', court));
+      for (const fin = Date.now() + 90_000; Date.now() < fin; await new Promise((ok) => setTimeout(ok, 1000)))
+        if ((await reel.etatDeploiement(app.ns, NOM_CHARGE))?.delaiDepasse === true) break;
+      expect((await reel.etatDeploiement(app.ns, NOM_CHARGE))?.delaiDepasse, 'dépassement réel provoqué').toBe(true);
+      expect(await attendrePret(reel, id, images['mauvaise']?.ref ?? '', 5_000, 500)).toBe('echec');
+      // Retour arrière immédiat vers la version saine : la condition de dépassement est encore là.
+      const debut = Date.now();
+      await reel.appliquer(objetsCharge(id, manifesteApp, bonne, court));
+      const r = await attendrePret(reel, id, bonne, 120_000, 100);
+      mesures.push(`essai ${String(essai)} : ${r} en ${String(Date.now() - debut)} ms`);
+      expect(r, mesures.join(' ; ')).toBe('pret');
+    }
+    // On remet les paramètres par défaut du moteur.
+    await reel.appliquer(objetsCharge(id, manifesteApp, bonne, moteur().options));
+    expect(await attendrePret(reel, id, bonne, 120_000)).toBe('pret');
+  }, 900_000);
 
   it('APP-02 : une action que la machine n’admet pas est refusée (409) ; la suppression exige la saisie du nom', async () => {
     const e1 = await transaction(pool, (c) => demanderAction(c, ctx(), app.applicationId, 'activer')).catch(

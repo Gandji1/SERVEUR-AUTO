@@ -6,6 +6,7 @@ import {
   type Manifeste,
   type Quotas,
 } from '@souverainnet/contracts';
+import { isIPv6 } from 'node:net';
 import type pg from 'pg';
 import { auditer } from '../donnees/audit.js';
 import { transaction, type Client } from '../donnees/base.js';
@@ -26,7 +27,13 @@ import {
 import { ErreurMetier } from './erreurs.js';
 import { attribuer, changerNom, reserver } from './noms.js';
 import type { Contexte } from './organisations.js';
-import { analyserSource } from './source-deploiement.js';
+import {
+  analyserSource,
+  controlerArchiveDeposee,
+  exigerImageDeLOrganisation,
+  type PorteArchives,
+  type SourceAnalysee,
+} from './source-deploiement.js';
 import { creerTache, type Executant } from './taches.js';
 
 /**
@@ -47,6 +54,8 @@ export interface Moteur {
   /** Délai d'attente d'une version prête, en ms (APP-01 : accessible en moins de 5 minutes). */
   readonly delaiPretMs?: number;
   readonly donnees?: PorteDonnees;
+  /** Magasin des archives ZIP déposées (APP-03) ; absent : aucune archive ne peut être validée, donc aucune n'est admise. */
+  readonly archives?: PorteArchives;
   readonly maintenant?: () => Date;
 }
 
@@ -70,12 +79,53 @@ interface LigneApp {
   maj_le: Date;
 }
 
-const lireApp = async (q: Pick<pg.Pool, 'query'>, id: string): Promise<LigneApp> => {
-  const r = await q.query<LigneApp>('SELECT * FROM applications WHERE id = $1', [id]);
+/** Identifiant (étiquette) de l'organisation : premier segment du dépôt de ses images (APP-03). */
+async function identifiantOrganisation(q: Pick<pg.Pool, 'query'>, organisationId: string): Promise<string> {
+  const r = await q.query<{ identifiant: string }>(
+    'SELECT identifiant FROM organisations WHERE id = $1 AND supprime_le IS NULL',
+    [organisationId],
+  );
+  const l = r.rows[0];
+  if (l === undefined) throw new ErreurMetier('ORGANIZATION_NOT_FOUND', 404, 'organisation introuvable');
+  return l.identifiant;
+}
+
+/** Source IMAGE d'une application, appartenance à l'organisation comprise (jamais l'image d'un autre locataire). */
+async function sourceImage(
+  q: Pick<pg.Pool, 'query'>,
+  registreInterne: string,
+  organisationId: string,
+  source: unknown,
+): Promise<Extract<SourceAnalysee, { type: 'image' }>> {
+  const s = analyserSource(source, registreInterne);
+  if (s.type !== 'image') throw new ErreurMetier('SOURCE_INVALID', 422, 'source non image');
+  exigerImageDeLOrganisation(s, await identifiantOrganisation(q, organisationId));
+  return s;
+}
+
+/** APP-02 : une seule opération à la fois par application (mise à jour ou action) ; sinon 409 synchrone. */
+async function exigerAucuneOperationEnCours(c: Client, applicationId: string): Promise<void> {
+  const r = await c.query(
+    `SELECT 1 FROM taches WHERE ressource_id = $1 AND type IN ($2, $3) AND etat IN ('EN_FILE', 'EN_COURS', 'COMPENSATION')
+      LIMIT 1`,
+    [applicationId, TACHE_MISE_A_JOUR, TACHE_ACTION],
+  );
+  if ((r.rowCount ?? 0) > 0)
+    throw new ErreurMetier(
+      'OPERATION_IN_PROGRESS',
+      409,
+      'APP-02 : une opération est déjà en cours sur cette application',
+    );
+}
+
+const lireApp = async (q: Pick<pg.Pool, 'query'>, id: string, verrou = ''): Promise<LigneApp> => {
+  const r = await q.query<LigneApp>(`SELECT * FROM applications WHERE id = $1${verrou}`, [id]);
   const l = r.rows[0];
   if (l === undefined) throw new ErreurMetier('APPLICATION_NOT_FOUND', 404, 'application introuvable');
   return l;
 };
+
+const lireAppVerrouillee = (c: Client, id: string): Promise<LigneApp> => lireApp(c, id, ' FOR UPDATE');
 
 /** Transition de la machine « application » sous verrou de ligne : version, événement et audit (ADM-13). */
 export async function changerEtatApplication(
@@ -125,7 +175,7 @@ const parametresTache = (x: Contexte, p: Record<string, unknown>): Record<string
 export async function demanderCreation(
   c: Client,
   x: Contexte,
-  m: Pick<Moteur, 'quotas' | 'registreInterne'>,
+  m: Pick<Moteur, 'quotas' | 'registreInterne' | 'archives'>,
   organisationId: string,
   document: unknown,
 ): Promise<{ applicationId: string; tacheId: string }> {
@@ -138,7 +188,19 @@ export async function demanderCreation(
       erreurs.map((e) => ({ chemin: e.chemin, code: e.code, message: e.message })),
     );
   const man = document as Manifeste;
+  // APP-03 : le manifeste d'une organisation est celui de CETTE organisation, et ses images sont dans SON dépôt.
+  const proprietaire = await identifiantOrganisation(c, organisationId);
+  if (man.metadata.organization !== proprietaire)
+    throw new ErreurMetier(
+      'ORGANIZATION_MISMATCH',
+      422,
+      'APP-03 : metadata.organization doit être l’identifiant de l’organisation qui crée l’application',
+    );
   const source = analyserSource(man.spec['source'], m.registreInterne);
+  if (source.type === 'image') exigerImageDeLOrganisation(source, proprietaire);
+  // APP-03 : une archive est validée AVANT toute mise en file (empreinte, chemins, liens, bombes) ; sans magasin
+  // d'archives, aucune ne peut l'être et la voie reste fermée.
+  if (source.type === 'archive' && m.archives !== undefined) await controlerArchiveDeposee(source, m.archives);
   if (source.type === 'archive' || man.spec.class === 'statique')
     throw new ErreurMetier(
       'STATIC_SERVING_NOT_DELIVERED',
@@ -203,9 +265,8 @@ export async function demanderMiseAJour(
   applicationId: string,
   d: DemandeMiseAJour,
 ): Promise<{ tacheId: string }> {
-  const app = await lireApp(c, applicationId);
-  const source = analyserSource(d.source, m.registreInterne);
-  if (source.type !== 'image') throw new ErreurMetier('SOURCE_INVALID', 422, 'mise à jour : une image est attendue');
+  const app = await lireAppVerrouillee(c, applicationId);
+  const source = await sourceImage(c, m.registreInterne, app.organisation_id, d.source);
   if (
     d.migration !== undefined &&
     (!/^[A-Za-z0-9._-]{1,200}$/.test(d.migration.id) || !d.migration.compatiblePrecedente)
@@ -217,6 +278,8 @@ export async function demanderMiseAJour(
     );
   // La transition est faite ICI : deux mises à jour simultanées ne passent pas toutes les deux (409).
   await changerEtatApplication(c, x, applicationId, 'mettre_a_jour');
+  // Une action en vol (arrêt, redémarrage…) n'a pas encore changé l'état : elle interdit aussi la mise à jour.
+  await exigerAucuneOperationEnCours(c, app.id);
   const n = await c.query<{ n: number }>(
     'SELECT coalesce(max(numero), 0) + 1 AS n FROM deploiements WHERE application_id = $1',
     [app.id],
@@ -248,10 +311,14 @@ export async function demanderAction(
   action: ActionApplication,
   nomSaisi?: string,
 ): Promise<{ tacheId: string }> {
-  const app = await lireApp(c, applicationId);
+  // Verrou de ligne : deux demandes simultanées sur la même application passent l'une après l'autre.
+  const app = await lireAppVerrouillee(c, applicationId);
   // Refus synchrone d'une action que la machine n'admet pas, et de la suppression sans saisie du nom (APP-02).
   const r = appliquer(MACHINES.application, app.etat, action);
   if (!r.ok) throw new ErreurMetier('TRANSITION_FORBIDDEN', 409, r.detail);
+  // Une seule opération en vol : l'état n'est changé qu'à la fin de la tâche, donc une seconde demande validée sur
+  // le même état serait jouée sur la grappe avant d'être refusée (constat : désactiver puis arrêter → 0 instance).
+  await exigerAucuneOperationEnCours(c, app.id);
   if (action === 'supprimer' && nomSaisi !== app.nom)
     throw new ErreurMetier(
       'NAME_CONFIRMATION_REQUIRED',
@@ -298,6 +365,42 @@ export async function nomsHebergesParApplication(pool: pg.Pool): Promise<Set<str
   return new Set(r.rows.map((l) => l.nom_complet));
 }
 
+// ── Routes de passerelle (PKI-07 : le registre `routes_passerelle` est la source de la configuration) ──────
+
+/** Amont d'une route : adresse IP littérale et port du service de l'espace ; jamais un nom à résoudre. */
+const amontDe = (ip: string, port: number): string => `${isIPv6(ip) ? `[${ip}]` : ip}:${String(port)}`;
+
+/**
+ * Pose, dans le registre de la passerelle, la route de chaque nom de l'application. Une route de même nom qui
+ * n'appartient pas à cette application (posée à la main, ou par une autre) n'est jamais écrasée : conflit.
+ */
+async function poserRoutesPasserelle(c: Client, app: LigneApp, noms: readonly string[], amont: string): Promise<void> {
+  const regionDeclaree = app.manifeste.spec['region'];
+  const region = typeof regionDeclaree === 'string' ? regionDeclaree : 'mere';
+  for (const n of noms) {
+    const r = await c.query(
+      `INSERT INTO routes_passerelle (nom, region, amont, actif, application_id) VALUES ($1, $2, $3, true, $4)
+       ON CONFLICT (nom) DO UPDATE SET amont = $3, actif = true, version = routes_passerelle.version + 1
+         WHERE routes_passerelle.application_id = $4`,
+      [n, region, amont, app.id],
+    );
+    if (r.rowCount !== 1)
+      throw new ErreurMetier(
+        'GATEWAY_ROUTE_CONFLICT',
+        409,
+        `la passerelle a déjà une route pour ${n}, qui n'est pas à cette application`,
+      );
+  }
+}
+
+/** Active ou désactive les routes de passerelle de l'application (aucune ligne n'est supprimée : registre). */
+async function basculerRoutesPasserelle(c: Client, applicationId: string, actif: boolean): Promise<void> {
+  await c.query(
+    'UPDATE routes_passerelle SET actif = $2, version = version + 1 WHERE application_id = $1 AND actif <> $2',
+    [applicationId, actif],
+  );
+}
+
 // ── Exécutants ────────────────────────────────────────────────────────────────────────────────────────────
 
 const texte = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -319,8 +422,7 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
     async executer(c, x, _t, p) {
       const app = await lireApp(m.pool, texte(p['applicationId']));
       const id = app.identifiant_technique;
-      const src = analyserSource(app.manifeste.spec['source'], m.registreInterne);
-      if (src.type !== 'image') throw new ErreurMetier('SOURCE_INVALID', 422, 'source non image');
+      const src = await sourceImage(m.pool, m.registreInterne, app.organisation_id, app.manifeste.spec['source']);
       // APP-05 : signature, SBOM, analyse — avant toute ressource ; une image refusée ne laisse rien derrière elle.
       const preuve = await verifierChaine(m.chaine, src.depot, src.empreinte);
       await preuveDeploiement(m.pool, app.id, 1, preuve);
@@ -351,6 +453,10 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
              WHERE routes_application.application_id = $1`,
           [app.id, n, ns, NOM_CHARGE, port],
         );
+      // Passerelle : le registre de ses routes reçoit les mêmes noms, vers l'adresse du service de l'espace.
+      const ip = await m.grappe.adresseService(ns, NOM_CHARGE);
+      if (ip === undefined) throw new ErreurMetier('SERVICE_ADDRESS_UNKNOWN', 503, 'adresse du service inconnue');
+      await poserRoutesPasserelle(c, app, noms, amontDe(ip, port));
       await c.query("UPDATE deploiements SET etat = 'ACTIF', maj_le = now() WHERE application_id = $1 AND numero = 1", [
         app.id,
       ]);
@@ -374,6 +480,7 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
           [app.id, l.type, l.reference],
         );
       }
+      await basculerRoutesPasserelle(c, app.id, false);
       await c.query('DELETE FROM routes_application WHERE application_id = $1', [app.id]);
       await c.query(
         "UPDATE deploiements SET etat = 'ECHEC', maj_le = now() WHERE application_id = $1 AND etat = 'PREPARE'",
@@ -401,8 +508,7 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
         )
       ).rows[0];
       if (d === undefined) throw new ErreurMetier('DEPLOYMENT_NOT_FOUND', 404, 'version introuvable');
-      const src = analyserSource({ image: d.image }, m.registreInterne);
-      if (src.type !== 'image') throw new ErreurMetier('SOURCE_INVALID', 422, 'source non image');
+      const src = await sourceImage(m.pool, m.registreInterne, app.organisation_id, { image: d.image });
       const preuve = await verifierChaine(m.chaine, src.depot, src.empreinte);
       await preuveDeploiement(m.pool, app.id, numero, preuve);
       const migration = p['migration'] as { id: string; compatiblePrecedente: boolean } | undefined;
@@ -480,16 +586,44 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
     },
   };
 
+  /**
+   * APP-02 : remet la grappe dans l'état que la base établit (la seule vérité, INV-05) : instances (0 si arrêtée),
+   * route (inactive si désactivée). Idempotent ; sert de compensation quand une action échoue après avoir agi.
+   */
+  const retablirEtatReel = async (c: Client, applicationId: string): Promise<void> => {
+    const app = await lireApp(m.pool, applicationId);
+    if (!['EN_SERVICE', 'DEGRADEE', 'ARRETEE', 'DESACTIVEE'].includes(app.etat)) return;
+    const id = app.identifiant_technique;
+    if (!(await m.grappe.espaceExiste(espaceDe(id)))) return;
+    const image = await sourceImage(m.pool, m.registreInterne, app.organisation_id, app.manifeste.spec['source']);
+    await m.grappe.appliquer(
+      objetsCharge(id, app.manifeste, image.reference, app.etat === 'ARRETEE' ? { ...opt, instances: 0 } : opt),
+    );
+    await c.query('UPDATE routes_application SET actif = $2, maj_le = now() WHERE application_id = $1', [
+      app.id,
+      app.etat !== 'DESACTIVEE',
+    ]);
+    await basculerRoutesPasserelle(c, app.id, app.etat !== 'DESACTIVEE');
+  };
+
   const agir: Executant = {
     async executer(c, x, _t, p) {
       const app = await lireApp(m.pool, texte(p['applicationId']));
       const action = texte(p['action']) as ActionApplication;
+      // APP-02 : la transition est vérifiée AVANT d'agir sur la grappe. Une action devenue impossible (l'état a
+      // changé depuis la demande) est refusée sans avoir touché à rien ; elle n'est jamais jouée puis annulée.
+      const verdict = appliquer(MACHINES.application, app.etat, action);
+      if (!verdict.ok) throw new ErreurMetier('TRANSITION_FORBIDDEN', 409, verdict.detail);
       const id = app.identifiant_technique;
-      const image = analyserSource(app.manifeste.spec['source'], m.registreInterne);
-      if (image.type !== 'image') throw new ErreurMetier('SOURCE_INVALID', 422, 'source non image');
+      const image = await sourceImage(m.pool, m.registreInterne, app.organisation_id, app.manifeste.spec['source']);
       const ref = image.reference;
-      const route = (actif: boolean): Promise<unknown> =>
-        c.query('UPDATE routes_application SET actif = $2, maj_le = now() WHERE application_id = $1', [app.id, actif]);
+      const route = async (actif: boolean): Promise<void> => {
+        await c.query('UPDATE routes_application SET actif = $2, maj_le = now() WHERE application_id = $1', [
+          app.id,
+          actif,
+        ]);
+        await basculerRoutesPasserelle(c, app.id, actif);
+      };
       if (action === 'arreter') {
         await m.grappe.appliquer(objetsCharge(id, app.manifeste, ref, { ...opt, instances: 0 }));
       } else if (action === 'demarrer') {
@@ -521,6 +655,11 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
         return;
       }
       await changerEtatApplication(c, x, app.id, action === 'redemarrer' ? 'redemarrer' : action);
+    },
+    // Compensation : la transaction de la tâche est annulée, la base garde l'état d'avant ; la grappe, qui a pu
+    // être modifiée avant l'échec (instances à 0, redémarrage à moitié), est remise dans cet état réel.
+    async compenser(c, _x, _t, p) {
+      await retablirEtatReel(c, texte(p['applicationId']));
     },
   };
 

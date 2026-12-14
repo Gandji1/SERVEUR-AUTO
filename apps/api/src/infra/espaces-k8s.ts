@@ -107,6 +107,13 @@ export function espacesKubernetes(a: AccesApi): PorteEspaces {
       exiger(r, [200], `lecture de l’espace ${nom}`);
       return true;
     },
+    async adresseService(espace, nom) {
+      const r = await appel('GET', chemin('Service', espace, nom));
+      if (r.statut === 404) return undefined;
+      exiger(r, [200], `lecture du service ${nom}`);
+      const ip = (JSON.parse(r.corps) as { spec?: { clusterIP?: string } }).spec?.clusterIP;
+      return ip === undefined || ip === '' || ip === 'None' ? undefined : ip;
+    },
     async etatDeploiement(espace, nom): Promise<EtatDeploiement | undefined> {
       const r = await appel('GET', chemin('Deployment', espace, nom));
       if (r.statut === 404) return undefined;
@@ -131,7 +138,9 @@ export function espacesKubernetes(a: AccesApi): PorteEspaces {
         presentes: s.replicas ?? 0,
         misesAJour: s.updatedReplicas ?? 0,
         disponibles: s.availableReplicas ?? 0,
+        // Une condition lue avant que le contrôleur ait observé la dernière génération est périmée : pas de verdict.
         delaiDepasse:
+          (s.observedGeneration ?? 0) >= d.metadata.generation &&
           s.conditions?.some((c) => c.type === 'Progressing' && c.reason === 'ProgressDeadlineExceeded') === true,
         image: d.spec.template.spec.containers[0]?.image ?? '',
       };

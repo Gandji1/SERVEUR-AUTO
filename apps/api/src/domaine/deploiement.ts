@@ -41,6 +41,8 @@ export interface PorteEspaces {
   supprimerEspace(nom: string): Promise<void>;
   espaceExiste(nom: string): Promise<boolean>;
   etatDeploiement(espace: string, nom: string): Promise<EtatDeploiement | undefined>;
+  /** Adresse IP (ClusterIP) d'un service de l'espace : l'amont d'une route de passerelle (E-14 §1, aucun nom). */
+  adresseService(espace: string, nom: string): Promise<string | undefined>;
 }
 
 /**
@@ -83,6 +85,8 @@ export interface OptionsCharge {
   readonly espaceBase?: Readonly<Record<string, { espace: string; port: number }>>;
   /** Nombre d'instances voulu ; 0 pour une application arrêtée. Par défaut : celui de la classe (CLU-16). */
   readonly instances?: number;
+  /** Délai de progression de Kubernetes (progressDeadlineSeconds) ; 120 s par défaut. */
+  readonly delaiProgressionS?: number;
   /** Horodatage d'un redémarrage demandé : change le gabarit du pod, donc relance les instances une à une. */
   readonly redemarrage?: string;
 }
@@ -90,6 +94,7 @@ export const BASES_PAR_DEFAUT: Readonly<Record<string, { espace: string; port: n
   postgresql: { espace: 'donnees', port: 5432 },
   mariadb: { espace: 'souverain-donnees', port: 3306 },
 };
+const DELAI_PROGRESSION_DEFAUT_S = 120;
 const DEBIT_PAR_DEFAUT_MBPS = 10;
 const DEBIT_PLAFOND_MBPS = 100;
 
@@ -129,7 +134,7 @@ export function objetsCharge(id: string, m: Manifeste, image: string, o: Options
     spec: {
       replicas: o.instances ?? INSTANCES_PAR_CLASSE[m.spec.class],
       revisionHistoryLimit: 3,
-      progressDeadlineSeconds: 120,
+      progressDeadlineSeconds: o.delaiProgressionS ?? DELAI_PROGRESSION_DEFAUT_S,
       selector: { matchLabels: { [ETIQUETTE_APPLICATION]: id } },
       // APP-06 : mise à jour progressive, jamais en dessous du nombre d'instances disponibles.
       strategy: { type: 'RollingUpdate', rollingUpdate: { maxSurge: 1, maxUnavailable: 0 } },
@@ -221,8 +226,14 @@ export type ResultatPret = 'pret' | 'delai' | 'echec';
 
 /**
  * Attend que la version désignée soit seule en service : génération observée, toutes les instances mises à jour
- * ET disponibles (sonde de disponibilité réussie), aucune ancienne instance restante. `delaiDepasse` (la grappe
- * a renoncé) est un échec immédiat.
+ * ET disponibles (sonde de disponibilité réussie), aucune ancienne instance restante.
+ *
+ * `delaiDepasse` (Kubernetes a renoncé, ProgressDeadlineExceeded) est un échec immédiat, mais seulement s'il est
+ * FRAIS : (1) il porte sur la génération demandée (le contrôleur l'a observée), (2) la condition a été vue
+ * « en progression » au moins une fois pendant CETTE attente. Une condition de dépassement laissée par une version
+ * précédente (retour arrière juste après un dépassement : constat de la vérification, échec en 3 à 78 ms alors que
+ * la version saine devenait prête) n'est pas un verdict sur la version attendue ; faute de verdict frais, c'est le
+ * délai de l'appelant qui tranche.
  */
 export async function attendrePret(
   grappe: PorteEspaces,
@@ -231,6 +242,7 @@ export async function attendrePret(
   delaiMs: number,
   pasMs = 1000,
 ): Promise<ResultatPret> {
+  let jugeable = false;
   for (const fin = Date.now() + delaiMs; ; await new Promise((ok) => setTimeout(ok, pasMs))) {
     const e = await grappe.etatDeploiement(espaceDe(id), NOM_CHARGE);
     if (
@@ -243,7 +255,10 @@ export async function attendrePret(
       e.presentes === e.souhaitees
     )
       return 'pret';
-    if (e?.delaiDepasse === true) return 'echec';
+    if (e !== undefined && e.image === image && e.generationObservee >= e.generation) {
+      if (!e.delaiDepasse) jugeable = true;
+      else if (jugeable) return 'echec';
+    }
     if (Date.now() >= fin) return 'delai';
   }
 }

@@ -41,6 +41,13 @@ import {
   type PrincipalJeton,
   revoquerJeton,
 } from '../domaine/jetons-api.js';
+import {
+  demanderAction,
+  demanderCreation,
+  demanderMiseAJour,
+  type ActionApplication,
+  type Moteur,
+} from '../domaine/applications.js';
 import { creerTache, lireTache, type Tache } from '../domaine/taches.js';
 import { chargerListeExtensions, creerExtension, listerExtensions } from '../domaine/extensions.js';
 import {
@@ -128,6 +135,8 @@ export interface ConfigApi {
   readonly clesConfiguration?: readonly KeyObject[];
   /** CLU-04, E-20 : accès à la grappe de la région (jetons d'amorçage, nœuds) ; absent : aucune adhésion. */
   readonly grappe?: PorteGrappe;
+  /** T2-11 : moteur de déploiement (APP-01 à APP-06) ; absent : les routes `/applications` répondent 503. */
+  readonly moteur?: Moteur;
 }
 
 /**
@@ -869,6 +878,166 @@ export const executantsOrganisation = Object.fromEntries(
     },
   ]),
 );
+
+const ACTIONS_APPLICATION: Readonly<Record<string, ActionApplication>> = {
+  demarrer: 'demarrer',
+  arreter: 'arreter',
+  redemarrer: 'redemarrer',
+  activer: 'activer',
+  desactiver: 'desactiver',
+  supprimer: 'supprimer',
+};
+
+interface LigneApplication {
+  id: string;
+  organisation_id: string;
+  nom: string;
+  domaine: string;
+  classe: string;
+  etat: string;
+  region: string | null;
+  version_desiree: string | null;
+}
+const enApplication = (l: LigneApplication): Record<string, unknown> => ({
+  id: l.id,
+  organisationId: l.organisation_id,
+  nom: l.nom,
+  domaine: l.domaine,
+  classe: l.classe,
+  etat: l.etat,
+  region: l.region ?? 'mere',
+  ...(l.version_desiree !== null ? { versionDesiree: l.version_desiree } : {}),
+});
+const COLONNES_APPLICATION = `a.id, a.organisation_id, a.nom, a.domaine, a.classe, a.etat,
+  a.manifeste #>> '{spec,region}' AS region,
+  (SELECT d.numero::text FROM deploiements d WHERE d.application_id = a.id AND d.etat = 'ACTIF') AS version_desiree`;
+
+/** APP-01, APP-02, APP-06 : applications d'une organisation ; toute écriture est une tâche suivie (API-04). */
+@Controller('api/v1')
+class ControleurApplications {
+  constructor(@Inject(CONFIG) private readonly config: ConfigApi) {}
+
+  private moteur(): Moteur {
+    if (this.config.moteur === undefined)
+      throw new ErreurMetier('DEPLOYMENT_ENGINE_NOT_CONFIGURED', 503, 'moteur de déploiement non configuré');
+    return this.config.moteur;
+  }
+
+  @Get('applications')
+  @Exige('applications:lire')
+  async lister(@Req() req: Requete, @Query() q: Record<string, unknown>): Promise<unknown> {
+    const x = contexteDe(req);
+    const principal = `jeton:${x.principal.id}`;
+    const d = lirePage(q, { organisationId: filtres.uuid() }, this.config.curseurs, principal, 'listerApplications:id');
+    // Cloisonnement : on ne liste que sa propre organisation ; une autre est introuvable.
+    if (d.filtre['organisationId'] !== undefined) memeOrganisation(x, String(d.filtre['organisationId']));
+    const r = await this.config.pool.query<LigneApplication>(
+      `SELECT ${COLONNES_APPLICATION} FROM applications a
+        WHERE a.organisation_id = $1 AND ($2::uuid IS NULL OR a.id > $2::uuid) ORDER BY a.id LIMIT $3`,
+      [x.principal.organisationId, d.position?.[0] ?? null, d.limite + 1],
+    );
+    return construirePage(
+      r.rows,
+      d,
+      this.config.curseurs,
+      principal,
+      'listerApplications:id',
+      (l) => [l.id],
+      enApplication,
+    );
+  }
+
+  @Get('applications/:applicationId')
+  @Exige('applications:lire')
+  async lire(@Req() req: Requete, @Param('applicationId') id: string): Promise<unknown> {
+    const x = contexteDe(req);
+    identifiant(id, 'APPLICATION_NOT_FOUND');
+    const r = await this.config.pool.query<LigneApplication>(
+      `SELECT ${COLONNES_APPLICATION} FROM applications a WHERE a.id = $1 AND a.organisation_id = $2`,
+      [id, x.principal.organisationId],
+    );
+    const l = r.rows[0];
+    if (l === undefined) throw new ErreurMetier('APPLICATION_NOT_FOUND', 404, 'application introuvable');
+    return enApplication(l);
+  }
+
+  /** APP-01 : le manifeste est validé et le nom réservé avant la mise en file (409 et 422 synchrones). */
+  @Post('applications')
+  @Exige('applications:ecrire')
+  async creer(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    const n = validerCorps('creerApplication', corps) as { organisationId: string; manifeste: unknown };
+    memeOrganisation(contexteDe(req), n.organisationId);
+    const m = this.moteur();
+    const r = await idempotent(this.config, req, 'creerApplication', corps, async (c, x) => {
+      const o = await c.query<{ quotas: Partial<Record<keyof Moteur['quotas'], unknown>> }>(
+        'SELECT quotas FROM organisations WHERE id = $1 AND supprime_le IS NULL',
+        [n.organisationId],
+      );
+      // Quotas de l'organisation quand ils sont posés ; sinon ceux de la configuration du moteur.
+      const q = o.rows[0]?.quotas ?? {};
+      const quotas = {
+        memoireOctets: typeof q.memoireOctets === 'number' ? q.memoireOctets : m.quotas.memoireOctets,
+        processeurMillicoeurs:
+          typeof q.processeurMillicoeurs === 'number' ? q.processeurMillicoeurs : m.quotas.processeurMillicoeurs,
+        disqueOctets: typeof q.disqueOctets === 'number' ? q.disqueOctets : m.quotas.disqueOctets,
+      };
+      const d = await demanderCreation(c, x, { ...m, quotas }, n.organisationId, n.manifeste);
+      return { statut: 202, reponse: { tacheId: d.tacheId, etat: 'EN_FILE', ressourceId: d.applicationId } };
+    });
+    return envoyer(rep, r, `/api/v1/jobs/${(r.reponse as { tacheId: string }).tacheId}`);
+  }
+
+  /** APP-02, APP-06 : action de cycle de vie ou mise à jour ; la machine et la saisie du nom sont jugées avant la file. */
+  @Post('applications/:applicationId/actions/:evenement')
+  @Exige('applications:ecrire')
+  async agir(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Param('applicationId') id: string,
+    @Param('evenement') evenement: string,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    identifiant(id, 'APPLICATION_NOT_FOUND');
+    const n = (validerCorps('agirSurApplication', corps) ?? {}) as {
+      confirmationNom?: string;
+      source?: unknown;
+      migration?: { id: string; compatiblePrecedente: boolean };
+    };
+    const m = this.moteur();
+    const r = await idempotent(this.config, req, 'agirSurApplication', corps ?? null, async (c, x) => {
+      // Cloisonnement : l'application d'une autre organisation est introuvable.
+      const a = await c.query('SELECT 1 FROM applications WHERE id = $1 AND organisation_id = $2', [
+        id,
+        x.principal.organisationId,
+      ]);
+      if (a.rowCount !== 1) throw new ErreurMetier('APPLICATION_NOT_FOUND', 404, 'application introuvable');
+      let tacheId: string;
+      if (evenement === 'mettre_a_jour') {
+        if (n.source === undefined)
+          throw new ErreurMetier('VALIDATION_FAILED', 400, 'mettre_a_jour : `source` (image par empreinte) requise');
+        ({ tacheId } = await demanderMiseAJour(c, x, m, id, {
+          source: n.source,
+          ...(n.migration !== undefined ? { migration: n.migration } : {}),
+        }));
+      } else {
+        const action = Object.hasOwn(ACTIONS_APPLICATION, evenement) ? ACTIONS_APPLICATION[evenement] : undefined;
+        if (action === undefined)
+          throw new ErreurMetier(
+            'ACTION_NOT_DELIVERED',
+            501,
+            `l'action « ${evenement.slice(0, 40)} » n'est pas livrée`,
+          );
+        ({ tacheId } = await demanderAction(c, x, id, action, n.confirmationNom));
+      }
+      return { statut: 202, reponse: { tacheId, etat: 'EN_FILE', ressourceId: id } };
+    });
+    return envoyer(rep, r, `/api/v1/jobs/${(r.reponse as { tacheId: string }).tacheId}`);
+  }
+}
 
 @Controller('api/v1')
 class ControleurPlateforme {
@@ -1630,6 +1799,7 @@ const CONTROLEURS = [
   ControleurTaches,
   ControleurCrochets,
   ControleurNoeuds,
+  ControleurApplications,
 ] as const;
 
 export interface RoutePlateforme {

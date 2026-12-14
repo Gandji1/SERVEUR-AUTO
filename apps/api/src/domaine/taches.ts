@@ -136,6 +136,46 @@ export interface Executant {
 const codeDe = (e: unknown): string => (e instanceof ErreurMetier ? e.code : 'INTERNAL');
 
 /**
+ * Bail d'exécution (APP-01) : l'exécutant qui prend une tâche en détient un verrou consultatif de SESSION sur une
+ * connexion dédiée, pris AVANT que la tâche passe EN_COURS. Un processus mort perd sa connexion, donc son verrou :
+ * une tâche EN_COURS (ou en COMPENSATION) dont personne ne détient le verrou est orpheline. Aucune horloge ni
+ * colonne de plus : le verrou est la vérité sur « quelqu'un s'en occupe ».
+ */
+const clesBail = (id: string): [number, number] => {
+  const h = id.replaceAll('-', '');
+  return [Number.parseInt(h.slice(16, 24), 16) | 0, Number.parseInt(h.slice(24, 32), 16) | 0];
+};
+const SOUS_ESPACE_BAIL = 7_211;
+
+async function prendreBail(bail: Client, id: string, bloquant: boolean): Promise<boolean> {
+  const [a, b] = clesBail(id);
+  // Clé de 64 bits (deux entiers) tirée de l'identifiant ; la première moitié est décalée pour ne pas heurter d'autres usages.
+  const cles = [a ^ SOUS_ESPACE_BAIL, b];
+  if (bloquant) {
+    await bail.query('SELECT pg_advisory_lock($1::int, $2::int)', cles);
+    return true;
+  }
+  const r = await bail.query<{ ok: boolean }>('SELECT pg_try_advisory_lock($1::int, $2::int) AS ok', cles);
+  return r.rows[0]?.ok === true;
+}
+
+interface Prise {
+  readonly ligne: LigneTache;
+  /** Connexion qui détient le bail ; à libérer avec `lacherBail`. */
+  readonly bail: Client;
+}
+
+async function lacherBail(bail: Client): Promise<void> {
+  try {
+    await bail.query('SELECT pg_advisory_unlock_all()');
+    bail.release();
+  } catch {
+    // Connexion rompue : jamais remise dans le pool ; le verrou disparaît avec elle.
+    bail.release(true);
+  }
+}
+
+/**
  * Exécute une tâche en file (SKIP LOCKED : plusieurs exécuteurs sans double prise). Échec : reprise jusqu'à
  * REPRISES_MAX, puis compensation ; une compensation en échec mène à ECHOUEE avec alerte humaine (audit).
  * Renvoie l'identifiant traité, ou undefined si la file est vide.
@@ -145,17 +185,97 @@ export async function executerSuivante(
   executants: Readonly<Record<string, Executant>>,
 ): Promise<string | undefined> {
   const x: Contexte = { auteur: 'systeme:taches', correlation: '' };
-  const prise = await transaction(pool, async (c) => {
-    const r = await c.query<LigneTache>(
-      "SELECT * FROM taches WHERE etat = 'EN_FILE' ORDER BY cree_le LIMIT 1 FOR UPDATE SKIP LOCKED",
-    );
-    const l = r.rows[0];
-    if (!l) return undefined;
-    const xi = { ...x, correlation: l.id.replaceAll('-', '') };
-    await transitionner(c, xi, l.id, 'demarrer');
-    return { ...l, etat: 'EN_COURS' as const };
-  });
-  if (prise === undefined) return undefined;
+  const bail = await pool.connect();
+  let prise: LigneTache | undefined;
+  try {
+    prise = await transaction(pool, async (c) => {
+      const r = await c.query<LigneTache>(
+        "SELECT * FROM taches WHERE etat = 'EN_FILE' ORDER BY cree_le LIMIT 1 FOR UPDATE SKIP LOCKED",
+      );
+      const l = r.rows[0];
+      if (!l) return undefined;
+      // Le bail est pris AVANT la validation de EN_COURS : aucune fenêtre où la tâche serait « orpheline ».
+      await prendreBail(bail, l.id, true);
+      const xi = { ...x, correlation: l.id.replaceAll('-', '') };
+      await transitionner(c, xi, l.id, 'demarrer');
+      return { ...l, etat: 'EN_COURS' as const };
+    });
+  } catch (e) {
+    await lacherBail(bail);
+    throw e;
+  }
+  if (prise === undefined) {
+    await lacherBail(bail);
+    return undefined;
+  }
+  try {
+    await jouer(pool, executants, { ligne: prise, bail }, 'EN_COURS');
+    return prise.id;
+  } finally {
+    await lacherBail(bail);
+  }
+}
+
+/**
+ * Reprise au démarrage (et à chaque tour) des tâches ORPHELINES : EN_COURS ou en COMPENSATION sans bail. Une tâche
+ * EN_COURS reprend à l'étape idempotente (une tentative est consommée) ; sans tentative restante, ou si la
+ * compensation était en cours, elle est compensée. Ainsi un processus mort ne laisse pas de reliquats (APP-01).
+ * Renvoie les tâches reprises.
+ */
+export async function reprendreOrphelines(
+  pool: pg.Pool,
+  executants: Readonly<Record<string, Executant>>,
+): Promise<string[]> {
+  const reprises: string[] = [];
+  const candidates = await pool.query<{ id: string }>(
+    "SELECT id FROM taches WHERE etat IN ('EN_COURS', 'COMPENSATION') ORDER BY cree_le",
+  );
+  for (const { id } of candidates.rows) {
+    const bail = await pool.connect();
+    let libre: boolean;
+    try {
+      libre = await prendreBail(bail, id, false);
+    } catch (e) {
+      await lacherBail(bail);
+      throw e;
+    }
+    if (!libre) {
+      await lacherBail(bail);
+      continue;
+    }
+    try {
+      const ligne = (await pool.query<LigneTache>('SELECT * FROM taches WHERE id = $1', [id])).rows[0];
+      if (ligne === undefined || (ligne.etat !== 'EN_COURS' && ligne.etat !== 'COMPENSATION')) continue;
+      const x: Contexte = { auteur: 'systeme:taches', correlation: id.replaceAll('-', '') };
+      let depart: 'EN_COURS' | 'COMPENSATION' = ligne.etat;
+      if (depart === 'EN_COURS') {
+        depart = await transaction(pool, async (c) => {
+          const t = await c.query<{ tentatives: number }>('SELECT tentatives FROM taches WHERE id = $1', [id]);
+          if ((t.rows[0]?.tentatives ?? REPRISES_MAX) < REPRISES_MAX) {
+            await transitionner(c, x, id, 'reprendre_etape', 'TASK_ORPHANED');
+            return 'EN_COURS' as const;
+          }
+          await transitionner(c, x, id, 'echouer', 'TASK_ORPHANED');
+          return 'COMPENSATION' as const;
+        });
+      }
+      await jouer(pool, executants, { ligne, bail }, depart);
+      reprises.push(id);
+    } finally {
+      await lacherBail(bail);
+    }
+  }
+  return reprises;
+}
+
+/** Joue (ou rejoue) une tâche dont l'appelant détient le bail : étapes, reprises, compensation. */
+async function jouer(
+  pool: pg.Pool,
+  executants: Readonly<Record<string, Executant>>,
+  { ligne: prise }: Prise,
+  depart: 'EN_COURS' | 'COMPENSATION',
+): Promise<void> {
+  const x: Contexte = { auteur: 'systeme:taches', correlation: '' };
   // L'exécutant agit au nom du demandeur s'il est connu (ADM-06) ; sinon au nom du système.
   const demandeur = typeof prise.parametres['demandeur'] === 'string' ? prise.parametres['demandeur'] : undefined;
   const correlation = typeof prise.parametres['correlation'] === 'string' ? prise.parametres['correlation'] : undefined;
@@ -164,6 +284,20 @@ export async function executerSuivante(
     correlation: correlation ?? prise.id.replaceAll('-', ''),
   };
   const ex = executants[prise.type];
+  const compenser = async (): Promise<void> => {
+    try {
+      await transaction(pool, async (c) => {
+        await ex?.compenser?.(c, xi, enTache(prise), prise.parametres);
+        await transitionner(c, xi, prise.id, 'terminer');
+      });
+    } catch (ec) {
+      await transaction(pool, (c) => transitionner(c, xi, prise.id, 'echouer', codeDe(ec)));
+    }
+  };
+  if (depart === 'COMPENSATION') {
+    await compenser();
+    return;
+  }
   for (;;) {
     try {
       if (ex === undefined) throw new ErreurMetier('JOB_TYPE_UNKNOWN', 500, `aucun exécutant pour ${prise.type}`);
@@ -171,7 +305,7 @@ export async function executerSuivante(
         await ex.executer(c, xi, enTache(prise), prise.parametres);
         await transitionner(c, xi, prise.id, 'reussir');
       });
-      return prise.id;
+      return;
     } catch (e) {
       const code = codeDe(e);
       const reprise = ex !== undefined && !(e instanceof ErreurMetier && e.statut < 500);
@@ -185,15 +319,8 @@ export async function executerSuivante(
         return false;
       });
       if (encore) continue;
-      try {
-        await transaction(pool, async (c) => {
-          await ex?.compenser?.(c, xi, enTache(prise), prise.parametres);
-          await transitionner(c, xi, prise.id, 'terminer');
-        });
-      } catch (ec) {
-        await transaction(pool, (c) => transitionner(c, xi, prise.id, 'echouer', codeDe(ec)));
-      }
-      return prise.id;
+      await compenser();
+      return;
     }
   }
 }

@@ -349,6 +349,21 @@ paths:
                   description: Obligatoire pour `supprimer` (APP-02) — doit égaler le nom de l'application.
                   type: string
                 motif: { type: string, maxLength: 500 }
+                source:
+                  description: Pour `mettre_a_jour` (APP-06) — l'image du dépôt de l'organisation, par empreinte.
+                  type: object
+                  additionalProperties: false
+                  required: [image]
+                  properties:
+                    image: { type: string, maxLength: 512 }
+                migration:
+                  description: Pour `mettre_a_jour` — migration de base, précédée d'une sauvegarde, compatible avec la version antérieure.
+                  type: object
+                  additionalProperties: false
+                  required: [id, compatiblePrecedente]
+                  properties:
+                    id: { type: string, maxLength: 200 }
+                    compatiblePrecedente: { type: boolean }
       responses:
         '202': { $ref: '#/components/responses/TacheAcceptee' }
         '409': { $ref: '#/components/responses/Probleme' }
