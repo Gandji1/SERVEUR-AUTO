@@ -16,6 +16,6 @@ if [ -s "$DERNIERE_VALIDE" ]; then
   fi
 fi
 # PKI-08 : purge horaire des journaux (site peu fréquenté compris).
-( while sleep 3600; do /usr/local/bin/purger-journal.sh || true; done ) &
+( while sleep "${PERIODE_PURGE:-3600}"; do /usr/local/bin/purger-journal.sh || true; done ) &
 echo "demarrer : configuration $config" >&2
 exec caddy run --config "$config" --adapter caddyfile

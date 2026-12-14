@@ -12,6 +12,7 @@
 import { isIP } from 'node:net';
 import { certificatPublicInterdit } from '@souverainnet/contracts';
 import type pg from 'pg';
+import { directivesCorps, empreinteRegistre, lignesCleDebit, nomZoneLimitation } from './passerelles-limites.js';
 
 /** E-10 §5 : délai avant blocage des niveaux CRS supérieurs à 1. */
 export const DELAI_BLOCAGE_NIVEAUX_SUPERIEURS_MS = 14 * 86_400_000;
@@ -27,7 +28,7 @@ export interface RoutePasserelle {
   /** Adresse IP littérale et port (« 10.42.0.7:8080 », « [fd00::7]:8080 »). */
   readonly amont: string;
   readonly enLigneLe: Date;
-  /** Niveau de paranoïa CRS visé pour ce site (1 à 4). */
+  /** Niveau de paranoïa CRS visé pour ce site (2 à 4 ; le niveau 1 bloque dès la mise en ligne). */
   readonly niveauCrs: number;
   readonly websocket: boolean;
   readonly corpsMaxOctets: number;
@@ -130,8 +131,20 @@ export function amontInterdit(ip: string): boolean {
   if (o[0] === 0x00 && o[1] === 0x64 && o[2] === 0xff && o[3] === 0x9b && o.slice(4, 12).every((x) => x === 0))
     return ipv4Interdite(o.slice(12));
   if (debut(12)) return true;
-  const [a = 0, b = 0] = o;
-  return (a === 0x20 && b === 0x02) || (a & 0xfe) === 0xfc || (a === 0xfe && (b & 0xc0) === 0x80) || a === 0xff;
+  // IPv4 « traduite » (SIIT, ::ffff:0:0:0/96) et NAT64 à usage local (64:ff9b:1::/48) : l'IPv4 y est enveloppée à
+  // des positions qui varient ; la plage entière est refusée plutôt que jugée.
+  if (debut(8) && o[8] === 255 && o[9] === 255 && o[10] === 0 && o[11] === 0) return true;
+  if (o[0] === 0x00 && o[1] === 0x64 && o[2] === 0xff && o[3] === 0x9b && o[4] === 0x00 && o[5] === 0x01) return true;
+  const [a = 0, b = 0, c = 0, d = 0] = o;
+  return (
+    (a === 0x20 && b === 0x02) || // 6to4
+    (a === 0x20 && b === 0x01 && c === 0 && d === 0) || // Teredo
+    (a & 0xfe) === 0xfc ||
+    (a === 0xfe && (b & 0xc0) === 0x80) ||
+    (a === 0xfe && (b & 0xc0) === 0xc0) || // site-local déprécié
+    (a === 0x01 && o.slice(1, 8).every((x) => x === 0)) || // 100::/64 (rejet)
+    a === 0xff
+  );
 }
 
 /** Erreurs de validation d'une route ; vide si la route peut entrer dans la configuration. */
@@ -141,11 +154,12 @@ export function controlerRoute(r: RoutePasserelle): string[] {
   const m = /^(\[(.+)\]|([0-9.]+)):(\d{1,5})$/.exec(r.amont);
   const ip = m?.[2] ?? m?.[3] ?? '';
   const port = Number(m?.[4] ?? 0);
-  if (m === null || isIP(ip) === 0 || port < 1 || port > 65_535)
+  if (m === null || isIP(ip) === 0 || ip.includes('%') || port < 1 || port > 65_535)
     e.push(`${r.nom} : amont « ${r.amont} » — adresse IP littérale et port exigés (E-14 §1, aucune résolution de nom)`);
   else if (amontInterdit(ip))
     e.push(`${r.nom} : amont ${ip} dans une plage interdite (boucle locale, liaison locale, multicast)`);
-  if (!Number.isInteger(r.niveauCrs) || r.niveauCrs < 1 || r.niveauCrs > 4) e.push(`${r.nom} : niveau CRS hors 1 à 4`);
+  if (!Number.isInteger(r.niveauCrs) || r.niveauCrs < 2 || r.niveauCrs > 4)
+    e.push(`${r.nom} : niveau CRS visé hors 2 à 4 (le niveau 1 bloque dès la mise en ligne)`);
   if (!Number.isInteger(r.corpsMaxOctets) || r.corpsMaxOctets < 1024 || r.corpsMaxOctets > 1_073_741_824)
     e.push(`${r.nom} : taille de corps hors 1 Kio à 1 Gio`);
   if (!Number.isInteger(r.debitParMinute) || r.debitParMinute < 1 || r.debitParMinute > 100_000)
@@ -247,9 +261,11 @@ function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
           `${i}${i}@upgrade header Upgrade *websocket*`,
           `${i}${i}respond @upgrade "WebSocket non déclaré pour ce site" 400`,
         ]),
+    // PKI-08 : clé de limitation = l'adresse (IPv6 : son /64) ; zone propre au site, nom injectif.
+    ...lignesCleDebit('{remote_host}', `${i}${i}`),
     `${i}${i}rate_limit {`,
-    `${i}${i}${i}zone s_${r.nom.replace(/[^a-z0-9]/g, '_')} {`,
-    `${i}${i}${i}${i}key {remote_host}`,
+    `${i}${i}${i}zone ${nomZoneLimitation(r.nom)} {`,
+    `${i}${i}${i}${i}key {cle_debit}`,
     `${i}${i}${i}${i}events ${String(r.debitParMinute)}`,
     `${i}${i}${i}${i}window 1m`,
     `${i}${i}${i}}`,
@@ -258,6 +274,8 @@ function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
     `${i}${i}${i}load_owasp_crs`,
     `${i}${i}${i}directives \``,
     `${i}${i}${i}${i}Include @coraza.conf-recommended`,
+    // PKI-08 : la borne de corps du pare-feu suit celle du site (la recommandée plafonne à 13 107 200 octets).
+    ...directivesCorps(r.corpsMaxOctets).map((x) => `${i}${i}${i}${i}${x}`),
     `${i}${i}${i}${i}Include @crs-setup.conf.example`,
     `${i}${i}${i}${i}SecAction "id:900000,phase:1,pass,t:none,nolog,setvar:tx.blocking_paranoia_level=${String(n.blocage)}"`,
     `${i}${i}${i}${i}SecAction "id:900001,phase:1,pass,t:none,nolog,setvar:tx.detection_paranoia_level=${String(n.detection)}"`,
@@ -436,12 +454,15 @@ export interface EtatPlanificateur {
   readonly prochaineGeneration: Date | null;
   /** Vrai une fois qu'une configuration a été appliquée. */
   readonly appliquee: boolean;
+  /** Empreinte du registre (routes et dérogations) à la dernière application : un changement régénère. */
+  readonly empreinte?: string;
 }
 
 /**
- * SEC-10 : tour du planificateur. Régénère et applique la configuration au premier tour, puis chaque fois que
- * `prochaineGeneration` (J+14 d'un site, fin de dérogation) est atteinte : le blocage des niveaux supérieurs
- * n'attend aucune action humaine. Ne lève jamais ; un échec est alerté et réessayé au tour suivant.
+ * SEC-10 / PKI-07 : tour du planificateur. Le registre est LU à chaque tour. La configuration est régénérée et
+ * appliquée au premier tour, chaque fois que le registre a changé (nouvelle route, site désactivé, dérogation révoquée
+ * ou ajoutée), et chaque fois que `prochaineGeneration` (J+14 d'un site, fin de dérogation) est atteinte : rien
+ * n'attend d'action humaine. Ne lève jamais ; un échec est alerté et réessayé au tour suivant.
  */
 export async function tourPasserelles(
   etat: EtatPlanificateur,
@@ -451,10 +472,11 @@ export async function tourPasserelles(
   alerter: (message: string, champs: Record<string, unknown>) => void,
 ): Promise<EtatPlanificateur> {
   const t = maintenant();
-  if (etat.appliquee && (etat.prochaineGeneration === null || etat.prochaineGeneration.getTime() > t.getTime()))
-    return etat;
   try {
     const { routes, derogations } = await porte.lire();
+    const empreinte = empreinteRegistre({ routes, derogations });
+    const echeance = etat.prochaineGeneration !== null && etat.prochaineGeneration.getTime() <= t.getTime();
+    if (etat.appliquee && etat.empreinte === empreinte && !echeance) return etat;
     const c = genererConfiguration(routes, derogations, { ...options(t), maintenant: t });
     if (c.anomalies.length > 0) alerter('passerelle : anomalies de configuration', { anomalies: c.anomalies });
     const code = await porte.appliquer(c.caddyfile);
@@ -462,7 +484,7 @@ export async function tourPasserelles(
       alerter('passerelle : configuration non appliquée', { code });
       return etat;
     }
-    return { prochaineGeneration: c.prochaineGeneration, appliquee: true };
+    return { prochaineGeneration: c.prochaineGeneration, appliquee: true, empreinte };
   } catch (e) {
     alerter('passerelle : régénération en échec', { erreur: e instanceof Error ? e.message : String(e) });
     return etat;
