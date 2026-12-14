@@ -348,8 +348,8 @@ describe('OBS-04 — journaux structurés, cloisonnés par locataire, sans secre
     expect(c.compactor.retention_enabled).toBe(true);
     // Configuration effectivement chargée par le Loki en marche (la durée réelle de 30 j / 1 an : non vérifié).
     const effective = sondeTexte('http://sup-loki:3100/config').sortie;
-    expect(effective).toMatch(/retention_period: 720h/);
-    expect(effective).toMatch(/period: 8760h/);
+    expect(effective).toMatch(/retention_period: 30d/);
+    expect(effective).toMatch(/period: 1y/);
     expect(effective).toMatch(/retention_enabled: true/);
   });
 });
