@@ -123,7 +123,8 @@ describe('DNS-18 — extensions alignées, certificats, voisins', () => {
 
 describe('DNS-18 — formes normalisées, noms notoires contenus', () => {
   it('DNS-18 a : une étiquette à une lettre d’un notoire APRÈS repli des confusions est refusée (rnicrosofl)', () => {
-    for (const e of ['rnicrosofl', 'rnicrosoftt', 'paypa1l']) expect(controlerEtiquetteTrompeuse(e, NOMS), e).not.toBeNull();
+    for (const e of ['rnicrosofl', 'rnicrosoftt', 'paypa1l'])
+      expect(controlerEtiquetteTrompeuse(e, NOMS), e).not.toBeNull();
   });
 
   it('DNS-18 d : les tirets et les confusions rn/vv ne cachent plus un voisin', () => {

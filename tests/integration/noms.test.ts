@@ -1303,9 +1303,9 @@ describe('T2-01 — corrections : transfert expiré ou refusé, région, verrous
     const apres = await pool.query<{ titulaire_id: string }>('SELECT titulaire_id FROM noms WHERE id = $1', [n.id]);
     expect(apres.rows[0]?.titulaire_id).toBe(titulaireId);
     // Écriture directe contournant le code : refusée par la base (délai).
-    await expect(pool.query("UPDATE transferts_noms SET etat = 'ACCEPTE', tranche_le = now() WHERE id = $1", [t])).rejects.toThrow(
-      /délai du transfert dépassé/,
-    );
+    await expect(
+      pool.query("UPDATE transferts_noms SET etat = 'ACCEPTE', tranche_le = now() WHERE id = $1", [t]),
+    ).rejects.toThrow(/délai du transfert dépassé/);
     await transaction(pool, (c) => avancerEcheances(c, ctx()));
     expect(await etatsTransferts(n.id)).toEqual(['EXPIRE']);
     expect((await lireNom(n.id)).etat).toBe('ACTIF');
@@ -1336,7 +1336,15 @@ describe('T2-01 — corrections : transfert expiré ou refusé, région, verrous
   it('CLU-02 : la procédure documentée liste exactement les tables du registre portant le déclencheur de région (catalogue)', async () => {
     const tables = await tablesRegion();
     // Garde-fou : les tables historiques et les listes administrables (0033) sont bien du registre.
-    for (const t of ['noms', 'journal_noms', 'enregistrements_dns', 'transferts_noms', 'extensions', 'noms_reserves', 'noms_notoires'])
+    for (const t of [
+      'noms',
+      'journal_noms',
+      'enregistrements_dns',
+      'transferts_noms',
+      'extensions',
+      'noms_reserves',
+      'noms_notoires',
+    ])
       expect(tables, t).toContain(t);
     const doc = readFileSync(new URL('../../infra/grappe/registre-region.md', import.meta.url), 'utf8');
     const paragraphe = /\(SQLSTATE 25006\)([\s\S]*?)quand la région/.exec(doc)?.[1] ?? '';
@@ -1473,7 +1481,8 @@ describe('T2-01 — noms réservés (TDR §9.2, E-21 §1)', () => {
   /** Seconde extension, créée comme la première : « dans toute extension » se prouve sur deux au moins. */
   const secondeExtension = async (): Promise<string> =>
     transaction(pool, async (c) => {
-      const u = (await c.query<{ id: string }>('SELECT id FROM utilisateurs ORDER BY cree_le LIMIT 1')).rows[0]?.id ?? '';
+      const u =
+        (await c.query<{ id: string }>('SELECT id FROM utilisateurs ORDER BY cree_le LIMIT 1')).rows[0]?.id ?? '';
       const e = await c.query<{ id: string }>('INSERT INTO extensions (nom, cree_par) VALUES ($1, $2) RETURNING id', [
         `y${randomBytes(4).toString('hex')}`,
         u,
@@ -1502,8 +1511,12 @@ describe('T2-01 — noms réservés (TDR §9.2, E-21 §1)', () => {
         }
       }
       expect(
-        (await pool.query('SELECT 1 FROM noms WHERE extension_id = $1 AND etiquette = ANY($2)', [ext, [...TDR, ...E21]]))
-          .rowCount,
+        (
+          await pool.query('SELECT 1 FROM noms WHERE extension_id = $1 AND etiquette = ANY($2)', [
+            ext,
+            [...TDR, ...E21],
+          ])
+        ).rowCount,
       ).toBe(0);
     }
   });
@@ -1523,13 +1536,19 @@ describe('T2-01 — noms réservés (TDR §9.2, E-21 §1)', () => {
     expect(await transaction(pool, (c) => disponible(c, base.toUpperCase(), extensionId))).toBe(false);
     // Aucune conversion Unicode : U+212A (signe Kelvin), « İ » et l'ESZETT ne deviennent pas des lettres ASCII.
     for (const e of ['\u212Aarim', 'İstanbul', 'straße', 'caf\u00e9', 'a b'])
-      await expect(transaction(pool, (c) => reserver(c, ctx(), e, extensionId)), e).rejects.toMatchObject({
+      await expect(
+        transaction(pool, (c) => reserver(c, ctx(), e, extensionId)),
+        e,
+      ).rejects.toMatchObject({
         code: 'LABEL_INVALID',
         statut: 422,
       });
     // La forme stockée reste soumise à la grammaire : majuscules ou non, « -- » et tiret en bord sont refusés.
     for (const e of ['AB--CD', '-Ab', 'Ab-'])
-      await expect(transaction(pool, (c) => reserver(c, ctx(), e, extensionId)), e).rejects.toMatchObject({
+      await expect(
+        transaction(pool, (c) => reserver(c, ctx(), e, extensionId)),
+        e,
+      ).rejects.toMatchObject({
         code: 'LABEL_INVALID',
       });
   });

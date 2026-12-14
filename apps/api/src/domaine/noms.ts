@@ -325,7 +325,11 @@ export async function retirerNomNotoire(
 }
 
 /** Événements qui ramènent un nom en attente de transfert à son état d'avant, sans changer de titulaire. */
-const SORTIES_SANS_TRANSFERT: ReadonlySet<string> = new Set(['accepter_transfert', 'refuser_transfert', 'expirer_transfert']);
+const SORTIES_SANS_TRANSFERT: ReadonlySet<string> = new Set([
+  'accepter_transfert',
+  'refuser_transfert',
+  'expirer_transfert',
+]);
 
 /** Échéance du nom au moment de la dernière demande de transfert (NULL : demande antérieure à 0028, ou sans). */
 async function echeanceAvantTransfert(c: Client, nomId: string): Promise<Date | null> {
@@ -759,9 +763,8 @@ async function transfertATrancher(
   parTitulaireId: string,
   action: 'accepte' | 'refuse',
 ): Promise<{ nom_id: string; vers_titulaire_id: string }> {
-  const pre = (
-    await c.query<{ nom_id: string }>('SELECT nom_id FROM transferts_noms WHERE id = $1', [transfertId])
-  ).rows[0];
+  const pre = (await c.query<{ nom_id: string }>('SELECT nom_id FROM transferts_noms WHERE id = $1', [transfertId]))
+    .rows[0];
   if (pre === undefined) throw new ErreurMetier('TRANSFER_NOT_FOUND', 404, 'transfert introuvable');
   const n = (await c.query<Nom>('SELECT * FROM noms WHERE id = $1 FOR UPDATE', [pre.nom_id])).rows[0];
   const t = (
@@ -776,9 +779,10 @@ async function transfertATrancher(
     throw new ErreurMetier('TRANSFER_OTHER_PARTY', 403, `seule la partie receveuse ${action} un transfert`);
   if (n.etat !== 'TRANSFERT_EN_ATTENTE' || n.titulaire_id !== t.de_titulaire_id)
     throw new ErreurMetier('TRANSFER_CLOSED', 409, 'le nom n’est pas en attente de ce transfert');
-  const hors = await c.query<{ hors: boolean }>('SELECT (echeance IS NULL OR echeance <= now()) AS hors FROM noms WHERE id = $1', [
-    n.id,
-  ]);
+  const hors = await c.query<{ hors: boolean }>(
+    'SELECT (echeance IS NULL OR echeance <= now()) AS hors FROM noms WHERE id = $1',
+    [n.id],
+  );
   if (hors.rows[0]?.hors !== false)
     throw new ErreurMetier('TRANSFER_EXPIRED', 409, 'délai du transfert dépassé : il expire, il ne se tranche plus');
   return t;

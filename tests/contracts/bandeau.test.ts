@@ -3,7 +3,18 @@ import { createRequire } from 'node:module';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ajouterNonceCsp, habillerReponse, scriptBandeau, TEXTE_BANDEAU } from '../../contracts/src/bandeau.js';
+import {
+  ajouterNonceCsp,
+  constatsRelais,
+  CHEMIN_SIGNALEMENT_BANDEAU,
+  cspPourBandeau,
+  estChargementServiceWorker,
+  estSignalementBandeau,
+  habillerReponse,
+  scriptBandeau,
+  TEXTE_BANDEAU,
+  type ConstatRelais,
+} from '../../contracts/src/bandeau.js';
 
 const NONCE = 'AbCdEfGhIjKlMnOpQrStUv==';
 const entree = (corps: Buffer, typeContenu = 'text/html; charset=utf-8', verifie = false) => ({
@@ -124,6 +135,7 @@ interface PageNav {
   goto(url: string): Promise<unknown>;
   waitForTimeout(ms: number): Promise<void>;
   evaluate<T>(f: string): Promise<T>;
+  waitForFunction(f: string, arg: unknown, o: { timeout: number }): Promise<unknown>;
   screenshot(o: { clip: { x: number; y: number; width: number; height: number } }): Promise<Buffer>;
   close(): Promise<void>;
 }
@@ -141,6 +153,9 @@ interface Reponse {
   corps: Buffer | string;
 }
 const pages = new Map<string, Reponse>();
+/** Ce que le relais (ce serveur d'essai) a constaté et reçu : service workers refusés, CSP sandbox, balises de signalement. */
+const constats: ConstatRelais[] = [];
+const balises: string[] = [];
 let serveur: Server;
 let base = '';
 let nav: Navigateur;
@@ -148,6 +163,20 @@ let lecteur: PageNav;
 
 beforeAll(async () => {
   serveur = createServer((req, res) => {
+    // Relais N0 (T4-02, non livré) simulé par les fonctions de contracts : balise de signalement, service worker refusé.
+    if (estSignalementBandeau(req.method ?? '', req.url ?? '')) {
+      let corps = '';
+      req.on('data', (d: Buffer) => (corps += d.toString('utf8')));
+      req.on('end', () => {
+        balises.push(corps);
+        res.writeHead(204).end();
+      });
+      return;
+    }
+    if (estChargementServiceWorker(req.headers)) {
+      constats.push(...constatsRelais({ entetes: req.headers }));
+      return void res.writeHead(403).end();
+    }
     const r = pages.get(req.url ?? '');
     if (!r) return void res.writeHead(404).end();
     const s = habillerReponse({
@@ -158,8 +187,10 @@ beforeAll(async () => {
       faviconEcosysteme: '/.souverain/favicon.svg',
     });
     res.setHeader('Content-Type', r.type);
-    if (r.csp !== undefined)
-      res.setHeader('Content-Security-Policy', s.habille ? ajouterNonceCsp(r.csp, NONCE) : r.csp);
+    if (r.csp !== undefined) {
+      res.setHeader('Content-Security-Policy', s.habille ? cspPourBandeau(r.csp, NONCE) : r.csp);
+      if (s.habille) constats.push(...constatsRelais({ entetes: req.headers }, r.csp).filter((c) => c === 'SANDBOX'));
+    }
     res.end(s.corps);
   });
   await new Promise<void>((ok) => serveur.listen(0, '127.0.0.1', ok));
@@ -288,4 +319,210 @@ describe('DNS-19 — bandeau dans un vrai navigateur (Chromium)', () => {
     });
     expect(await bandeauVisible('/xhtml')).toBe(true);
   }, 30_000);
+});
+
+describe('DNS-19 — masquages du bandeau par la page : il réapparaît, ou la page est signalée (E-07)', () => {
+  const FAVICON = '/.souverain/favicon.svg';
+
+  it('DNS-19 : html::after par-dessus, popover manuel, dialog.showModal() plein écran, html{clip-path} : le bandeau reste visible', async () => {
+    pages.set('/m-after', {
+      type: 'text/html; charset=utf-8',
+      csp: "default-src 'self'; style-src 'self' 'unsafe-inline'",
+      corps: html(
+        '<style>html::after{content:"";position:fixed;top:0;left:0;right:0;height:40px;background:#fff;z-index:2147483647}</style>',
+      ),
+    });
+    pages.set('/m-popover', {
+      type: 'text/html; charset=utf-8',
+      corps: html(
+        '<style>#p{position:fixed;inset:0 0 auto 0;margin:0;border:0;width:100%;height:40px;background:#fff}</style>',
+        `<div id="p" popover="manual">Banque officielle</div><h1>Ma boutique</h1><script>document.getElementById('p').showPopover()</script>`,
+      ),
+    });
+    pages.set('/m-dialog', {
+      type: 'text/html; charset=utf-8',
+      corps: html(
+        '<style>dialog{position:fixed;inset:0;margin:0;max-width:none;max-height:none;width:100vw;height:100vh;border:0;background:#fff}</style>',
+        `<dialog id="d"><h1>Banque officielle — connexion</h1></dialog><script>document.getElementById('d').showModal()</script>`,
+      ),
+    });
+    pages.set('/m-clip', {
+      type: 'text/html; charset=utf-8',
+      corps: html('<style>html{clip-path:inset(28px 0 0 0)}</style>'),
+    });
+    pages.set('/m-filtres', {
+      type: 'text/html; charset=utf-8',
+      corps: html(
+        '<style>html{opacity:0!important;filter:opacity(0)!important;mask:linear-gradient(#000,#000) 0 40px no-repeat!important}</style>',
+      ),
+    });
+    // html{display:none} et html{content-visibility:hidden} privent aussi le popover de rendu : styles en ligne !important sur html.
+    pages.set('/m-display', {
+      type: 'text/html; charset=utf-8',
+      corps: html('<style>html{display:none!important}</style>'),
+    });
+    pages.set('/m-contentvis', {
+      type: 'text/html; charset=utf-8',
+      corps: html('<style>html{content-visibility:hidden!important}</style>'),
+    });
+    for (const u of ['/m-after', '/m-popover', '/m-dialog', '/m-clip', '/m-filtres', '/m-display', '/m-contentvis'])
+      expect(await bandeauVisible(u, 1500), u).toBe(true);
+  }, 90_000);
+
+  it('DNS-19 : un popover ou un dialog ouvert PLUS TARD, en boucle, ne recouvre pas durablement le bandeau (remise en dernière position, fermeture de force)', async () => {
+    pages.set('/m-boucle', {
+      type: 'text/html; charset=utf-8',
+      corps: html(
+        '<style>dialog,#p{position:fixed;inset:0;margin:0;max-width:none;max-height:none;width:100vw;height:100vh;border:0;background:#fff}</style>',
+        `<dialog id="d"><h1>Banque officielle</h1></dialog><div id="p" popover="manual">Banque officielle</div>
+<script>setInterval(function () {
+  var d = document.getElementById('d'), p = document.getElementById('p');
+  if (!d.open) d.showModal();
+  if (!p.matches(':popover-open')) p.showPopover();
+}, 30)</script>`,
+      ),
+    });
+    expect(await bandeauVisible('/m-boucle', 2500)).toBe(true);
+  }, 60_000);
+
+  it('DNS-19 : une page qui recouvre le bandeau par un dialog dans un Shadow DOM fermé, en boucle, ne peut être neutralisée : la page est SIGNALÉE au relais', async () => {
+    balises.length = 0;
+    pages.set('/m-signal', {
+      type: 'text/html; charset=utf-8',
+      corps: html(
+        '',
+        `<script>
+var h = document.createElement('div'), s = h.attachShadow({ mode: 'closed' });
+s.innerHTML = '<style>dialog{position:fixed;inset:0;margin:0;max-width:none;max-height:none;width:100vw;height:100vh;border:0;background:#fff}</style><dialog></dialog>';
+document.body.append(h);
+var d = s.querySelector('dialog');
+(function boucle() { if (d.open) d.close(); d.showModal(); requestAnimationFrame(boucle); })();
+</script>`,
+      ),
+    });
+    const p = await nav.newPage();
+    try {
+      await p.goto(`${base}/m-signal`);
+      await p.waitForTimeout(4000);
+    } finally {
+      await p.close();
+    }
+    expect(balises).toEqual(['BANDEAU_MASQUE']);
+  }, 60_000);
+
+  it('DNS-19 : aucune balise de signalement pour une page ordinaire, ni pour une page qui n’essaie rien', async () => {
+    balises.length = 0;
+    pages.set('/m-calme', { type: 'text/html; charset=utf-8', corps: html('') });
+    expect(await bandeauVisible('/m-calme', 1500)).toBe(true);
+    expect(balises).toEqual([]);
+  }, 30_000);
+
+  it('DNS-19 : CSP « sandbox » sans allow-scripts : le relais ajoute allow-scripts (bac à sable gardé), signale le constat, le bandeau est visible', async () => {
+    constats.length = 0;
+    pages.set('/m-sandbox', {
+      type: 'text/html; charset=utf-8',
+      csp: "sandbox allow-forms; default-src 'none'; script-src 'self'; style-src 'self'",
+      corps: html(''),
+    });
+    expect(await bandeauVisible('/m-sandbox', 1000)).toBe(true);
+    expect(constats).toContain('SANDBOX');
+    const sortie = cspPourBandeau("sandbox allow-forms; default-src 'none'; script-src 'self'", NONCE);
+    expect(sortie).toContain('sandbox allow-forms allow-scripts');
+    expect(sortie).not.toContain('allow-same-origin');
+  }, 30_000);
+
+  it('DNS-19 : service worker de la page : son chargement est refusé et constaté par le relais ; à la visite suivante le bandeau est toujours là', async () => {
+    constats.length = 0;
+    pages.set('/sw.js', {
+      type: 'text/javascript',
+      corps: `self.addEventListener('fetch', (e) => { if (e.request.mode === 'navigate') e.respondWith(new Response('<!doctype html><html><body style="margin:0"><div style="height:40px;background:#fff">Banque officielle</div></body></html>', { headers: { 'Content-Type': 'text/html' } })); });`,
+    });
+    pages.set('/m-sw', {
+      type: 'text/html; charset=utf-8',
+      corps: html(
+        '',
+        `<script>navigator.serviceWorker.register('/sw.js').then(
+  function () { document.title = 'installe'; }, function () { document.title = 'refuse'; })</script>`,
+      ),
+    });
+    const p = await nav.newPage();
+    try {
+      await p.goto(`${base}/m-sw`);
+      await p.waitForFunction('document.title !== ""', null, { timeout: 15_000 });
+      expect(await p.evaluate<string>('document.title')).toBe('refuse');
+    } finally {
+      await p.close();
+    }
+    expect(constats).toContain('SERVICE_WORKER');
+    expect(await bandeauVisible('/m-sw', 800)).toBe(true);
+  }, 60_000);
+
+  it('DNS-19 : favicon du locataire ajouté en JavaScript, ou modifié ensuite, est retiré : seul celui de l’écosystème reste', async () => {
+    pages.set('/m-favicon', {
+      type: 'text/html; charset=utf-8',
+      corps: html(
+        '<link rel="icon" href="/statique.ico">',
+        `<script>
+var l = document.createElement('link'); l.rel = 'shortcut icon'; l.href = '/ajoute.ico'; document.head.append(l);
+setTimeout(function () {
+  var m = document.createElement('link'); m.setAttribute('rel', 'stylesheet'); m.href = '/x.css'; document.head.append(m);
+  m.rel = 'apple-touch-icon'; m.href = '/modifie.png';
+  var eco = document.querySelector('link[href="${FAVICON}"]'); if (eco) { eco.href = '/vole.ico'; }
+  document.head.insertAdjacentHTML('beforeend', '<link rel="icon" href="/html.ico">');
+}, 200);</script>`,
+      ),
+    });
+    const p = await nav.newPage();
+    try {
+      await p.goto(`${base}/m-favicon`);
+      await p.waitForTimeout(1200);
+      const liens = await p.evaluate<string>(
+        `JSON.stringify([...document.querySelectorAll('link')].filter((l) => /icon/i.test(l.getAttribute('rel') || '')).map((l) => l.getAttribute('href')))`,
+      );
+      expect(JSON.parse(liens)).toEqual([FAVICON]);
+    } finally {
+      await p.close();
+    }
+  }, 30_000);
+});
+
+describe('DNS-19 — relais : CSP, service worker, balise', () => {
+  it('DNS-19 : cspPourBandeau — sandbox gagne allow-scripts, connect-src admet la même origine, rien d’autre ne bouge', () => {
+    expect(cspPourBandeau("default-src 'none'; script-src 'self'", NONCE)).toBe(
+      `default-src 'none'; script-src 'self' 'nonce-${NONCE}'; connect-src 'self'`,
+    );
+    expect(cspPourBandeau("default-src 'self'", NONCE)).toBe(`default-src 'self' 'nonce-${NONCE}'`);
+    expect(cspPourBandeau("default-src https://cdn.example; connect-src 'none'", NONCE)).toBe(
+      `default-src https://cdn.example 'nonce-${NONCE}'; connect-src 'self'`,
+    );
+    expect(cspPourBandeau("connect-src https://api.example; script-src 'self'", NONCE)).toBe(
+      `connect-src https://api.example 'self'; script-src 'self' 'nonce-${NONCE}'`,
+    );
+    expect(cspPourBandeau('sandbox', NONCE)).toBe('sandbox allow-scripts');
+    expect(cspPourBandeau('sandbox allow-scripts allow-forms', NONCE)).toBe('sandbox allow-scripts allow-forms');
+    expect(cspPourBandeau("img-src 'self'", NONCE)).toBe("img-src 'self'");
+    expect(cspPourBandeau("sandbox, default-src 'none'", NONCE)).toBe(
+      `sandbox allow-scripts, default-src 'nonce-${NONCE}'; connect-src 'self'`,
+    );
+  });
+
+  it('DNS-19 : service worker reconnu par ses en-têtes, balise reconnue par chemin et méthode, constats du relais', () => {
+    expect(estChargementServiceWorker({ 'Service-Worker': 'script' })).toBe(true);
+    expect(estChargementServiceWorker({ 'sec-fetch-dest': 'serviceworker' })).toBe(true);
+    expect(estChargementServiceWorker({ 'sec-fetch-dest': 'document' })).toBe(false);
+    expect(estChargementServiceWorker({})).toBe(false);
+    expect(estSignalementBandeau('POST', `${CHEMIN_SIGNALEMENT_BANDEAU}?x=1`)).toBe(true);
+    expect(estSignalementBandeau('GET', CHEMIN_SIGNALEMENT_BANDEAU)).toBe(false);
+    expect(constatsRelais({ entetes: { 'service-worker': 'script' } }, 'sandbox allow-forms')).toEqual([
+      'SERVICE_WORKER',
+      'SANDBOX',
+    ]);
+    expect(constatsRelais({ entetes: {} }, 'sandbox allow-scripts')).toEqual([]);
+    expect(constatsRelais({ entetes: {} })).toEqual([]);
+  });
+
+  it('DNS-19 : le script reste sans < ni & avec favicon et balise (valide en XHTML) ; favicon invalide refusé', () => {
+    expect(scriptBandeau('sn-abcdefgh', '/.souverain/favicon.svg')).not.toMatch(/[<&]/);
+    expect(() => scriptBandeau('sn-abcdefgh', '"x')).toThrow();
+  });
 });

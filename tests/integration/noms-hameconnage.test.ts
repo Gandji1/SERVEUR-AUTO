@@ -84,12 +84,17 @@ describe('T2-03 — extensions alignées', () => {
     const r = await pool.query<{ nom: string; categorie: string }>(
       "SELECT nom, categorie FROM noms_notoires WHERE ajoute_par = 'amorcage:0033' ORDER BY nom",
     );
-    expect(r.rows).toEqual([...NOMS_NOTOIRES].map((x) => ({ nom: x.nom, categorie: x.categorie })).sort((a, b) => (a.nom < b.nom ? -1 : 1)));
+    expect(r.rows).toEqual(
+      [...NOMS_NOTOIRES].map((x) => ({ nom: x.nom, categorie: x.categorie })).sort((a, b) => (a.nom < b.nom ? -1 : 1)),
+    );
   });
 
   it('DNS-18 a/c : une étiquette com, net, org (ou confondable) est refusée dans une extension alignée, admise ailleurs', async () => {
     for (const e of ['com', 'net', 'org', 'COM', 'c0m', 'corn'])
-      await expect(transaction(pool, (c) => reserver(c, ctx(), e, alignee)), e).rejects.toMatchObject({
+      await expect(
+        transaction(pool, (c) => reserver(c, ctx(), e, alignee)),
+        e,
+      ).rejects.toMatchObject({
         code: 'LABEL_DECEPTIVE',
         statut: 422,
       });
@@ -110,7 +115,19 @@ describe('T2-03 — extensions alignées', () => {
           alerter === undefined ? {} : { alerter },
         ),
       );
-    for (const sd of ['paypal', 'www.paypal', 'impots.gouv', 'google', 'com', 'a.net', 'pay-pal', 'g00gle', 'paypa1', 'api.org', 'x.Paypal'.toLowerCase()])
+    for (const sd of [
+      'paypal',
+      'www.paypal',
+      'impots.gouv',
+      'google',
+      'com',
+      'a.net',
+      'pay-pal',
+      'g00gle',
+      'paypa1',
+      'api.org',
+      'x.Paypal'.toLowerCase(),
+    ])
       await expect(ajouter(sd), sd).rejects.toMatchObject({ code: 'LABEL_DECEPTIVE', statut: 422 });
     expect(
       (await pool.query('SELECT 1 FROM enregistrements_dns WHERE nom_id = $1', [nom.id])).rowCount,
@@ -123,15 +140,24 @@ describe('T2-03 — extensions alignées', () => {
     await ajouter('paypal-ci', (s) => alertes.push(s));
     expect(alertes).toMatchObject([{ type: 'nom.notoire_inclus', etiquette: 'paypal-ci', cibles: ['paypal'] }]);
     expect(
-      (await pool.query("SELECT 1 FROM journal_audit WHERE action = 'nom.notoire_inclus' AND ressource = $1", [`nom/${nom.id}`]))
-        .rowCount,
+      (
+        await pool.query("SELECT 1 FROM journal_audit WHERE action = 'nom.notoire_inclus' AND ressource = $1", [
+          `nom/${nom.id}`,
+        ])
+      ).rowCount,
     ).toBe(1);
     // Hors extension alignée : aucun contrôle d'hameçonnage sur les sous-domaines.
     const l = await transaction(pool, (c) => reserver(c, ctx(), `libre${suffixe()}`, libre));
     await transaction(pool, (c) => attribuer(c, ctx(), l.id, titulaireId));
     await expect(
       transaction(pool, (c) =>
-        ajouterEnregistrement(c, ctx(), titulaireId, { nomId: l.id, sousDomaine: 'paypal', type: 'A', valeur: '41.79.1.2' }, PLAGES),
+        ajouterEnregistrement(
+          c,
+          ctx(),
+          titulaireId,
+          { nomId: l.id, sousDomaine: 'paypal', type: 'A', valeur: '41.79.1.2' },
+          PLAGES,
+        ),
       ),
     ).resolves.toBeTruthy();
   });
@@ -321,7 +347,10 @@ describe('T2-03 — extensions alignées', () => {
     expect(Math.abs(s.recuLe.getTime() - avant)).toBeLessThan(60_000);
     // L'application ne peut ni fixer recu_le à l'insertion, ni le modifier ensuite (droits de colonne).
     await expect(
-      pool.query("INSERT INTO signalements_noms (nom_id, source, motif, recu_le) VALUES ($1, 'page', 'AUTRE', now() - interval '3 days')", [a.id]),
+      pool.query(
+        "INSERT INTO signalements_noms (nom_id, source, motif, recu_le) VALUES ($1, 'page', 'AUTRE', now() - interval '3 days')",
+        [a.id],
+      ),
     ).rejects.toThrow('permission denied');
     await expect(pool.query("UPDATE signalements_noms SET recu_le = now() + interval '9 days'")).rejects.toThrow(
       'permission denied',

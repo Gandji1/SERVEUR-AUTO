@@ -402,10 +402,7 @@ export interface LectureRegistre {
 }
 
 /** PKI-07 : lit le REGISTRE (seule source de vérité des routes, INV-05) et en tire routes, dérogations et extensions alignées. */
-export async function lireRegistrePasserelle(
-  db: pg.Pool | pg.PoolClient,
-  region: string,
-): Promise<LectureRegistre> {
+export async function lireRegistrePasserelle(db: pg.Pool | pg.PoolClient, region: string): Promise<LectureRegistre> {
   const r = await db.query<{
     nom: string;
     amont: string;

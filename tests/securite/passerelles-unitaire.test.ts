@@ -262,7 +262,8 @@ describe('SEC-10 — planificateur : blocage automatique à J+14, horloge inject
     const appliquees: string[] = [];
     const alertes: string[] = [];
     const porte: PortePasserelle = {
-      lire: () => Promise.resolve({ routes: [route({ niveauCrs: 3 })], derogations: [], extensionsAlignees: new Set<string>() }),
+      lire: () =>
+        Promise.resolve({ routes: [route({ niveauCrs: 3 })], derogations: [], extensionsAlignees: new Set<string>() }),
       appliquer: (c) => {
         appliquees.push(c);
         return Promise.resolve(0);
@@ -305,7 +306,12 @@ describe('SEC-10 — planificateur : blocage automatique à J+14, horloge inject
     let n = 0;
     const alertes: string[] = [];
     const porte: PortePasserelle = {
-      lire: () => Promise.resolve({ routes: [route()], derogations: [derog({ valableJusqu: apres(30) })], extensionsAlignees: new Set<string>() }),
+      lire: () =>
+        Promise.resolve({
+          routes: [route()],
+          derogations: [derog({ valableJusqu: apres(30) })],
+          extensionsAlignees: new Set<string>(),
+        }),
       appliquer: () => {
         n++;
         return Promise.resolve(code);
@@ -399,7 +405,9 @@ describe('DNS-18 (b) — aucun certificat public pour une extension alignée', (
     });
     expect([...l]).toEqual([REPERTOIRE_INTERNE, 'https://ca.region-c.bni:9000/acme/acme/directory']);
     expect(repertoiresAcmeInternesDepuisEnvironnement({}).size).toBe(0);
-    expect(() => repertoiresAcmeInternesDepuisEnvironnement({ PASSERELLE_ACME_INTERNES: 'http://ca:9000/x' })).toThrow();
+    expect(() =>
+      repertoiresAcmeInternesDepuisEnvironnement({ PASSERELLE_ACME_INTERNES: 'http://ca:9000/x' }),
+    ).toThrow();
   });
 
   it('DNS-18 : l’autorité interne de la région sert les noms des extensions alignées', () => {

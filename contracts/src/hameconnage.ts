@@ -112,7 +112,8 @@ export const MESSAGES_REFUS_TROMPEUR: Readonly<Record<RefusTrompeur, string>> = 
   NOTOIRE_IDENTIQUE: 'identique à une marque ou à un domaine mondial notoire',
   NOTOIRE_PROCHE: 'distante d’une lettre d’une marque ou d’un domaine mondial notoire',
   NOTOIRE_CONFUSABLE: 'confondable (chiffres, lettres voisines) avec une marque ou un domaine mondial notoire',
-  EXTENSION_IMITEE: 'identique ou confondable avec une extension mondiale imitée (com, net, org…) : `x.com.nete` imite `x.com`',
+  EXTENSION_IMITEE:
+    'identique ou confondable avec une extension mondiale imitée (com, net, org…) : `x.com.nete` imite `x.com`',
 };
 
 /**
@@ -122,14 +123,12 @@ export const MESSAGES_REFUS_TROMPEUR: Readonly<Record<RefusTrompeur, string>> = 
  * « Proche » se mesure sur la forme sans tirets ET sur la forme repliée par la table de confusions : `rnicrosofl`
  * (rn pour m, l pour t) est à une lettre de `microsoft` une fois les confusions repliées.
  */
-export function controlerEtiquetteTrompeuse(
-  etiquette: string,
-  notoires: Iterable<string>,
-): VerdictTrompeur | null {
+export function controlerEtiquetteTrompeuse(etiquette: string, notoires: Iterable<string>): VerdictTrompeur | null {
   const e = etiquette.toLowerCase();
   const plat = sansTirets(e);
   const repli = replierConfusions(e);
-  for (const x of EXTENSIONS_IMITEES) if (plat === x || repli === replierConfusions(x)) return { refus: 'EXTENSION_IMITEE', notoire: x };
+  for (const x of EXTENSIONS_IMITEES)
+    if (plat === x || repli === replierConfusions(x)) return { refus: 'EXTENSION_IMITEE', notoire: x };
   let proche: string | undefined;
   let confusable: string | undefined;
   let procheReplie: string | undefined;
