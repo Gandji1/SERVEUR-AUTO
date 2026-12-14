@@ -13,18 +13,11 @@
             "ecosystem": "npm",
             "purl": "pkg:npm/minimatch@11.0.9?source=PUBLIC_REGISTRY"
           },
-          "dependency_groups": [
-            "dev"
-          ],
+          "dependency_groups": ["dev"],
           "groups": [
             {
-              "ids": [
-                "GHSA-3924-r96c-gp9w"
-              ],
-              "aliases": [
-                "CVE-2026-141514",
-                "GHSA-3924-r96c-gp9w"
-              ],
+              "ids": ["GHSA-3924-r96c-gp9w"],
+              "aliases": ["CVE-2026-141514", "GHSA-3924-r96c-gp9w"],
               "max_severity": "3.7"
             }
           ],
@@ -56,13 +49,9 @@
                   ]
                 }
               ],
-              "aliases": [
-                "CVE-2026-141514"
-              ],
+              "aliases": ["CVE-2026-141514"],
               "database_specific": {
-                "cwe_ids": [
-                  "CWE-1321"
-                ],
+                "cwe_ids": ["CWE-1321"],
                 "github_reviewed": true,
                 "github_reviewed_at": "2026-12-04T21:52:16Z",
                 "nvd_published_at": "2026-12-01T21:17:11Z",
