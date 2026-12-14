@@ -101,9 +101,10 @@ for (const d of docs) {
     d.data.webhooks = JSON.stringify({ namespaceSelector: SELECTEUR });
     d.data.enableDefaultRegistryMutation = 'false';
   }
-  if (d.kind === 'ClusterRole')
-    for (const k of Object.keys(d.metadata.labels ?? {}))
-      if (k.startsWith('rbac.authorization.k8s.io/aggregate-to-')) delete d.metadata.labels[k];
+  if (d.kind === 'ClusterRole' && d.metadata.labels !== undefined)
+    d.metadata.labels = Object.fromEntries(
+      Object.entries(d.metadata.labels).filter(([k]) => !k.startsWith('rbac.authorization.k8s.io/aggregate-to-')),
+    );
 }
 
 docs.push(

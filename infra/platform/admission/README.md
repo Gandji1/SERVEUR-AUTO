@@ -1,15 +1,59 @@
 # Admission et isolement des locataires (T2-10)
 
-Exigences : APP-11 à APP-15, SEC-11 (E-28). Essai : `tests/grappe/admission.test.ts` (banc k3d, lancé sous
-`flock /tmp/grappe.lock`). Ce fichier dit ce qui est PROUVÉ par un essai exécuté, ce qui ne l'est PAS, et ce que le
+Exigences : APP-11 à APP-15, SEC-11 (E-28). Essais : `tests/grappe/admission.test.ts` (banc k3d, lancé sous
+`flock /tmp/grappe.lock`, grappe désignée par `SOUVERAIN_GRAPPE`) et `tests/infra/admission-kyverno.test.ts` (cohérence
+des fichiers, sans grappe). Ce fichier dit ce qui est PROUVÉ par un essai exécuté, ce qui ne l'est PAS, et ce que le
 MOA doit trancher (ENG-11). Rien n'y est simulé.
+
+**Admission = Kyverno (ADR-32, décision D39 qui renverse D35).** La ValidatingAdmissionPolicy de D35 est retirée : CEL
+ne vérifie pas une signature cosign, or SEC-11 exige « toute image signée, refusée sinon ».
 
 | Fichier | Rôle |
 |---|---|
 | `espace-locataire.yaml` | Modèle d'espace d'une application : compte de service, réseau fermé, quota, plage de limites |
-| `politique-locataires.yaml` | Politique d'admission (ValidatingAdmissionPolicy, D35) : SEC-11, APP-11, APP-13, APP-14, APP-15 |
+| `politique-locataires.yaml` | Deux `ClusterPolicy` Kyverno (échec fermé, `Enforce`) + les ConfigMap des registres admis et des clés cosign : SEC-11, APP-11, APP-13, APP-14, APP-15 |
+| `kyverno/` | Publication amont v1.20.0 figée par empreinte (`kyverno-1.20.0.yaml`) et `rendre.mjs`, qui produit le manifeste installé |
+| `simulation.sh` | Installe Kyverno sur la grappe simulée (images importées sur les nœuds, sans accès Internet) |
 | `classe-gvisor.yaml` | RuntimeClass `gvisor` (gestionnaire `runsc`) |
 | `exceptions.yaml` | Exceptions des espaces de la plateforme (E-28), aucune pour un locataire |
+
+## SEC-11 — Kyverno : ce qui est prouvé, ce qui ne l'est pas
+
+Manifeste : `node kyverno/rendre.mjs` (images de `versions.lock` par empreinte, depuis `ghcr.io/kyverno` ou, avec
+`--miroir`, le miroir interne). Le rendu : webhook limité aux espaces portant `souverain.internal/locataire=true` et
+jamais `kyverno` ni `kube-system` ; 3 réplicas du contrôleur d'admission et un budget de disruption ; aucune
+ValidatingAdmissionPolicy générée ; pas de cache de vérification (un retrait de clé est immédiat) ; aucun registre non
+chiffré ni exception de politique ; seule l'autorité interne est de confiance pour le registre (`SSL_CERT_FILE`, ConfigMap
+`kyverno/souverain-ca-interne`) ; aucun rôle agrégé vers `admin`/`edit`/`view` (un locataire n'a aucune prise sur les
+politiques ni les exceptions).
+
+Configuration posée par le plan de contrôle, jamais dans le dépôt : `kube-system/souverain-cles-cosign` (clés publiques
+ECDSA P-256 du MOA, bout à bout pour une rotation ; VIDE dans le dépôt, donc aucune image admise) et
+`kube-system/souverain-registres-admis` (préfixe à « / » final : tout le dépôt dessous ; sans « / » : ce dépôt exact
+seulement). Format de signature : celui de `apps/api/src/domaine/signature-image.ts` (étiquette `sha256-<hex>.sig`).
+
+Prouvé par des essais exécutés sur une grappe k3d (voir les titres « SEC-11 » de `tests/grappe/admission.test.ts`) :
+image non signée, signée par une clé inconnue, signature d'une autre image : refusées ; signée par une clé de la
+configuration : admise ; rotation (deux clés) et configuration sans clé (rien n'est admis) ; image par étiquette,
+empreinte mal formée, registre hors écosystème, dépôt signé hors préfixes : refusés ; Kyverno injoignable : un pod de
+locataire est refusé et `kube-system` comme un espace ordinaire ne sont pas bloqués ; redémarrage de Kyverno sur des
+nœuds sans route vers Internet ; un locataire administrateur de son espace ne peut modifier ni la politique, ni les clés,
+ni les registres, ni le webhook, ni créer d'exception.
+
+Non vérifié :
+- **Zot réel de production** : l'essai emploie le Zot de `versions.lock` en TLS avec une autorité éphémère ; l'autorité
+  interne (step-ca) et le miroir `miroir.souverain.internal` ne sont pas déployés. Les images d'amont ne sont pas
+  re-signées à l'entrée du registre (E-28 §3, chaîne de construction T3-11).
+- **Espaces de la plateforme** (E-28 §2) : la liste d'exceptions reste vide, et le webhook ne les couvre pas ; les règles
+  « mêmes règles avec exceptions » s'y appliqueront quand leurs composants seront déployés (une `PolicyException` par
+  exception, ou l'étiquette de l'espace).
+- **Pods à conteneur éphémère** (sous-ressource `pods/ephemeralcontainers`) : non couverts, comme sous l'ancienne
+  politique. Les contrôleurs (Deployment…) ne sont pas filtrés : l'admission s'applique au pod, point unique.
+- **Limite de la grappe d'essai** : 3 réplicas d'admission sur 4 nœuds ; la reprise sur perte d'un nœud n'est pas essayée.
+- Deux autres politiques natives (`admission-noeuds.yaml`, CLU-04 ; `identites-revoquees.yaml`, CLU-08) restent des
+  ValidatingAdmissionPolicy : hors de ce ticket, à porter dans Kyverno si le MOA veut une seule technologie (INV-06).
+- `ClusterPolicy` est dépréciée par l'amont (v1.20.0) mais servie ; migration vers `ValidatingPolicy` / `ImageValidatingPolicy`
+  à prévoir avant la prochaine montée majeure (ADR, ENG-01).
 
 ## APP-12 — réseau fermé : prouvé par des connexions réelles
 

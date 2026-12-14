@@ -38,10 +38,38 @@ function pki(dossier: string, nom: string): void {
   const f = (n: string): string => join(dossier, n);
   if (existsSync(f('ca.crt')) && existsSync(f('zot.crt')) && existsSync(f('zot.key'))) return;
   const ec = ['-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes'];
-  openssl('req', '-x509', ...ec, '-days', '30', '-subj', '/CN=souverain-essai-ca', '-keyout', f('ca.key'), '-out', f('ca.crt'));
+  openssl(
+    'req',
+    '-x509',
+    ...ec,
+    '-days',
+    '30',
+    '-subj',
+    '/CN=souverain-essai-ca',
+    '-keyout',
+    f('ca.key'),
+    '-out',
+    f('ca.crt'),
+  );
   openssl('req', ...ec, '-subj', `/CN=${nom}`, '-keyout', f('zot.key'), '-out', f('zot.csr'));
   writeFileSync(f('ext.cnf'), `subjectAltName=DNS:${nom},IP:127.0.0.1\nbasicConstraints=CA:FALSE\n`);
-  openssl('x509', '-req', '-in', f('zot.csr'), '-CA', f('ca.crt'), '-CAkey', f('ca.key'), '-CAcreateserial', '-days', '30', '-extfile', f('ext.cnf'), '-out', f('zot.crt'));
+  openssl(
+    'x509',
+    '-req',
+    '-in',
+    f('zot.csr'),
+    '-CA',
+    f('ca.crt'),
+    '-CAkey',
+    f('ca.key'),
+    '-CAcreateserial',
+    '-days',
+    '30',
+    '-extfile',
+    f('ext.cnf'),
+    '-out',
+    f('zot.crt'),
+  );
   chmodSync(f('zot.key'), 0o644);
 }
 
@@ -61,10 +89,23 @@ export function demarrerZotTls(nom: string, reseau: string): ZotTls {
   );
   spawnSync('docker', ['rm', '-f', nom]);
   execFileSync('docker', [
-    'run', '-d', '--name', nom, '--network', reseau, '-p', '127.0.0.1::5000', '-v', `${dossier}:/etc/zot:ro`,
-    ZOT, 'serve', '/etc/zot/config.json',
+    'run',
+    '-d',
+    '--name',
+    nom,
+    '--network',
+    reseau,
+    '-p',
+    '127.0.0.1::5000',
+    '-v',
+    `${dossier}:/etc/zot:ro`,
+    ZOT,
+    'serve',
+    '/etc/zot/config.json',
   ]);
-  const port = Number(execFileSync('docker', ['port', nom, '5000/tcp'], { encoding: 'utf8' }).trim().split('\n')[0]?.split(':').pop());
+  const port = Number(
+    execFileSync('docker', ['port', nom, '5000/tcp'], { encoding: 'utf8' }).trim().split('\n')[0]?.split(':').pop(),
+  );
   return {
     hote: `${nom}:5000`,
     ca: readFileSync(join(dossier, 'ca.crt'), 'utf8'),
@@ -85,7 +126,15 @@ function envoyer(
 ): Promise<{ statut: number; entetes: Record<string, string | string[] | undefined>; corps: Buffer }> {
   return new Promise((ok, ko) => {
     const req = request(
-      { host: '127.0.0.1', port: z.port, method: methode, path: chemin, headers: entetes, ca: z.ca, servername: z.hote.split(':')[0] ?? '' },
+      {
+        host: '127.0.0.1',
+        port: z.port,
+        method: methode,
+        path: chemin,
+        headers: entetes,
+        ca: z.ca,
+        servername: z.hote.split(':')[0] ?? '',
+      },
       (rep) => {
         const m: Buffer[] = [];
         rep.on('data', (b: Buffer) => m.push(b));
@@ -113,7 +162,8 @@ async function pousserBlob(z: ZotTls, depot: string, contenu: Buffer): Promise<s
   const d = sha(contenu);
   const debut = await envoyer(z, 'POST', `/v2/${depot}/blobs/uploads/`);
   const lieu = debut.entetes['location'];
-  if (debut.statut !== 202 || typeof lieu !== 'string') throw new Error(`ouverture du dépôt de blob : ${String(debut.statut)}`);
+  if (debut.statut !== 202 || typeof lieu !== 'string')
+    throw new Error(`ouverture du dépôt de blob : ${String(debut.statut)}`);
   const fin = await envoyer(z, 'PUT', `${lieu}${lieu.includes('?') ? '&' : '?'}digest=${d}`, contenu, {
     'content-type': 'application/octet-stream',
     'content-length': String(contenu.length),
@@ -122,15 +172,23 @@ async function pousserBlob(z: ZotTls, depot: string, contenu: Buffer): Promise<s
   return d;
 }
 
-/** Pousse une image locale (déjà construite par Docker) au Zot d'essai sous `depot:etiquette` ; rend son empreinte. */
+/**
+ * Pousse au Zot d'essai une image DÉRIVÉE de `source` (« FROM source », une seule plateforme, sans attestation de
+ * construction : Zot refuse un index dont les autres plateformes manquent) sous `depot:etiquette` ; rend son empreinte.
+ */
 export function pousserImage(z: ZotTls, source: string, depot: string, etiquette: string): string {
   const ref = `${z.adresse}/${depot}:${etiquette}`;
-  execFileSync('docker', ['tag', source, ref]);
+  execFileSync('docker', ['build', '-q', '--provenance=false', '--sbom=false', '-t', ref, '-'], {
+    input: `FROM ${source}\n`,
+  });
   const sortie = execFileSync('docker', ['push', ref], { encoding: 'utf8' });
   const d = /digest: (sha256:[0-9a-f]{64})/.exec(sortie)?.[1];
   if (d === undefined) throw new Error(`empreinte introuvable : ${sortie}`);
   return d;
 }
+
+/** Référence locale (hôte Docker) de l'image poussée par `pousserImage`. */
+export const refLocale = (z: ZotTls, depot: string, etiquette: string): string => `${z.adresse}/${depot}:${etiquette}`;
 
 /**
  * Signature au format cosign (simple signing), écrite sous l'étiquette `sha256-<hex>.sig` du dépôt. `chargePour` :
@@ -154,7 +212,12 @@ export async function signerImageTls(
       mediaType: 'application/vnd.oci.image.manifest.v1+json',
       config: { mediaType: 'application/vnd.oci.image.config.v1+json', digest: blobConfig, size: config.length },
       layers: [
-        { mediaType: TYPE_CHARGE_COSIGN, digest: blobCharge, size: charge.length, annotations: { [ANNOTATION_SIGNATURE]: signature } },
+        {
+          mediaType: TYPE_CHARGE_COSIGN,
+          digest: blobCharge,
+          size: charge.length,
+          annotations: { [ANNOTATION_SIGNATURE]: signature },
+        },
       ],
     }),
   );
