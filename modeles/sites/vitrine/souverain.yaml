@@ -1,0 +1,19 @@
+# Modèle de site « Vitrine » (APP-08) : manifeste de l'application d'exemple (APP-10).
+# L'empreinte de l'archive est celle de modeles/sites/vitrine/site/ empaqueté par construireArchive (déterministe) :
+# tests/modeles/modeles-sites.test.ts la recalcule et refuse toute dérive.
+apiVersion: souverain/v1
+kind: Application
+metadata:
+  name: exemple-vitrine
+  organization: exemple
+spec:
+  domain: exemple-vitrine.exemple
+  template: vitrine
+  class: statique
+  region: region-a
+  source:
+    archive:
+      sha256: 'e42287c022db1db24e80b9d419661ef91abd124d069c00198664ec1cc4fee02e'
+  backup:
+    schedule: daily
+    retentionDays: 30

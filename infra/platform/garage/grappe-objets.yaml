@@ -42,6 +42,14 @@ data:
     api_bind_addr = "0.0.0.0:3900"
     root_domain = ".objets.souverain.internal"
 
+    # APP-03, ADR-20 : service statique mutualisé. Garage sert, en mode site web, les compartiments dont
+    # `website` est activé ; le nom d'hôte « <compartiment>.web.souverain.internal » désigne le compartiment.
+    # Ce port n'est joint que par les passerelles (Caddy, route générée depuis le registre), jamais par un
+    # locataire : un site statique n'a pas de pod, donc pas de compte S3.
+    [s3_web]
+    bind_addr = "0.0.0.0:3902"
+    root_domain = ".web.souverain.internal"
+
     # E-17 §1 : l'administration n'écoute QUE sur la boucle locale du conteneur (la ligne de commande de
     # Garage, lancée dans l'instance, s'y connecte) ; elle n'est ni dans le Service ni joignable du réseau.
     [admin]
@@ -56,6 +64,16 @@ spec:
   ports:
     - { name: s3, port: 3900 }
     - { name: rpc, port: 3901 }
+---
+# APP-03, ADR-20 : adresse stable du service web de Garage (l'amont d'une route de passerelle est une adresse IP
+# littérale, E-14 : le ClusterIP de ce Service).
+apiVersion: v1
+kind: Service
+metadata: { name: garage-web, namespace: objets }
+spec:
+  selector: { app: garage }
+  ports:
+    - { name: web, port: 3902, targetPort: 3902 }
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -94,6 +112,7 @@ spec:
           ports:
             - { name: s3, containerPort: 3900 }
             - { name: rpc, containerPort: 3901 }
+            - { name: web, containerPort: 3902 }
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: { drop: [ALL] }

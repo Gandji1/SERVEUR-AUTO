@@ -1,0 +1,19 @@
+# Modèle de site « Portfolio » (APP-08) : manifeste de l'application d'exemple (APP-10).
+# L'empreinte de l'archive est celle de modeles/sites/portfolio/site/ empaqueté par construireArchive (déterministe) :
+# tests/modeles/modeles-sites.test.ts la recalcule et refuse toute dérive.
+apiVersion: souverain/v1
+kind: Application
+metadata:
+  name: exemple-portfolio
+  organization: exemple
+spec:
+  domain: exemple-portfolio.exemple
+  template: portfolio
+  class: statique
+  region: region-a
+  source:
+    archive:
+      sha256: '3db5dfda35e684aa3d5dbf0b215c48a7a6fa16db43d59cfdd306461a1037775e'
+  backup:
+    schedule: daily
+    retentionDays: 30

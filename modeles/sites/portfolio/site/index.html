@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Studio Exemple - portfolio</title>
+    <meta name="description" content="Portfolio : une sélection de réalisations." />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="style.css" />
+    <script src="galerie.js" defer></script>
+  </head>
+  <body>
+    <header class="entete">
+      <div class="conteneur">
+        <a class="marque" href="index.html"><img src="favicon.svg" alt="" width="28" height="28" />Studio Exemple</a>
+        <nav aria-label="Navigation principale">
+          <a href="index.html" aria-current="page">Réalisations</a><a href="a-propos.html">À propos</a>
+        </nav>
+      </div>
+    </header>
+    <main>
+      <section class="heros">
+        <div class="conteneur">
+          <h1>Une sélection de réalisations</h1>
+          <p>Montrez votre travail : remplacez les illustrations par vos images (formats PNG, JPEG, WebP ou SVG).</p>
+        </div>
+      </section>
+      <section class="conteneur">
+        <h2>Galerie</h2>
+        <div class="filtres" role="group" aria-label="Filtrer par catégorie">
+          <button type="button" data-categorie="toutes" aria-pressed="true">Toutes</button>
+          <button type="button" data-categorie="identité" aria-pressed="false">Identité</button>
+          <button type="button" data-categorie="web" aria-pressed="false">Web</button>
+          <button type="button" data-categorie="édition" aria-pressed="false">Édition</button>
+        </div>
+        <div class="grille">
+          <figure class="carte travail" data-categorie="identité">
+            <img src="oeuvre-1.svg" alt="Aperçu de la réalisation 1" width="400" height="240" loading="lazy" />
+            <figcaption>Réalisation 1<span>identité</span></figcaption>
+          </figure>
+          <figure class="carte travail" data-categorie="web">
+            <img src="oeuvre-2.svg" alt="Aperçu de la réalisation 2" width="400" height="240" loading="lazy" />
+            <figcaption>Réalisation 2<span>web</span></figcaption>
+          </figure>
+          <figure class="carte travail" data-categorie="identité">
+            <img src="oeuvre-3.svg" alt="Aperçu de la réalisation 3" width="400" height="240" loading="lazy" />
+            <figcaption>Réalisation 3<span>identité</span></figcaption>
+          </figure>
+          <figure class="carte travail" data-categorie="web">
+            <img src="oeuvre-4.svg" alt="Aperçu de la réalisation 4" width="400" height="240" loading="lazy" />
+            <figcaption>Réalisation 4<span>web</span></figcaption>
+          </figure>
+          <figure class="carte travail" data-categorie="édition">
+            <img src="oeuvre-5.svg" alt="Aperçu de la réalisation 5" width="400" height="240" loading="lazy" />
+            <figcaption>Réalisation 5<span>édition</span></figcaption>
+          </figure>
+          <figure class="carte travail" data-categorie="édition">
+            <img src="oeuvre-6.svg" alt="Aperçu de la réalisation 6" width="400" height="240" loading="lazy" />
+            <figcaption>Réalisation 6<span>édition</span></figcaption>
+          </figure>
+        </div>
+      </section>
+    </main>
+    <footer class="pied">
+      <div class="conteneur">
+        <p>
+          &copy; Studio Exemple. Site hébergé sur l'infrastructure souveraine : aucune ressource externe n'est chargée.
+        </p>
+      </div>
+    </footer>
+  </body>
+</html>

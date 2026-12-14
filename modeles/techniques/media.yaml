@@ -1,0 +1,35 @@
+# APP-09 : modèle technique « Média (vidéo et transcodage) ». Le bloc `modele` décrit classe, ressources, services et sondes ; le bloc
+# `manifeste` est le manifeste de l'application d'exemple (APP-10), validé par contracts/souverain.schema.json.
+# L'empreinte de l'image d'exemple est un emplacement (zéros) : le banc construit l'image, la pousse au registre interne
+# et substitue son empreinte réelle avant le déploiement (tests/grappe/modeles-techniques.test.ts).
+# Transcodage FFmpeg isolé, file à concurrence bornée (APP-07) : MEDIA_API_URL et MEDIA_TOKEN.
+modele:
+  id: media
+  titre: Média (vidéo et transcodage)
+  types: [Vidéo courte, Streaming]
+  classe: argent
+  services: [bd, objets, file, transcodage]
+  sondes: { readiness: /sante/prete, liveness: /sante/vive }
+  ressources: { cpu: 500m, memory: 512Mi }
+manifeste:
+  apiVersion: souverain/v1
+  kind: Application
+  metadata:
+    name: exemple-media
+    organization: exemple
+  spec:
+    domain: exemple-media.exemple
+    template: media
+    class: argent
+    region: region-a
+    source:
+      image: registre.interne:5000/modeles/exemple@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    port: 8080
+    resources:
+      limits: { cpu: 500m, memory: 512Mi }
+    services:
+      database: { engine: postgresql, quota: 5Gi }
+      objects: { quota: 50Gi, maxFileSize: 512Mi }
+      sessions: base
+    health: { readiness: /sante/prete, liveness: /sante/vive }
+    backup: { schedule: daily, retentionDays: 30 }
