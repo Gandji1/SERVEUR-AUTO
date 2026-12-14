@@ -7,10 +7,15 @@ import { enregistrerEvenement } from '../donnees/evenements.js';
 import {
   appliquer,
   controlerEtiquette,
+  autoriser,
   controlerEtiquetteTrompeuse,
   etiquettesProches,
   MACHINES,
   MESSAGES_REFUS_TROMPEUR,
+  nomsNotoiresContenus,
+  replierConfusions,
+  type CategorieNotoire,
+  type Role,
 } from '@souverainnet/contracts';
 import { extensionAlignee } from './extensions.js';
 import type { Contexte } from './organisations.js';
@@ -114,13 +119,29 @@ export async function disponible(c: Client, etiquette: string, extensionId: stri
  * simultanées produisent un succès et un conflit, sans verrou applicatif ni lecture préalable. Un nom
  * retombé DISPONIBLE est repris par la même instruction.
  */
-export async function reserver(c: Client, x: Contexte, etiquette: string, extensionId: string): Promise<Nom> {
-  const refus = controlerEtiquette(etiquette);
+export async function reserver(
+  c: Client,
+  x: Contexte,
+  etiquette: string,
+  extensionId: string,
+  options: { readonly alerter?: (signal: SignalHameconnage) => void } = {},
+): Promise<Nom> {
+  // TDR §9.2 / E-21 §1 : les réservés viennent de la table administrable (toutes extensions, ou celle-ci).
+  const reserves = new Set(
+    (
+      await c.query<{ etiquette: string }>(
+        'SELECT etiquette FROM noms_reserves WHERE extension_id IS NULL OR extension_id = $1',
+        [extensionId],
+      )
+    ).rows.map((l) => l.etiquette),
+  );
+  const refus = controlerEtiquette(etiquette, reserves);
   if (refus !== null) throw new ErreurMetier('LABEL_INVALID', 422, `étiquette refusée : ${refus}`);
   const alignee = await extensionAlignee(c, extensionId);
+  const notoires = alignee ? await listerNotoires(c) : [];
   if (alignee) {
     // DNS-18 (a), E-21 §2 : refus motivé ; la voie de recours est la procédure de litige de la charte (JUR-01).
-    const t = controlerEtiquetteTrompeuse(etiquette);
+    const t = controlerEtiquetteTrompeuse(etiquette, notoires);
     if (t !== null)
       throw new ErreurMetier(
         'LABEL_DECEPTIVE',
@@ -148,31 +169,153 @@ export async function reserver(c: Client, x: Contexte, etiquette: string, extens
     correlation: x.correlation,
   });
   await journaliser(c, x, { ...n, etat: 'DISPONIBLE' }, 'reserver', 'RESERVE');
-  if (alignee) await signalerProches(c, x, n);
+  if (alignee) await signalerProches(c, x, n, notoires, options.alerter);
   return n;
 }
 
+/** Signal de surveillance DNS-18 (c)/(d) : à examiner par le support, jamais un refus. */
+export interface SignalHameconnage {
+  readonly type: 'nom.proche_signale' | 'nom.notoire_inclus';
+  readonly nomId: string;
+  readonly etiquette: string;
+  /** Noms proches (`etiquette` ou `etiquette.extension` pour une autre extension) ou noms notoires contenus. */
+  readonly cibles: readonly string[];
+}
+
+async function listerNotoires(c: Client): Promise<string[]> {
+  return (await c.query<{ nom: string }>('SELECT nom FROM noms_notoires ORDER BY nom')).rows.map((l) => l.nom);
+}
+
 /**
- * DNS-18 (d) : surveillance des étiquettes proches ou confusables avec un nom DÉJÀ enregistré de la même extension.
- * Pas un refus : une entrée d'audit `nom.proche_signale` met les noms voisins à l'examen du support.
+ * DNS-18 (c)/(d) : surveillance. (1) Étiquettes proches ou confusables avec un nom DÉJÀ enregistré, dans TOUTES les
+ * extensions (imiter un `.bni` en `.nete` est le cas visé), sur les formes normalisées (sans tirets, confusions
+ * repliées). (2) Noms notoires CONTENUS dans l'étiquette (`paypal-connexion`) : non refusés, car DNS-18 (a) ne
+ * refuse que l'identique et l'écart d'une lettre. Une ligne d'audit par signal, et l'alerte si l'appelant en fournit une
+ * (même schéma que recontrolerExtensions). La file d'examen et l'annuaire (SVC-01) relèvent de T5-02 (E-07 §5).
  */
-async function signalerProches(c: Client, x: Contexte, n: Nom): Promise<void> {
-  const r = await c.query<{ etiquette: string }>(
-    "SELECT etiquette FROM noms WHERE extension_id = $1 AND etat <> 'DISPONIBLE' AND id <> $2 AND abs(length(etiquette) - length($3::text)) <= 1",
-    [n.extension_id, n.id, n.etiquette],
+async function signalerProches(
+  c: Client,
+  x: Contexte,
+  n: Nom,
+  notoires: readonly string[],
+  alerter?: (signal: SignalHameconnage) => void,
+): Promise<void> {
+  const plat = n.etiquette.replaceAll('-', '');
+  const repli = replierConfusions(n.etiquette);
+  // Pré-filtre SQL sur les longueurs NORMALISÉES (la distance d'édition ≤ 1 borne l'écart de longueur à 1) :
+  // ni les tirets ni rn/vv n'écartent plus un voisin.
+  const r = await c.query<{ etiquette: string; extension_id: string; extension: string }>(
+    `SELECT no.etiquette, no.extension_id, e.nom AS extension
+       FROM noms no JOIN extensions e ON e.id = no.extension_id
+      WHERE no.etat <> 'DISPONIBLE' AND no.id <> $1
+        AND (abs(length(replace(no.etiquette, '-', '')) - $2::int) <= 1
+          OR abs(length(translate(replace(replace(replace(no.etiquette, '-', ''), 'rn', 'm'), 'vv', 'w'), '01i', 'oll'))
+                 - $3::int) <= 1)`,
+    [n.id, plat.length, repli.length],
   );
-  const proches = etiquettesProches(
-    n.etiquette,
-    r.rows.map((l) => l.etiquette),
+  const proches = new Set(
+    etiquettesProches(n.etiquette, new Set(r.rows.map((l) => l.etiquette)), { inclureIdentique: true }),
   );
-  if (proches.length > 0)
+  const cibles = r.rows
+    .filter((l) => proches.has(l.etiquette))
+    .map((l) => (l.extension_id === n.extension_id ? l.etiquette : `${l.etiquette}.${l.extension}`))
+    .sort();
+  const signaux: SignalHameconnage[] = [];
+  if (cibles.length > 0) signaux.push({ type: 'nom.proche_signale', nomId: n.id, etiquette: n.etiquette, cibles });
+  const contenus = nomsNotoiresContenus(n.etiquette, notoires);
+  if (contenus.length > 0)
+    signaux.push({ type: 'nom.notoire_inclus', nomId: n.id, etiquette: n.etiquette, cibles: contenus });
+  for (const sg of signaux) {
     await auditer(c, {
       auteur: x.auteur,
-      action: 'nom.proche_signale',
+      action: sg.type,
       ressource: `nom/${n.id}`,
-      apres: { etiquette: n.etiquette, proches },
+      apres: { etiquette: n.etiquette, [sg.type === 'nom.proche_signale' ? 'proches' : 'notoires']: sg.cibles },
       ...(x.adresse ? { adresse: x.adresse } : {}),
     });
+    alerter?.(sg);
+  }
+}
+
+/** Droit d'administrer les listes (réservés, notoires) : `extension.gerer` de contracts/droits.yaml (super-administrateur). */
+function exigerDroit(roles: readonly Role[], action: string): void {
+  const d = autoriser(
+    roles.map((role) => ({ role, organisationId: null })),
+    action,
+    { organisationId: null },
+  );
+  if (!d.permis || d.conditions.length > 0) throw new ErreurMetier('FORBIDDEN', 403, `droit requis : ${action}`);
+}
+
+/** TDR §9.2 : ajoute un nom réservé (`extensionId` null : toutes les extensions). Effet immédiat sur `reserver`. */
+export async function ajouterNomReserve(
+  c: Client,
+  x: Contexte,
+  roles: readonly Role[],
+  etiquette: string,
+  extensionId: string | null,
+  motif: string,
+): Promise<void> {
+  exigerDroit(roles, 'extension.gerer');
+  const e = etiquette.startsWith('_') ? etiquette.slice(1) : etiquette;
+  if (controlerEtiquette(e) !== null || motif.trim().length < 5)
+    throw new ErreurMetier('RESERVED_INVALID', 422, 'étiquette réservée invalide ou motif absent');
+  await c.query(
+    `INSERT INTO noms_reserves (etiquette, extension_id, ajoute_par, motif) VALUES ($1, $2, $3, $4)
+     ON CONFLICT DO NOTHING`,
+    [etiquette, extensionId, x.auteur, motif],
+  );
+  await auditer(c, {
+    auteur: x.auteur,
+    action: 'nom.reserve_ajoute',
+    ressource: `reserve/${etiquette}`,
+    apres: { extensionId, motif },
+    ...(x.adresse ? { adresse: x.adresse } : {}),
+  });
+}
+
+/** DNS-18 (a) : ajoute un nom notoire à la liste administrable. Effet immédiat sur `reserver`. */
+export async function ajouterNomNotoire(
+  c: Client,
+  x: Contexte,
+  roles: readonly Role[],
+  nom: string,
+  categorie: CategorieNotoire,
+): Promise<void> {
+  exigerDroit(roles, 'extension.gerer');
+  if (controlerEtiquette(nom) !== null) throw new ErreurMetier('NOTORIOUS_INVALID', 422, 'nom notoire invalide');
+  await c.query('INSERT INTO noms_notoires (nom, categorie, ajoute_par) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [
+    nom,
+    categorie,
+    x.auteur,
+  ]);
+  await auditer(c, {
+    auteur: x.auteur,
+    action: 'nom.notoire_ajoute',
+    ressource: `notoire/${nom}`,
+    apres: { categorie },
+    ...(x.adresse ? { adresse: x.adresse } : {}),
+  });
+}
+
+/** Retrait d'un nom notoire : motif écrit exigé (charte §6.1), tracé à l'audit. */
+export async function retirerNomNotoire(
+  c: Client,
+  x: Contexte,
+  roles: readonly Role[],
+  nom: string,
+  motif: string,
+): Promise<void> {
+  exigerDroit(roles, 'extension.gerer');
+  if (motif.trim().length < 10) throw new ErreurMetier('REASON_REQUIRED', 422, 'le retrait exige un motif écrit');
+  await c.query('DELETE FROM noms_notoires WHERE nom = $1', [nom]);
+  await auditer(c, {
+    auteur: x.auteur,
+    action: 'nom.notoire_retire',
+    ressource: `notoire/${nom}`,
+    apres: { motif },
+    ...(x.adresse ? { adresse: x.adresse } : {}),
+  });
 }
 
 /** Événements qui ramènent un nom en attente de transfert à son état d'avant, sans changer de titulaire. */
@@ -641,17 +784,30 @@ export async function cloreRevue(c: Client, x: Contexte, nomId: string, motif: s
 
 /**
  * DNS-19, E-07 §4 : seul un signalement d'imitation QUALIFIÉ par le support suspend le nom (jamais un signalement
- * brut : sinon n'importe qui suspendrait un concurrent). La décision est motivée et auditée avec le délai écoulé
+ * brut : sinon n'importe qui suspendrait un concurrent). Il n'existe ni route HTTP ni file de signalements à L2
+ * (formulaire public EXP-02, T5-02) : le support appelle cette fonction avec ses rôles authentifiés. La décision est motivée et auditée avec le délai écoulé
  * depuis la réception ; `dansLeDelai` dit si les 24 h ont été tenues.
  */
 export async function suspendreSurSignalementQualifie(
   c: Client,
   x: Contexte,
   nomId: string,
-  signalement: { readonly recuLe: Date; readonly qualifie: boolean; readonly motif: string },
+  roles: readonly Role[],
+  signalement: { readonly recuLe: Date; readonly motif: string },
 ): Promise<{ readonly nom: Nom; readonly dansLeDelai: boolean }> {
-  if (!signalement.qualifie)
-    throw new ErreurMetier('REPORT_NOT_QUALIFIED', 422, 'seul un signalement qualifié par le support suspend un nom');
+  // La qualification est l'acte du SUPPORT (E-07 §4) : un booléen fourni par l'appelant ne la crée pas. Le rôle
+  // est exigé, le droit `domaine.suspendre` évalué (sa condition revue_24h est tenue ici : délai mesuré et audité).
+  const d = autoriser(
+    roles.map((role) => ({ role, organisationId: null })),
+    'domaine.suspendre',
+    { organisationId: null },
+  );
+  if (!roles.includes('support') || !d.permis || d.conditions.some((k) => k !== 'revue_24h'))
+    throw new ErreurMetier(
+      'SUPPORT_REQUIRED',
+      403,
+      'seul le support peut qualifier un signalement et suspendre un nom',
+    );
   if (signalement.motif.trim().length < 10)
     throw new ErreurMetier('REPORT_REASON_REQUIRED', 422, 'la suspension exige une décision motivée');
   const nom = await changerNom(c, x, nomId, 'suspendre', { motif: signalement.motif });
@@ -660,7 +816,13 @@ export async function suspendreSurSignalementQualifie(
     auteur: x.auteur,
     action: 'nom.suspendu_sur_signalement',
     ressource: `nom/${nomId}`,
-    apres: { recuLe: signalement.recuLe.toISOString(), dansLeDelai, motif: signalement.motif },
+    apres: {
+      recuLe: signalement.recuLe.toISOString(),
+      dansLeDelai,
+      motif: signalement.motif,
+      qualifiePar: x.auteur,
+      role: 'support',
+    },
     ...(x.adresse ? { adresse: x.adresse } : {}),
   });
   return { nom, dansLeDelai };

@@ -7,8 +7,17 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { transaction } from '../../apps/api/src/donnees/base.js';
 import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
-import { attribuer, reserver, suspendreSurSignalementQualifie } from '../../apps/api/src/domaine/noms.js';
+import {
+  ajouterNomNotoire,
+  attribuer,
+  reserver,
+  retirerNomNotoire,
+  suspendreSurSignalementQualifie,
+  type SignalHameconnage,
+} from '../../apps/api/src/domaine/noms.js';
 import { creerOrganisation, type Contexte } from '../../apps/api/src/domaine/organisations.js';
+import { certificatPublicInterdit } from '../../contracts/src/hameconnage.js';
+import { extensionsAlignees } from '../../apps/api/src/domaine/extensions.js';
 import { baseDeTest } from './base.js';
 
 let b: Awaited<ReturnType<typeof baseDeTest>>;
@@ -98,36 +107,132 @@ describe('T2-03 — extensions alignées', () => {
     expect(r2.rowCount).toBe(0);
   });
 
-  it('DNS-19 : seul un signalement qualifié et motivé suspend le nom ; le délai de 24 h est mesuré', async () => {
+  it('DNS-18 b : les extensions alignées lues en base alimentent le refus de tout certificat public', async () => {
+    const xs = await extensionsAlignees(pool);
+    expect(xs.has('nete')).toBe(true);
+    expect(xs.has('bni')).toBe(false);
+    expect(certificatPublicInterdit('boutique.nete', xs)).toBe(true);
+    expect(certificatPublicInterdit('boutique.bni', xs)).toBe(false);
+  });
+
+  it('DNS-18 d : un nom d’une AUTRE extension, avec tirets ou rn/vv, est signalé (imiter un .bni en .nete)', async () => {
+    const base = `cotonou${suffixe()}`;
+    await transaction(pool, (c) => reserver(c, ctx(), base, libre));
+    const imite = await transaction(pool, (c) => reserver(c, ctx(), base.replace('cotonou', 'cot-onou'), alignee));
+    const r = await pool.query<{ apres: { proches: string[] } }>(
+      "SELECT apres FROM journal_audit WHERE action = 'nom.proche_signale' AND ressource = $1",
+      [`nom/${imite.id}`],
+    );
+    expect(r.rows[0]?.apres.proches).toEqual([`${base}.bni`]);
+    const m = `mamma${suffixe()}`;
+    await transaction(pool, (c) => reserver(c, ctx(), m, alignee));
+    const rn = await transaction(pool, (c) => reserver(c, ctx(), m.replace('mamma', 'rnarnrna'), alignee));
+    const r2 = await pool.query<{ apres: { proches: string[] } }>(
+      "SELECT apres FROM journal_audit WHERE action = 'nom.proche_signale' AND ressource = $1",
+      [`nom/${rn.id}`],
+    );
+    expect(r2.rows[0]?.apres.proches).toEqual([m]);
+    // Le même mot dans l'autre extension est l'imitation la plus directe : signalé aussi.
+    const meme = `identique${suffixe()}`;
+    await transaction(pool, (c) => reserver(c, ctx(), meme, libre));
+    const n = await transaction(pool, (c) => reserver(c, ctx(), meme, alignee));
+    const r3 = await pool.query<{ apres: { proches: string[] } }>(
+      "SELECT apres FROM journal_audit WHERE action = 'nom.proche_signale' AND ressource = $1",
+      [`nom/${n.id}`],
+    );
+    expect(r3.rows[0]?.apres.proches).toEqual([`${meme}.bni`]);
+  });
+
+  it('DNS-18 c/d : un nom notoire contenu (paypal-connexion, apple-id, impots-gouv) est admis mais signalé à l’audit et à l’alerte', async () => {
+    const alertes: SignalHameconnage[] = [];
+    for (const [e, attendu] of [
+      [`paypal-connexion-${suffixe()}`, ['paypal']],
+      [`apple-id-${suffixe()}`, ['apple']],
+      [`impots-gouv-${suffixe()}`, ['gouv', 'impots']],
+    ] as const) {
+      const n = await transaction(pool, (c) => reserver(c, ctx(), e, alignee, { alerter: (sg) => alertes.push(sg) }));
+      const r = await pool.query<{ apres: { notoires: string[] } }>(
+        "SELECT apres FROM journal_audit WHERE action = 'nom.notoire_inclus' AND ressource = $1",
+        [`nom/${n.id}`],
+      );
+      expect(r.rows[0]?.apres.notoires, e).toEqual(attendu);
+    }
+    expect(alertes.map((a) => a.type)).toEqual(['nom.notoire_inclus', 'nom.notoire_inclus', 'nom.notoire_inclus']);
+    // Hors extension alignée : aucune surveillance.
+    const l = await transaction(pool, (c) => reserver(c, ctx(), `paypal-boutique${suffixe()}`, libre));
+    expect(
+      (
+        await pool.query("SELECT 1 FROM journal_audit WHERE action = 'nom.notoire_inclus' AND ressource = $1", [
+          `nom/${l.id}`,
+        ])
+      ).rowCount,
+    ).toBe(0);
+  });
+
+  it('DNS-18 a : la liste des noms notoires est ADMINISTRABLE en base : un nom ajouté est refusé, retiré il est admis', async () => {
+    const mot = `marque${suffixe()}`;
+    expect((await transaction(pool, (c) => reserver(c, ctx(), mot, alignee))).etat).toBe('RESERVE');
+    const mot2 = `enseigne${suffixe()}`;
+    await expect(
+      transaction(pool, (c) => ajouterNomNotoire(c, ctx(), ['support'], mot2, 'marque')),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await transaction(pool, (c) => ajouterNomNotoire(c, ctx(), ['super_administrateur'], mot2, 'marque'));
+    await expect(transaction(pool, (c) => reserver(c, ctx(), mot2, alignee))).rejects.toMatchObject({
+      code: 'LABEL_DECEPTIVE',
+    });
+    await expect(transaction(pool, (c) => reserver(c, ctx(), `${mot2}x`, alignee))).rejects.toMatchObject({
+      code: 'LABEL_DECEPTIVE',
+    });
+    await expect(
+      transaction(pool, (c) => retirerNomNotoire(c, ctx(), ['super_administrateur'], mot2, 'court')),
+    ).rejects.toMatchObject({ code: 'REASON_REQUIRED' });
+    await transaction(pool, (c) =>
+      retirerNomNotoire(c, ctx(), ['super_administrateur'], mot2, 'retiré après contestation'),
+    );
+    expect((await transaction(pool, (c) => reserver(c, ctx(), mot2, alignee))).etat).toBe('RESERVE');
+    expect(
+      (
+        await pool.query("SELECT 1 FROM journal_audit WHERE action = 'nom.notoire_ajoute' AND ressource = $1", [
+          `notoire/${mot2}`,
+        ])
+      ).rowCount,
+    ).toBe(1);
+  });
+
+  it('DNS-19 : seul le SUPPORT, avec une décision motivée, suspend un nom ; auteur tracé ; le délai de 24 h est mesuré', async () => {
     const n = await transaction(pool, (c) => reserver(c, ctx(), `imitation${suffixe()}`, alignee));
     const actif = await transaction(pool, (c) => attribuer(c, ctx(), n.id, titulaireId));
-    const brut = { recuLe: new Date(), qualifie: false, motif: 'signalement brut non examiné' };
-    await expect(
-      transaction(pool, (c) => suspendreSurSignalementQualifie(c, ctx(), actif.id, brut)),
-    ).rejects.toMatchObject({ code: 'REPORT_NOT_QUALIFIED' });
+    const brut = { recuLe: new Date(), motif: 'signalement brut non examiné' };
+    for (const roles of [[], ['auditeur'], ['proprietaire'], ['developpeur']] as const)
+      await expect(
+        transaction(pool, (c) => suspendreSurSignalementQualifie(c, ctx(), actif.id, roles, brut)),
+      ).rejects.toMatchObject({ code: 'SUPPORT_REQUIRED', statut: 403 });
     await expect(
       transaction(pool, (c) =>
-        suspendreSurSignalementQualifie(c, ctx(), actif.id, { ...brut, qualifie: true, motif: 'court' }),
+        suspendreSurSignalementQualifie(c, ctx(), actif.id, ['support'], { ...brut, motif: 'court' }),
       ),
     ).rejects.toMatchObject({ code: 'REPORT_REASON_REQUIRED' });
     expect((await pool.query<{ etat: string }>('SELECT etat FROM noms WHERE id = $1', [actif.id])).rows[0]?.etat).toBe(
       'ACTIF',
     );
     const r = await transaction(pool, (c) =>
-      suspendreSurSignalementQualifie(c, ctx(), actif.id, {
+      suspendreSurSignalementQualifie(c, { ...ctx(), auteur: 'support:alice' }, actif.id, ['support'], {
         recuLe: new Date(Date.now() - 2 * 3_600_000),
-        qualifie: true,
         motif: 'imitation avérée d’un service tiers',
       }),
     );
     expect(r.nom.etat).toBe('SUSPENDU');
     expect(r.dansLeDelai).toBe(true);
+    const trace = await pool.query<{ auteur: string; apres: { qualifiePar: string } }>(
+      "SELECT auteur, apres FROM journal_audit WHERE action = 'nom.suspendu_sur_signalement' AND ressource = $1",
+      [`nom/${actif.id}`],
+    );
+    expect(trace.rows[0]).toMatchObject({ auteur: 'support:alice', apres: { qualifiePar: 'support:alice' } });
     const n2 = await transaction(pool, (c) => reserver(c, ctx(), `tardif${suffixe()}`, alignee));
     const a2 = await transaction(pool, (c) => attribuer(c, ctx(), n2.id, titulaireId));
     const tard = await transaction(pool, (c) =>
-      suspendreSurSignalementQualifie(c, ctx(), a2.id, {
+      suspendreSurSignalementQualifie(c, ctx(), a2.id, ['support'], {
         recuLe: new Date(Date.now() - 30 * 3_600_000),
-        qualifie: true,
         motif: 'imitation avérée, traitée tardivement',
       }),
     );
