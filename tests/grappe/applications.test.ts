@@ -10,6 +10,8 @@
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type pg from 'pg';
@@ -28,7 +30,7 @@ import {
   type Moteur,
 } from '../../apps/api/src/domaine/applications.js';
 import type { ChaineConstruction } from '../../apps/api/src/domaine/construction.js';
-import { sbomSyft } from '../../apps/api/src/domaine/construction.js';
+import { analyseOsvHorsLigne, sbomSyft } from '../../apps/api/src/domaine/construction.js';
 import {
   attendrePret,
   espaceDe,
@@ -41,12 +43,21 @@ import {
 import { ErreurMetier } from '../../apps/api/src/domaine/erreurs.js';
 import { disponible } from '../../apps/api/src/domaine/noms.js';
 import type { Contexte } from '../../apps/api/src/domaine/organisations.js';
-import { creerTache, executerSuivante, lireTache, transitionner } from '../../apps/api/src/domaine/taches.js';
-import { transaction } from '../../apps/api/src/donnees/base.js';
+import {
+  creerTache,
+  executerSuivante,
+  lireTache,
+  reprendreOrphelines,
+  REPRISES_MAX,
+  transitionner,
+} from '../../apps/api/src/domaine/taches.js';
+import { creerPool, transaction } from '../../apps/api/src/donnees/base.js';
+import { demarrerExecutant } from '../../apps/api/src/principal.js';
+import { zipStocke } from '../integration/outils/zip.js';
 import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
 import { espacesKubernetes, type AccesApi } from '../../apps/api/src/infra/espaces-k8s.js';
 import { registreHttp } from '../../apps/api/src/infra/registre-oci.js';
-import { banc, type Banc, type Locataire } from '../integration/api-base.js';
+import { banc, requete, type Banc, type Locataire } from '../integration/api-base.js';
 import {
   attendreZot,
   cleEphemere,
@@ -1013,5 +1024,240 @@ describe('APP-02 et APP-06 — vie de l’application, mise à jour progressive,
     );
     expect(existeEspace(app.ns)).toBe(false);
     expect(await etatApp(app.applicationId)).toBe('SUPPRIMEE');
+  }, 600_000);
+});
+
+/**
+ * « Processus mort » : exécute la vraie tâche sur la vraie grappe dans son propre pool (connexions étiquetées), puis
+ * se fige en pleine étape sans jamais finir. `tuer()` coupe ses connexions comme le ferait la mort du processus.
+ */
+function processusFige(
+  m: Moteur,
+  appName: string,
+  f: { echecsApresAppliquer?: number; figerApres: 'appliquer' | 'supprimerEspace' },
+): { fige: () => boolean; tuer: () => Promise<void> } {
+  const cs = new URL(pool.options.connectionString ?? '');
+  cs.searchParams.set('application_name', appName);
+  const zombie = creerPool(cs.toString());
+  const reel = m.grappe;
+  let figee = false;
+  let appels = 0;
+  const figer = (): Promise<never> => {
+    figee = true;
+    return new Promise<never>(() => undefined);
+  };
+  const grappe: PorteEspaces = {
+    ...reel,
+    appliquer: async (...a: Parameters<PorteEspaces['appliquer']>) => {
+      await reel.appliquer(...a);
+      if (++appels <= (f.echecsApresAppliquer ?? 0)) throw new Error('panne passagère après effet');
+      if (f.figerApres === 'appliquer') return figer();
+    },
+    supprimerEspace: async (...a: Parameters<PorteEspaces['supprimerEspace']>) => {
+      if (f.figerApres === 'supprimerEspace') return figer();
+      return reel.supprimerEspace(...a);
+    },
+  };
+  void executerSuivante(zombie, executantsApplications({ ...m, pool: zombie, grappe })).catch(() => undefined);
+  return {
+    fige: () => figee,
+    tuer: async () => {
+      await api.proprietaire.query(
+        'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND application_name = $1',
+        [appName],
+      );
+    },
+  };
+}
+const attendreCondition = async (cond: () => boolean | Promise<boolean>, ms: number): Promise<void> => {
+  for (const fin = Date.now() + ms; Date.now() < fin; await new Promise((ok) => setTimeout(ok, 500)))
+    if (await cond()) return;
+  throw new Error('condition jamais remplie');
+};
+
+describe('APP-01 — arrêt brutal de l’exécutant : reprise au redémarrage, zéro reliquat', () => {
+  it('APP-01 : exécutant mort après avoir créé l’espace — la tâche orpheline reprend et l’application est EN_SERVICE, un seul espace, un seul déploiement', async () => {
+    const d = await demander(nouveauNom(), images['v1']?.ref ?? '');
+    const z = processusFige(moteur(), `${AGENT}-zombie-reprise`, { figerApres: 'appliquer' });
+    await attendreCondition(() => z.fige(), 120_000);
+    expect(existeEspace(d.ns), 'l’espace a bien été créé avant la mort').toBe(true);
+    expect(await etatTache(d.tacheId)).toBe('EN_COURS');
+    // Tant que le processus vit, sa tâche n'est pas reprise.
+    expect(await reprendreOrphelines(pool, executantsApplications(moteur()))).toEqual([]);
+    await z.tuer();
+    await attendreCondition(
+      async () => (await reprendreOrphelines(pool, executantsApplications(moteur()))).includes(d.tacheId),
+      120_000,
+    );
+    expect(await lireTache(pool, d.tacheId, org)).toMatchObject({ etat: 'REUSSIE', erreurCode: 'TASK_ORPHANED' });
+    expect(await etatApp(d.applicationId)).toBe('EN_SERVICE');
+    expect(
+      (await pool.query("SELECT 1 FROM deploiements WHERE application_id = $1 AND etat = 'ACTIF'", [d.applicationId]))
+        .rowCount,
+    ).toBe(1);
+    expect(pods(d.ns).filter((p) => p.phase === 'Running')).toHaveLength(2);
+  }, 600_000);
+
+  it('APP-01 : exécutant mort EN PLEINE COMPENSATION — la compensation est rejouée, zéro reliquat', async () => {
+    const d = await demander(nouveauNom(), images['v1']?.ref ?? '');
+    const z = processusFige(moteur(), `${AGENT}-zombie-compensation`, {
+      echecsApresAppliquer: REPRISES_MAX,
+      figerApres: 'supprimerEspace',
+    });
+    await attendreCondition(() => z.fige(), 300_000);
+    expect(existeEspace(d.ns), 'reliquat réel au moment de la mort').toBe(true);
+    expect(await etatTache(d.tacheId)).toBe('COMPENSATION');
+    await z.tuer();
+    await attendreCondition(
+      async () => (await reprendreOrphelines(pool, executantsApplications(moteur()))).includes(d.tacheId),
+      300_000,
+    );
+    expect(await etatTache(d.tacheId)).toBe('COMPENSEE');
+    await exigerZeroReliquat(d);
+  }, 900_000);
+});
+
+describe('APP-01 — création de bout en bout par l’API, image tirée du registre interne, en moins de 5 minutes', () => {
+  const dockerfileAlpine = `FROM mirror.gcr.io/library/alpine:3.22\nRUN mkdir /www && echo ok > /www/ok && chown -R 65532 /www\nUSER 65532\nCMD ["httpd","-f","-p","8080","-h","/www"]\n`;
+  const certs = `/var/lib/rancher/k3s/agent/etc/containerd/certs.d/${REG}`;
+  const reseau = `k3d-${GRAPPE}`;
+  const nsPasserelle = `${AGENT}-passerelle`;
+  const nsEtranger = `${AGENT}-etranger`;
+  const dossiersBase: string[] = [];
+  let arreter: (() => Promise<void>) | undefined;
+  afterAll(async () => {
+    if (arreter !== undefined) await arreter();
+    for (const n of noeuds()) spawnSync('docker', ['exec', n, 'rm', '-rf', certs]);
+    spawnSync('docker', ['network', 'disconnect', reseau, `${AGENT}-zot-app`]);
+    for (const ns of [nsPasserelle, nsEtranger])
+      kubectlSoft('delete', 'namespace', ns, '--ignore-not-found', '--wait=false');
+    for (const d of dossiersBase) rmSync(d, { recursive: true, force: true });
+  }, 120_000);
+
+  const sonde = (ns: string, amont: string): { statut: number | null; sortie: string } =>
+    kubectlSoft('-n', ns, 'exec', 'sonde', '--', 'wget', '-q', '-T', '5', '-O', '-', `http://${amont}/ok`);
+
+  it('APP-01 : POST /applications → EN_SERVICE, puis réponse HTTP par la passerelle ; durée < 5 min ; le namespace non étiqueté « passerelle » n’atteint pas l’application', async () => {
+    // Outillage d'essai (hors mesure) : le registre est joignable des nœuds, et l'image n'y est PAS préchargée.
+    spawnSync('docker', ['network', 'connect', reseau, `${AGENT}-zot-app`]);
+    const ip = docker(
+      'inspect',
+      '-f',
+      `{{(index .NetworkSettings.Networks "${reseau}").IPAddress}}`,
+      `${AGENT}-zot-app`,
+    );
+    const hosts = `server = "http://${ip}:5000"\n[host."http://${ip}:5000"]\n  capabilities = ["pull", "resolve"]\n`;
+    for (const n of noeuds())
+      execFileSync('docker', ['exec', '-i', n, 'sh', '-c', `mkdir -p '${certs}' && cat > '${certs}/hosts.toml'`], {
+        input: hosts,
+      });
+    const depot = `${orgIdent}/bout-en-bout`;
+    const digest = construireEtPousser(zot, depot, 'v1', dockerfileAlpine);
+    await signerImage(zot, depot, digest, cle.privee);
+    for (const n of noeuds())
+      expect(docker('exec', n, 'ctr', '-n', 'k8s.io', 'images', 'ls'), `${n} : image préchargée`).not.toContain(digest);
+    // Analyse réelle hors ligne : base locale sans faille applicable au paquet musl du SBOM de cette image.
+    const sbom = await sbomSyft(join(R, '.outils/bin/syft'), true).produire(`${zot.adresse}/${depot}@${digest}`);
+    const musl = (JSON.parse(sbom.contenu) as { components: { purl?: string }[] }).components
+      .map((x) => /^pkg:apk\/alpine\/([^@?]+)@([^?]+)\?.*distro=(?:alpine-)?(\d+\.\d+)/.exec(x.purl ?? ''))
+      .find((m) => m !== null && m[1] === 'musl');
+    expect(musl, 'paquet musl dans le SBOM').toBeTruthy();
+    const dossierBase = mkdtempSync(join(tmpdir(), `${AGENT}-osv-`));
+    dossiersBase.push(dossierBase);
+    mkdirSync(join(dossierBase, 'osv-scalibr', 'Alpine'), { recursive: true });
+    const avis = {
+      id: 'TEST-E2E-0001',
+      modified: '2026-01-01T00:00:00Z',
+      published: '2026-01-01T00:00:00Z',
+      summary: 'faille de test, corrigée avant la version présente',
+      affected: [
+        {
+          package: { ecosystem: `Alpine:v${musl?.[3] ?? ''}`, name: 'musl' },
+          ranges: [{ type: 'ECOSYSTEM', events: [{ introduced: '0' }, { fixed: '0.0.1-r0' }] }],
+        },
+      ],
+    };
+    const fichier = join(dossierBase, 'osv-scalibr', 'Alpine', 'all.zip');
+    writeFileSync(fichier, zipStocke({ 'TEST-E2E-0001.json': JSON.stringify(avis) }));
+    utimesSync(fichier, new Date(), new Date());
+    const m = moteur({
+      chaine: chaine({
+        analyse: analyseOsvHorsLigne({ binaire: join(R, '.outils/bin/osv-scanner'), dossierBase, ageMaxJours: 30 }),
+      }),
+    });
+    (api.config as { moteur?: Moteur }).moteur = m;
+    // Une « passerelle » d'essai (pod d'un espace étiqueté) et un étranger (même pod, espace non étiqueté).
+    const pod = `apiVersion: v1
+kind: Namespace
+metadata: { name: ${nsPasserelle}, labels: { souverain.internal/role: passerelle } }
+---
+apiVersion: v1
+kind: Namespace
+metadata: { name: ${nsEtranger} }
+`;
+    expect(appliquerYaml(pod).statut).toBe(0);
+    const imageSonde = images['v1']?.ref ?? '';
+    for (const ns of [nsPasserelle, nsEtranger])
+      expect(
+        appliquerYaml(`apiVersion: v1
+kind: Pod
+metadata: { name: sonde, namespace: ${ns} }
+spec:
+  containers:
+    - name: sonde
+      image: ${imageSonde}
+      command: ["sleep", "1800"]
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, allowPrivilegeEscalation: false, capabilities: { drop: [ALL] }, seccompProfile: { type: RuntimeDefault } }
+`).statut,
+      ).toBe(0);
+    kubectl('-n', nsPasserelle, 'wait', '--for=condition=Ready', 'pod/sonde', '--timeout=120s');
+    kubectl('-n', nsEtranger, 'wait', '--for=condition=Ready', 'pod/sonde', '--timeout=120s');
+
+    // Mesure : de la demande à la première réponse HTTP par la route de la passerelle.
+    const erreurs: unknown[] = [];
+    arreter = demarrerExecutant(pool, executantsApplications(m), (e) => erreurs.push(e), 250);
+    const nom = nouveauNom();
+    const debut = Date.now();
+    const r = await requete(api.serveur, 'POST', '/api/v1/applications', {
+      jeton: loc.jeton,
+      corps: { organisationId: org, manifeste: manifeste(nom, `${REG}/${depot}@${digest}`) },
+    });
+    expect(r.statut).toBe(202);
+    const applicationId = String(r.corps['ressourceId']);
+    aNettoyer.push(
+      espaceDe(
+        (
+          await pool.query<{ identifiant_technique: string }>(
+            'SELECT identifiant_technique FROM applications WHERE id = $1',
+            [applicationId],
+          )
+        ).rows[0]?.identifiant_technique ?? '',
+      ),
+    );
+    await attendreCondition(async () => (await etatApp(applicationId)) === 'EN_SERVICE', 300_000);
+    const amont =
+      (
+        await pool.query<{ amont: string }>('SELECT amont FROM routes_passerelle WHERE application_id = $1 AND actif', [
+          applicationId,
+        ])
+      ).rows[0]?.amont ?? '';
+    expect(amont, 'route de la passerelle').not.toBe('');
+    let reponse = '';
+    await attendreCondition(
+      () => {
+        const s = sonde(nsPasserelle, amont);
+        reponse = s.sortie.trim();
+        return s.statut === 0;
+      },
+      300_000 - (Date.now() - debut),
+    );
+    const duree = Date.now() - debut;
+    expect(reponse).toBe('ok');
+    expect(duree, `création → réponse HTTP : ${String(duree)} ms`).toBeLessThan(300_000);
+    expect(erreurs).toEqual([]);
+    // Image tirée du registre interne par les nœuds (non préchargée) : l'empreinte est maintenant présente.
+    expect(noeuds().some((n) => docker('exec', n, 'ctr', '-n', 'k8s.io', 'images', 'ls').includes(digest))).toBe(true);
+    // Témoin négatif : un espace qui n'est pas étiqueté « passerelle » ne joint pas l'application (NetworkPolicy).
+    expect(sonde(nsEtranger, amont).statut).not.toBe(0);
   }, 600_000);
 });
