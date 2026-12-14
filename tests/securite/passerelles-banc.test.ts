@@ -43,6 +43,7 @@ const RESEAU = `a5-pass-${sfx}`;
 const CA = `a5-pass-ca-${sfx}`;
 const GW1 = `a5-pass-gw1-${sfx}`;
 const GW2 = `a5-pass-gw2-${sfx}`;
+const GW3 = `a5-pass-gw3-${sfx}`;
 const KV1 = `a5-pass-kv1-${sfx}`;
 const KV2 = `a5-pass-kv2-${sfx}`;
 const HOTE_CA = 'ca.region-b.bni';
@@ -57,6 +58,7 @@ let amont: Server;
 let amontAdresse = '';
 let ip1 = '';
 let ip2 = '';
+let ip3 = '';
 let sousReseau = '';
 let derniereAnomalies: readonly string[] = [];
 const dirs = (n: string): string => join(dossier, n);
@@ -98,6 +100,7 @@ function requete(ip: string, nom: string, o: OptionsRequete = {}): Promise<Repon
         timeout: 15_000,
       },
       (res) => {
+        vu = { statut: res.statusCode ?? 0, entetes: res.headers, corps: '' };
         const morceaux: Buffer[] = [];
         res.on('data', (c: Buffer) => morceaux.push(c));
         res.on('end', () => {
@@ -105,7 +108,12 @@ function requete(ip: string, nom: string, o: OptionsRequete = {}): Promise<Repon
         });
       },
     );
-    r.on('error', reject);
+    // La passerelle peut répondre (413) et fermer avant la fin de l'envoi du corps : la réponse reçue prime.
+    let vu: Reponse | null = null;
+    r.on('error', (e) => {
+      if (vu !== null) resolve(vu);
+      else reject(e);
+    });
     r.on('timeout', () => r.destroy(new Error('délai dépassé')));
     r.end(o.corps);
   });
@@ -165,7 +173,8 @@ function appliquer(
   return docker(['exec', gw, 'appliquer.sh', 'appliquer', `/conf/${nom}`]);
 }
 
-function lancerPasserelle(nom: string, aliases: string[]): void {
+/** `entrypointImage` : l'ENTRYPOINT réel de l'image (demarrer.sh) ; sinon Caddy est lancé à la main (banc de bascule). */
+function lancerPasserelle(nom: string, aliases: string[], entrypointImage = false): void {
   const base = dirs(`conf-${nom}`);
   for (const d of [`conf-${nom}`, `sock-${nom}`, `data-${nom}`, `journal-${nom}`])
     mkdirSync(dirs(d), { recursive: true });
@@ -195,11 +204,15 @@ function lancerPasserelle(nom: string, aliases: string[]): void {
     `${dirs('caddy-partage')}:/data/caddy`,
     '-v',
     `${dirs(`journal-${nom}`)}:/var/log/passerelle`,
-    '--entrypoint',
-    'sh',
-    IMAGE_GW,
-    '-c',
-    'caddy run --config /conf/initial.caddyfile --adapter caddyfile; sleep infinity',
+    ...(entrypointImage
+      ? [IMAGE_GW]
+      : [
+          '--entrypoint',
+          'sh',
+          IMAGE_GW,
+          '-c',
+          'caddy run --config /conf/initial.caddyfile --adapter caddyfile; sleep infinity',
+        ]),
   ]);
   expect(r.status, r.sortie).toBe(0);
 }
@@ -245,18 +258,24 @@ beforeAll(async () => {
       );
     });
   });
-  amont.on('upgrade', (req, socket) => {
+  amont.on('upgrade', (req, socket, head: Buffer) => {
     const cle = String(req.headers['sec-websocket-key']);
     const accept = createHash('sha1').update(`${cle}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
     socket.write(
       `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
     );
-    socket.on('data', (d: Buffer) => {
-      // Trame client (masquée, < 126 octets) → trame serveur de même contenu (non masquée).
-      const n = (d[1] ?? 0) & 0x7f;
-      const masque = d.subarray(2, 6);
-      const texte = Buffer.from(d.subarray(6, 6 + n).map((v, i) => v ^ (masque[i % 4] ?? 0)));
-      socket.write(Buffer.concat([Buffer.from([0x81, n]), texte]));
+    // Trame client (masquée, < 126 octets) → trame serveur de même contenu (non masquée). Les octets reçus sont
+    // cumulés : une trame coupée en deux segments TCP (ou précédée d'octets de l'entrée) ne la fausse pas.
+    let cumul = Buffer.from(head);
+    socket.on('data', (c: Buffer) => {
+      cumul = Buffer.concat([cumul, c]);
+      while (cumul.length >= 2 && cumul.length >= 6 + ((cumul[1] ?? 0) & 0x7f)) {
+        const n = (cumul[1] ?? 0) & 0x7f;
+        const masque = cumul.subarray(2, 6);
+        const texte = Buffer.from(cumul.subarray(6, 6 + n).map((v, i) => v ^ (masque[i % 4] ?? 0)));
+        socket.write(Buffer.concat([Buffer.from([0x81, n]), texte]));
+        cumul = cumul.subarray(6 + n);
+      }
     });
   });
   await new Promise<void>((ok) => amont.listen(0, '0.0.0.0', ok));
@@ -328,12 +347,14 @@ beforeAll(async () => {
 }, 600_000);
 
 afterAll(() => {
-  for (const n of [KV1, KV2, GW1, GW2, CA]) docker(['rm', '-f', n]);
+  for (const n of [KV1, KV2, GW1, GW2, GW3, CA]) docker(['rm', '-f', n]);
   docker(['network', 'rm', RESEAU]);
-  amont.close();
-  a.nettoyer();
+  // Les images construites par CE passage (étiquettes à suffixe aléatoire) ne restent pas sur le démon.
+  docker(['rmi', '-f', IMAGE_GW, IMAGE_KV]);
+  (amont as Server | undefined)?.close();
+  (a as Atelier | undefined)?.nettoyer();
   if (dossier !== '') rmSync(dossier, { recursive: true, force: true });
-});
+}, 180_000);
 
 const routesBase = (): RoutePasserelle[] => [
   route('boutique.bni', { websocket: true }),
@@ -364,22 +385,29 @@ describe('PKI-07 — configuration générée, validée, appliquée de façon at
     expect((await requete(ip1, 'boutique.bni')).statut).toBe(200);
   }, 60_000);
 
-  it('PKI-07 : un rechargement que Caddy refuse (code 3) laisse la configuration en service et la copie conservée telles quelles', async () => {
+  it('PKI-07 : un rechargement que CADDY refuse (code 3) laisse la configuration en service et la copie conservée telles quelles', async () => {
     const avant = readFileSync(join(dirs(`data-${GW1}`), 'derniere-valide.caddyfile'), 'utf8');
-    // Valide à la lecture, refusée au chargement : socket d'administration inexistante côté client.
-    // Variante DIFFÉRENTE de la configuration en service : une copie conservée trop tôt se verrait.
+    // Un port déjà occupé par un autre processus : la configuration passe `caddy validate` (qui n'ouvre aucun port)
+    // mais Caddy refuse de la charger (« address already in use ») — vrai refus du chargement, socket présente.
+    expect(docker(['exec', '-d', GW1, 'sh', '-c', 'nc -l -p 9999 -w 90 >/dev/null 2>&1']).status).toBe(0);
+    await attendre(
+      () => docker(['exec', GW1, 'sh', '-c', 'cat /proc/net/tcp']).sortie.includes(':270F '),
+      10_000,
+      'port 9999 occupé',
+    );
     const cand = readFileSync(join(dirs(`conf-${GW1}`), 'cand.caddyfile'), 'utf8');
-    writeFileSync(join(dirs(`conf-${GW1}`), 'variante.caddyfile'), `${cand}\n# variante refusée\n`);
-    const r = docker([
-      'exec',
-      '-e',
-      'SOCKET_ADMIN=/run/passerelle/absente.sock',
-      GW1,
-      'appliquer.sh',
-      'appliquer',
-      '/conf/variante.caddyfile',
-    ]);
-    expect(r.status).toBe(3);
+    writeFileSync(
+      join(dirs(`conf-${GW1}`), 'variante.caddyfile'),
+      `${cand}\nhttp://:9999 {\n\trespond "variante"\n}\n`,
+    );
+    expect(
+      docker(['exec', GW1, 'caddy', 'validate', '--config', '/conf/variante.caddyfile', '--adapter', 'caddyfile'])
+        .status,
+    ).toBe(0);
+    const r = docker(['exec', GW1, 'appliquer.sh', 'appliquer', '/conf/variante.caddyfile']);
+    docker(['exec', GW1, 'sh', '-c', 'pkill nc || true']);
+    expect(r.status, r.sortie).toBe(3);
+    expect(r.sortie).toContain('rechargement refusé');
     expect(readFileSync(join(dirs(`data-${GW1}`), 'derniere-valide.caddyfile'), 'utf8')).toBe(avant);
     expect((await requete(ip1, 'boutique.bni')).statut).toBe(200);
   }, 60_000);
@@ -396,11 +424,73 @@ describe('PKI-07 — configuration générée, validée, appliquée de façon at
     expect(r.status).toBe(4);
   });
 
-  it('PKI-07 : sans le registre, la dernière configuration valide est rechargée (restaurer)', async () => {
+  it('PKI-07 : sans le registre, la dernière configuration valide est rechargée (restaurer) alors que la configuration en service est DIFFÉRENTE', async () => {
+    const conservee = readFileSync(join(dirs(`data-${GW1}`), 'derniere-valide.caddyfile'), 'utf8');
+    // Configuration en service différente : rechargement direct d'une variante qui répond 418 sur /variante-essai.
+    const variante = conservee.replace(
+      '\troute {',
+      '\thandle /variante-essai {\n\t\trespond "autre" 418\n\t}\n\troute {',
+    );
+    expect(variante).not.toBe(conservee);
+    writeFileSync(join(dirs(`conf-${GW1}`), 'en-service.caddyfile'), variante);
+    const rl = docker([
+      'exec',
+      GW1,
+      'caddy',
+      'reload',
+      '--config',
+      '/conf/en-service.caddyfile',
+      '--adapter',
+      'caddyfile',
+      '--address',
+      'unix//run/passerelle/admin.sock',
+    ]);
+    expect(rl.status, rl.sortie).toBe(0);
+    expect((await requete(ip1, 'boutique.bni', { chemin: '/variante-essai' })).statut).toBe(418);
     const r = docker(['exec', GW1, 'appliquer.sh', 'restaurer']);
     expect(r.status, r.sortie).toBe(0);
-    expect((await requete(ip1, 'boutique.bni')).statut).toBe(200);
-  }, 60_000);
+    expect((await requete(ip1, 'boutique.bni', { chemin: '/variante-essai' })).statut).toBe(200);
+    expect(readFileSync(join(dirs(`data-${GW1}`), 'derniere-valide.caddyfile'), 'utf8')).toBe(conservee);
+    // Sans copie conservée : refus net (code 2), rien n'est rechargé.
+    expect(
+      docker(['exec', '-e', 'DERNIERE_VALIDE=/data/absente.caddyfile', GW1, 'appliquer.sh', 'restaurer']).status,
+    ).toBe(2);
+  }, 90_000);
+
+  it('PKI-07 / E-06 §2 : au REDÉMARRAGE du conteneur, la passerelle sert la dernière configuration valide conservée (repli sur l’initiale seulement si absente ou invalide)', async () => {
+    lancerPasserelle(GW3, ['redemarre.bni'], true);
+    ip3 = ipDe(GW3);
+    await attendre(() => docker(['logs', GW3]).sortie.includes('demarrer : configuration'), 20_000, 'démarrage GW3');
+    // Première mise en route : aucune copie conservée, configuration initiale de l'image.
+    expect(docker(['logs', GW3]).sortie).toContain('demarrer : configuration /etc/caddy/Caddyfile');
+    const r = appliquer(GW3, [route('redemarre.bni')]);
+    expect(r.status, r.sortie).toBe(0);
+    await attendre(() => certificatPret(ip3, 'redemarre.bni'), 120_000, 'certificat de redemarre.bni');
+    expect((await requete(ip3, 'redemarre.bni', { chemin: '/avant' })).statut).toBe(200);
+
+    expect(docker(['restart', GW3]).status).toBe(0);
+    await attendre(
+      async () =>
+        (await requete(ip3, 'redemarre.bni', { chemin: '/apres' }).then(
+          (x) => x.statut,
+          () => 0,
+        )) === 200,
+      90_000,
+      'redemarre.bni servi après redémarrage',
+    );
+    const journal = docker(['logs', GW3]).sortie;
+    expect(journal).toContain('demarrer : configuration /data/derniere-valide.caddyfile');
+    expect((JSON.parse((await requete(ip3, 'redemarre.bni', { chemin: '/apres' })).corps) as { url: string }).url).toBe(
+      '/apres',
+    );
+
+    // Copie conservée altérée : repli signalé sur la configuration initiale (qui ne sert aucun site).
+    expect(docker(['stop', GW3]).status).toBe(0);
+    writeFileSync(join(dirs(`data-${GW3}`), 'derniere-valide.caddyfile'), 'ceci { n’est pas une configuration\n');
+    expect(docker(['start', GW3]).status).toBe(0);
+    await attendre(() => docker(['logs', GW3]).sortie.includes('repli sur la configuration initiale'), 20_000, 'repli');
+    expect(docker(['exec', GW3, 'test', '-S', '/run/passerelle/admin.sock']).status).toBe(0);
+  }, 360_000);
 });
 
 describe('PKI-03 — HTTPS obligatoire, ACME, TLS 1.2 au minimum', () => {
@@ -496,12 +586,29 @@ describe('PKI-08 — limites, en-têtes, WebSockets, journaux', () => {
   });
 
   it('PKI-08 : un corps au-delà de la borne du site (1 Mio) est refusé (413) ; en deçà il passe', async () => {
-    const gros = await requete(ip1, 'boutique.bni', {
-      methode: 'POST',
-      corps: Buffer.alloc(1_258_291, 97),
-      entetes: FORMULAIRE,
+    // La passerelle répond 413 dès l'en-tête Content-Length et ferme : le client peut voir sa connexion réinitialisée
+    // pendant l'envoi. Socket TLS brute : on lit la réponse reçue, sans que l'erreur d'écriture ne la masque.
+    const statutBrut = await new Promise<string>((ok) => {
+      let recu = '';
+      const s = tlsConnect(
+        { host: ip1, port: 443, servername: 'boutique.bni', ca: racinePem, ALPNProtocols: ['http/1.1'] },
+        () => {
+          s.write(
+            'POST / HTTP/1.1\r\nHost: boutique.bni\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 1258291\r\n\r\n',
+          );
+          s.write(Buffer.alloc(1_258_291, 97));
+        },
+      );
+      s.on('data', (d: Buffer) => (recu += d.toString('latin1')));
+      s.on('error', () => undefined);
+      s.on('close', () => {
+        ok(recu.split('\r\n')[0] ?? '');
+      });
+      setTimeout(() => {
+        s.destroy();
+      }, 15_000);
     });
-    expect(gros.statut).toBe(413);
+    expect(statutBrut).toBe('HTTP/1.1 413 Request Entity Too Large');
     const petit = await requete(ip1, 'boutique.bni', {
       methode: 'POST',
       corps: `a=${'a'.repeat(99_998)}`,
@@ -557,24 +664,126 @@ describe('PKI-08 — limites, en-têtes, WebSockets, journaux', () => {
     expect(await ws(ip1, 'limite.bni')).toBe('HTTP/1.1 400 Bad Request');
   });
 
-  it('PKI-08 : le journal d’accès existe, est en JSON, tourne avec conservation limitée et ne contient ni Authorization ni Cookie', async () => {
+  it('PKI-08 : le journal d’accès existe, est en JSON, et ne contient NI Authorization NI Cookie NI Set-Cookie (secrets de requête et de réponse)', async () => {
+    const jeton = randomBytes(6).toString('hex');
     await requete(ip1, 'boutique.bni', {
-      chemin: '/journal-essai',
-      entetes: { authorization: 'Bearer SECRET-DE-TEST-123', cookie: 'sid=COOKIE-DE-TEST-456' },
+      chemin: `/journal-${jeton}`,
+      entetes: { authorization: `Bearer SECRET-${jeton}`, cookie: `sid=COOKIE-${jeton}` },
     });
     const texte = readFileSync(join(dirs(`journal-${GW1}`), 'acces.log'), 'utf8');
     const lignes = texte
       .trim()
       .split('\n')
       .map((l) => JSON.parse(l) as { request?: { uri?: string; host?: string } });
-    expect(lignes.some((l) => l.request?.uri === '/journal-essai' && l.request.host === 'boutique.bni')).toBe(true);
-    expect(texte).not.toContain('SECRET-DE-TEST-123');
-    expect(texte).not.toContain('COOKIE-DE-TEST-456');
+    expect(lignes.some((l) => l.request?.uri === `/journal-${jeton}` && l.request.host === 'boutique.bni')).toBe(true);
+    expect(texte).not.toContain(`SECRET-${jeton}`);
+    expect(texte).not.toContain(`COOKIE-${jeton}`);
     expect(texte).not.toContain('COOKIE-REPONSE-789');
-    expect(readFileSync(join(dirs(`data-${GW1}`), 'derniere-valide.caddyfile'), 'utf8')).toContain(
-      'roll_keep_for 720h',
-    );
+    // Indépendant du filtre de configuration : aucune valeur sensible nulle part dans le dossier du journal.
+    for (const f of readdirSync(dirs(`journal-${GW1}`)))
+      expect(readFileSync(join(dirs(`journal-${GW1}`), f)).includes(`SECRET-${jeton}`), f).toBe(false);
   });
+
+  it('PKI-08 : la conservation (720 h) et la rotation à l’âge sont dans la configuration réellement chargée par la passerelle', () => {
+    const conf = readFileSync(join(dirs(`data-${GW1}`), 'derniere-valide.caddyfile'), 'utf8');
+    expect(conf).toContain('roll_keep_for 720h');
+    expect(conf).toContain('roll_interval 24h');
+  });
+
+  it('PKI-08 : le module de journal tourne RÉELLEMENT à l’âge (roll_interval) à la première écriture qui suit, y compris sur un site peu fréquenté', async () => {
+    const dj = join(dossier, 'rotation');
+    mkdirSync(dj, { recursive: true });
+    chmodSync(dj, 0o777);
+    writeFileSync(
+      join(dj, 'c.caddyfile'),
+      '{\n\tadmin off\n\tauto_https off\n}\n:8080 {\n\tlog {\n\t\toutput file /j/acces.log {\n\t\t\troll_interval 3s\n\t\t\troll_keep_for 720h\n\t\t}\n\t}\n\trespond ok\n}\n',
+    );
+    const n = `a5-pass-rot-${sfx}`;
+    expect(
+      docker([
+        'run',
+        '-d',
+        '--name',
+        n,
+        '--entrypoint',
+        'caddy',
+        '-v',
+        `${dj}:/j`,
+        IMAGE_GW,
+        'run',
+        '--config',
+        '/j/c.caddyfile',
+        '--adapter',
+        'caddyfile',
+      ]).status,
+    ).toBe(0);
+    try {
+      const get = (): number => docker(['exec', n, 'wget', '-qO-', 'http://127.0.0.1:8080/']).status ?? 1;
+      await attendre(() => get() === 0, 20_000, 'site de rotation');
+      await new Promise((ok) => setTimeout(ok, 5000));
+      expect(get()).toBe(0); // une écriture après l'intervalle : l'ancien fichier est tourné
+      await attendre(() => readdirSync(dj).some((f) => /^acces-.*\.log(\.gz)?$/.test(f)), 10_000, 'fichier tourné');
+    } finally {
+      docker(['rm', '-f', n]);
+    }
+  }, 90_000);
+
+  it('PKI-08 : purger-journal.sh supprime les fichiers tournés au-delà de 720 h et vide le fichier actif d’un site silencieux, sans toucher aux récents', () => {
+    const dj = join(dossier, 'purge');
+    mkdirSync(dj, { recursive: true });
+    chmodSync(dj, 0o777);
+    const script = [
+      'cd /j',
+      'echo vieux > acces-vieux.log; touch -d "2020-01-01 00:00:00" acces-vieux.log',
+      'echo recent > acces-recent.log',
+      'echo ancienne-ligne > acces.log; touch -d "2020-01-01 00:00:00" acces.log',
+      'echo "roll_keep_for 720h" > /tmp/c.caddyfile',
+      'DOSSIER_JOURNAL=/j DERNIERE_VALIDE=/tmp/c.caddyfile purger-journal.sh',
+      'ls /j; wc -c < /j/acces.log',
+      // site actif : dernière écriture récente, le fichier est conservé
+      'echo ligne-recente > acces.log',
+      'DOSSIER_JOURNAL=/j DERNIERE_VALIDE=/tmp/c.caddyfile purger-journal.sh',
+      'wc -c < /j/acces.log',
+    ].join('; ');
+    const r = docker(['run', '--rm', '--entrypoint', 'sh', '-v', `${dj}:/j`, IMAGE_GW, '-c', script]);
+    expect(r.status, r.sortie).toBe(0);
+    const l = r.sortie.split('\n');
+    const liste = l.slice(0, 2).join(',');
+    const vide = l[2] ?? '';
+    const garde = l[3] ?? '';
+    expect(liste).toBe('acces-recent.log,acces.log');
+    expect(vide.trim()).toBe('0');
+    expect(Number(garde.trim())).toBeGreaterThan(0);
+  });
+
+  it('PKI-08 : un client qui envoie ses en-têtes très lentement est coupé par la passerelle (read_header 10 s)', async () => {
+    const t0 = Date.now();
+    const fin = await new Promise<number>((ok, ko) => {
+      const s = tlsConnect(
+        { host: ip1, port: 443, servername: 'boutique.bni', ca: racinePem, ALPNProtocols: ['http/1.1'] },
+        () => {
+          s.write('GET / HTTP/1.1\r\nHost: boutique.bni\r\n');
+          const goutte = setInterval(() => {
+            if (!s.destroyed) s.write('X-Lent: 1\r\n');
+          }, 2000);
+          s.on('close', () => {
+            clearInterval(goutte);
+            ok(Date.now() - t0);
+          });
+        },
+      );
+      s.on('error', () => undefined);
+      s.on('data', () => undefined);
+      setTimeout(() => {
+        s.destroy();
+        ko(new Error('connexion lente non coupée en 40 s'));
+      }, 40_000);
+    });
+    expect(fin).toBeGreaterThan(8000);
+    expect(fin).toBeLessThan(20_000);
+    // Un client normal n'est pas touché.
+    expect((await requete(ip1, 'boutique.bni')).statut).toBe(200);
+  }, 60_000);
 });
 
 describe('SEC-10 — pare-feu applicatif Coraza + règles OWASP CRS, détection puis blocage', () => {
@@ -746,8 +955,8 @@ describe('PKI-09 — deux passerelles par région, adresse flottante (VRRP)', ()
   }, 120_000);
 });
 
-describe('T2-05 — les fichiers livrés sont ceux que les essais exécutent', () => {
-  it('PKI-07 : le Dockerfile fige les modules (versions.lock) et la configuration générée est validée par le Caddy construit', () => {
+describe('T2-05 — l’image construite est celle qui est jugée', () => {
+  it('PKI-07 : le Dockerfile fige les mêmes versions que versions.lock', () => {
     const d = readFileSync(join(RACINE_DEPOT, 'infra/passerelle/Dockerfile'), 'utf8');
     for (const [section, motif] of [
       ['coraza-caddy', /coraza-caddy\/v2@(v[\d.]+)/],
@@ -761,7 +970,98 @@ describe('T2-05 — les fichiers livrés sont ceux que les essais exécutent', (
       );
     }
     expect(readdirSync(join(RACINE_DEPOT, 'infra/passerelle')).sort()).toEqual(
-      expect.arrayContaining(['Dockerfile', 'appliquer.sh', 'construire.sh', 'keepalived']),
+      expect.arrayContaining([
+        'Dockerfile',
+        'appliquer.sh',
+        'construire.sh',
+        'demarrer.sh',
+        'purger-journal.sh',
+        'keepalived',
+      ]),
     );
   });
+
+  it('PKI-07 / PKI-03 : le Caddy CONSTRUIT charge les modules figés, et valide la configuration générée (caddy list-modules, caddy validate dans l’image)', () => {
+    const l = docker(['run', '--rm', '--entrypoint', 'caddy', IMAGE_GW, 'list-modules']).sortie;
+    for (const m of ['http.handlers.waf', 'http.handlers.rate_limit', 'dns.providers.powerdns'])
+      expect(l, m).toContain(m);
+    const v = docker(['run', '--rm', '--entrypoint', 'caddy', IMAGE_GW, 'version']).sortie;
+    expect(v).toContain('v2.11.9');
+    const c = genererConfiguration(
+      [route('boutique.bni', { websocket: true }), route('limite.bni', { debitParMinute: 5 })],
+      [],
+      options(new Date()),
+    );
+    expect(c.anomalies).toEqual([]);
+    writeFileSync(join(dossier, 'a-valider.caddyfile'), c.caddyfile);
+    writeFileSync(join(dossier, 'racine.pem'), racinePem);
+    const r = docker([
+      'run',
+      '--rm',
+      '--entrypoint',
+      'caddy',
+      '-v',
+      `${join(dossier, 'a-valider.caddyfile')}:/c.caddyfile:ro`,
+      '-v',
+      `${join(dossier, 'racine.pem')}:/conf/racine.pem:ro`,
+      IMAGE_GW,
+      'validate',
+      '--config',
+      '/c.caddyfile',
+      '--adapter',
+      'caddyfile',
+    ]);
+    expect(r.status, r.sortie.slice(-1500)).toBe(0);
+    expect(r.sortie).toContain('Valid configuration');
+    // Et une configuration fautive est refusée par ce même binaire.
+    writeFileSync(join(dossier, 'faux.caddyfile'), 'x.bni {\n\tdirective_inconnue_xyz\n}\n');
+    expect(
+      docker([
+        'run',
+        '--rm',
+        '--entrypoint',
+        'caddy',
+        '-v',
+        `${join(dossier, 'faux.caddyfile')}:/c.caddyfile:ro`,
+        IMAGE_GW,
+        'validate',
+        '--config',
+        '/c.caddyfile',
+        '--adapter',
+        'caddyfile',
+      ]).status,
+    ).not.toBe(0);
+  }, 120_000);
+
+  it('PKI-03 : les empreintes h1: de versions.lock sont vérifiées à la construction (empreinte altérée ou absente : la construction échoue)', () => {
+    const construire = (h1: Record<string, string>): { status: number | null; sortie: string } => {
+      const secret = existsSync('/root/.ccr/ca-bundle.crt') ? ['--secret', 'id=ca,src=/root/.ccr/ca-bundle.crt'] : [];
+      const args = Object.entries(h1).flatMap(([k, v]) => ['--build-arg', `${k}=${v}`]);
+      return docker([
+        'build',
+        ...secret,
+        ...args,
+        '-t',
+        `a5-passerelle:test-h1-${sfx}`,
+        join(RACINE_DEPOT, 'infra/passerelle'),
+      ]);
+    };
+    const lock = (section: string): string =>
+      new RegExp(`\\[${section}\\][^[]*?empreinte = (h1:\\S+)`, 's').exec(versions)?.[1] ?? '';
+    const bons = {
+      H1_CORAZA: lock('coraza-caddy'),
+      H1_POWERDNS: lock('caddy-dns-powerdns'),
+      H1_RATELIMIT: lock('caddy-ratelimit'),
+    };
+    for (const v of Object.values(bons)) expect(v).toMatch(/^h1:/);
+    const faux = construire({ ...bons, H1_RATELIMIT: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' });
+    expect(faux.status).not.toBe(0);
+    expect(faux.sortie).toContain('empreinte inattendue pour github.com/mholt/caddy-ratelimit');
+    const absent = construire({ ...bons, H1_CORAZA: '' });
+    expect(absent.status).not.toBe(0);
+    expect(absent.sortie).toContain('empreinte absente');
+    const bon = construire(bons);
+    docker(['rmi', '-f', `a5-passerelle:test-h1-${sfx}`]);
+    expect(bon.status, bon.sortie.slice(-1500)).toBe(0);
+  }, 600_000);
 });
