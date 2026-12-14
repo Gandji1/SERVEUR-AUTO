@@ -75,6 +75,21 @@ const REFUS_CACHE = [
   '-flushall',
   '-flushdb',
   '-keys',
+  // Inter-bases (inventaire des commandes de Valkey 9.2.1 : COPY … DB n et MOVE sont les seules commandes de
+  // clés qui prennent un numéro de base). Un locataire y recopierait ses clés dans une base que la mesure du
+  // quota ne parcourait pas. SELECT et SWAPDB sont refusées explicitement, même si les catégories accordées ne
+  // les couvrent pas : la règle ne dépend pas de ce détail.
+  '-copy',
+  '-move',
+  '-select',
+  '-swapdb',
+  // Hors préfixe : les fonctions (FUNCTION LOAD/FLUSH/DELETE/RESTORE) forment un registre unique de
+  // l'instance, partagé par tous les locataires ; CLUSTERSCAN énumère les clés du cluster comme SCAN.
+  '-@scripting',
+  '-function',
+  '-clusterscan',
+  '-lolwut',
+  '-object|help',
   // E-30 : aucune énumération de l'espace de clés partagé — SCAN et RANDOMKEY renvoient des clés hors du
   // préfixe (constaté par la vérification indépendante), DBSIZE révèle l'activité des autres.
   '-scan',
