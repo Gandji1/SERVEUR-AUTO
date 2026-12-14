@@ -1,6 +1,7 @@
 import { t, tSi } from '../messages.js';
 import {
   RefusSaisie,
+  type CapaciteRegionVue,
   type Client,
   type EtatClient,
   type Extension,
@@ -138,6 +139,10 @@ export class SourceApi implements Source {
 
   creerExtension(nom: string): Promise<Extension> {
     return this.appel('POST', '/extensions', { nom });
+  }
+
+  async capaciteMontante(): Promise<CapaciteRegionVue[]> {
+    return (await this.appel<{ elements: CapaciteRegionVue[] }>('GET', '/uplink-capacity')).elements;
   }
 
   sessions(): Promise<SessionOuverte[]> {

@@ -52,6 +52,7 @@ import {
   type ActionNoeud,
   type PorteGrappe,
 } from '../domaine/noeuds.js';
+import { capacitesMontantes, enregistrerMesures } from '../domaine/mesures-montantes.js';
 import { activer, sessionSecours } from '../domaine/secours.js';
 import {
   consommerRetour,
@@ -1620,6 +1621,37 @@ class ControleurNoeuds {
   }
 }
 
+/**
+ * PRF-04 : débits montants mesurés par région (infra/reseau/mesure-montante.sh). Le panneau lit la capacité ICI ;
+ * une région sans mesure n'apparaît pas (jamais de 0). Dépôt réservé à la gestion des régions.
+ */
+@Controller('api/v1')
+class ControleurMesuresMontantes {
+  constructor(@Inject(CONFIG) private readonly config: ConfigApi) {}
+
+  @Get('uplink-capacity')
+  @Plateforme('noeud.lire')
+  async lire(): Promise<unknown> {
+    const l = await capacitesMontantes(this.config.pool);
+    return { elements: l.map((r) => ({ ...r, mesureLe: horodatage(r.mesureLe) })), suivant: null };
+  }
+
+  @Post('uplink-measurements')
+  @Plateforme('region.gerer')
+  async deposer(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    const m = validerCorps('deposerMesuresMontantes', corps) as { region: string; liaison: string; sorties: unknown[] };
+    const r = await idempotentPlateforme(this.config, req, 'deposerMesuresMontantes', corps, async (c) => ({
+      statut: 201,
+      reponse: { series: await enregistrerMesures(c, m.region, m.liaison, m.sorties) },
+    }));
+    return envoyer(rep, r);
+  }
+}
+
 const CONTROLEURS = [
   ControleurAudit,
   ControleurSecours,
@@ -1630,6 +1662,7 @@ const CONTROLEURS = [
   ControleurTaches,
   ControleurCrochets,
   ControleurNoeuds,
+  ControleurMesuresMontantes,
 ] as const;
 
 export interface RoutePlateforme {

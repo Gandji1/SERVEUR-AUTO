@@ -62,8 +62,11 @@ admission() {
     docker exec -i "k3d-$NOM-server-0" kubectl create -f - >/dev/null
 }
 # CLU-13 : adresse virtuelle de l'API portée par keepalived, un par serveur (même espace réseau que le serveur).
-SOUS_RESEAU=172.28.0.0/16
-VIP=172.28.0.250
+# Plage et adresse virtuelle surchargeables (SOUVERAIN_SOUS_RESEAU, SOUVERAIN_VIP) : deux grappes de simulation de
+# noms différents ne peuvent pas partager la plage par défaut (« Pool overlaps »). Défauts inchangés.
+SOUS_RESEAU=${SOUVERAIN_SOUS_RESEAU:-172.28.0.0/16}
+VIP=${SOUVERAIN_VIP:-172.28.0.250}
+export SOUVERAIN_VIP=$VIP
 vip() {
   docker build -q -t souverain-keepalived:essai infra/grappe/keepalived >/dev/null
   ips=$(for i in 0 1 2; do docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "k3d-$NOM-server-$i"; done)

@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactElement } from 'react';
 import { MACHINES } from '../../../contracts/src/machines.js';
 import { APPLICATIONS, DEMONSTRATION, DOMAINES, NOEUDS } from './donnees/apercu.js';
 import { SourceApi } from './donnees/source-api.js';
-import { SourceDemonstration, type Source } from './donnees/source.js';
+import { SourceDemonstration, type CapaciteRegionVue, type Source } from './donnees/source.js';
 import { Clients } from './ecrans/Clients.js';
 import { Extensions } from './ecrans/Extensions.js';
 import { useTempsReel } from './donnees/temps-reel.js';
@@ -51,6 +51,13 @@ export function App(): ReactElement {
       : `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/api/v1/events`,
   );
   const [nbClients, setNbClients] = useState<number | undefined>();
+  const [montantes, setMontantes] = useState<CapaciteRegionVue[] | undefined>();
+  useEffect(() => {
+    if (ecran !== 'tableau' || source.capaciteMontante === undefined) return;
+    source.capaciteMontante().then(setMontantes, () => {
+      setMontantes(undefined);
+    });
+  }, [ecran, source]);
   useEffect(() => {
     if (ecran !== 'tableau') return;
     source.clients().then(
@@ -144,7 +151,12 @@ export function App(): ReactElement {
           </div>
         ) : null}
         {ecran === 'tableau' ? (
-          <Tableau flux={[...journal, ...flux]} clients={nbClients} demonstration={DEMONSTRATION} />
+          <Tableau
+            flux={[...journal, ...flux]}
+            clients={nbClients}
+            demonstration={DEMONSTRATION}
+            montantes={montantes}
+          />
         ) : null}
         {ecran === 'clients' ? <Clients source={source} surJournal={noter} {...(peut ? { peut } : {})} /> : null}
         {ecran === 'extensions' ? <Extensions source={source} surJournal={noter} {...(peut ? { peut } : {})} /> : null}

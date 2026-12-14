@@ -1,10 +1,9 @@
 /**
  * T2-12 — configuration de capacité et de placement : CLU-09, CLU-10, CLU-11, PRF-04. Ces essais contrôlent la
- * COHÉRENCE des fichiers (jamais l'ordonnancement réel d'une grappe) : le comportement sur la grappe reste
- * « non vérifié sur banc » (le banc k3d n'a pas été utilisé pour ce ticket).
+ * COHÉRENCE des fichiers ; l'ordonnancement réel de CLU-09 est exécuté par tests/grappe/placement-zones.test.ts.
  */
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, readFileSync } from 'node:fs';
+import { accessSync, constants, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseAllDocuments } from 'yaml';
@@ -22,6 +21,10 @@ function au<T>(d: unknown, chemin: string): T {
   for (const k of chemin.split('.')) c = typeof c === 'object' && c !== null ? (c as Doc)[k] : undefined;
   return c as T;
 }
+const fichiersYaml = (dossier: string): string[] =>
+  readdirSync(dossier, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? fichiersYaml(join(dossier, e.name)) : /\.ya?ml$/.test(e.name) ? [join(dossier, e.name)] : [],
+  );
 const docs = (c: string): Doc[] => parseAllDocuments(lire(c)).map((d) => d.toJSON() as Doc);
 const unique = (c: string, kind: string): Doc => {
   const l = docs(c).filter((d) => d['kind'] === kind);
@@ -172,13 +175,21 @@ describe('CLU-09 — répliques de volume Longhorn et répartition par zone', ()
     expect(valeur('replica-soft-anti-affinity')).toBe('false');
   });
 
-  it('CLU-09 : la répartition par zone est réglée explicitement (valeur à trancher par le MOA)', () => {
-    expect(['true', 'false']).toContain(valeur('replica-zone-soft-anti-affinity'));
+  it('CLU-09 : répartition par zone de Longhorn : « true » (préférence, repli faute de zones) ; décision MOA en attente', () => {
+    // Valeur exacte retenue : « true ». « false » (strict) refuserait un volume dans une région à moins de 3 zones,
+    // ce que « lorsqu'elles existent » (TDR) n'impose pas. Changer cette valeur est une décision du MOA.
+    expect(valeur('replica-zone-soft-anti-affinity')).toBe('true');
   });
 
-  it('CLU-09 : la classe de stockage Longhorn a 3 répliques (TDR §6.4) et n’est utilisée par aucune base (DAT-15)', () => {
-    const sc = reglages.find((d) => d['kind'] === 'StorageClass');
-    expect(au(sc, 'parameters.numberOfReplicas')).toBe('3');
+  it('CLU-09 : une seule déclaration de la StorageClass « longhorn » (celle de l’installation), à 3 répliques ; aucune base n’en dépend (DAT-15)', () => {
+    const declarations = fichiersYaml(join(R, 'infra'))
+      .filter((f) => /kind:\s*StorageClass/.test(readFileSync(f, 'utf8')))
+      .flatMap((f) => parseAllDocuments(readFileSync(f, 'utf8')).map((x) => x.toJSON() as Doc | null))
+      .filter((d) => d?.['kind'] === 'StorageClass' && au(d, 'metadata.name') === 'longhorn');
+    expect(declarations, 'StorageClass « longhorn » déclarée dans le dépôt : l’installation la crée').toHaveLength(0);
+    expect(reglages.some((d) => d['kind'] === 'StorageClass')).toBe(false);
+    const valeurs = docs('infra/platform/longhorn/valeurs.yaml')[0];
+    expect(au(valeurs, 'persistence.defaultClassReplicaCount')).toBe(3);
     for (const f of [
       'infra/platform/cnpg/grappe-mutualisee.yaml',
       'infra/platform/cnpg/grappe-dediee.yaml',
@@ -187,7 +198,7 @@ describe('CLU-09 — répliques de volume Longhorn et répartition par zone', ()
       expect(lire(f), f).not.toMatch(/storageClass(Name)?:\s*longhorn/);
   });
 
-  it('CLU-09 : les bases (PostgreSQL, MariaDB) sont aussi réparties par ZONE, pas seulement par nœud', () => {
+  it('CLU-09 : les bases (PostgreSQL, MariaDB) sont aussi réparties par ZONE (DoNotSchedule), pas seulement par nœud', () => {
     const cibles: Array<[string, Doc]> = [
       ['cnpg mutualisée', unique('infra/platform/cnpg/grappe-mutualisee.yaml', 'Cluster')],
       ['cnpg dédiée', unique('infra/platform/cnpg/grappe-dediee.yaml', 'Cluster')],
@@ -196,7 +207,7 @@ describe('CLU-09 — répliques de volume Longhorn et répartition par zone', ()
     for (const [nom, d] of cibles) {
       const c = au<Doc[] | undefined>(d, 'spec.topologySpreadConstraints') ?? [];
       const z = c.find((x) => x['topologyKey'] === 'topology.kubernetes.io/zone');
-      expect(z, nom).toMatchObject({ maxSkew: 1, whenUnsatisfiable: 'ScheduleAnyway' });
+      expect(z, nom).toMatchObject({ maxSkew: 1, whenUnsatisfiable: 'DoNotSchedule', nodeTaintsPolicy: 'Honor' });
     }
   });
 });

@@ -2,6 +2,7 @@ import type { ReactElement } from 'react';
 import { APPLICATIONS, DOMAINES, NOEUDS } from '../donnees/apercu.js';
 import { bilanDemonstration, MESURES_MONTANTES_DEMONSTRATION, montanteRegion } from '../donnees/demonstration.js';
 import { t } from '../messages.js';
+import type { CapaciteRegionVue } from '../donnees/source.js';
 
 function Tuile(props: {
   readonly titre: string;
@@ -37,19 +38,35 @@ export function Tableau(props: {
   readonly flux: readonly string[];
   readonly clients: number | undefined;
   readonly demonstration: boolean;
+  /** PRF-04, mode réel : régions mesurées, telles que le serveur les a stockées. */
+  readonly montantes?: readonly CapaciteRegionVue[] | undefined;
 }): ReactElement {
-  if (!props.demonstration)
+  if (!props.demonstration) {
+    const mesurees = props.montantes ?? [];
+    const mbps = (valeur: number): string => t('unite.mbps', { valeur: String(valeur) });
     return (
       <>
         <h1>{t('nav.tableau')}</h1>
         <div className="grille">
           <Tuile titre={t('nav.clients')} valeur={props.clients === undefined ? '…' : String(props.clients)} />
           <Tuile titre={t('tableau.sites_capacite_energie')} valeur="—" detail={t('tableau.non_mesure')} />
-          <Tuile titre={t('tableau.montante')} valeur="—" detail={t('tableau.montante.non_mesure')} />
+          {mesurees.length === 0 ? (
+            <Tuile titre={t('tableau.montante')} valeur="—" detail={t('tableau.montante.non_mesure')} />
+          ) : (
+            mesurees.map((r) => (
+              <Tuile
+                key={r.region}
+                titre={t('tableau.montante.region', { region: r.region })}
+                valeur={mbps(r.apresPerteMbps)}
+                detail={t('tableau.montante.detail', { total: mbps(r.totalMbps), liaisons: String(r.liaisons.length) })}
+              />
+            ))
+          )}
         </div>
         <Flux flux={props.flux} />
       </>
     );
+  }
   const bilan = bilanDemonstration(NOEUDS);
   const go = (octets: number): string => t('unite.go', { valeur: String(Math.floor(octets / 2 ** 30)) });
   const enErreur = APPLICATIONS.filter((a) => ['DEGRADEE', 'ECHEC'].includes(a.etat)).length;

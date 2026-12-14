@@ -3,6 +3,8 @@
 # (v1.12.2). Réglages à appliquer APRÈS l'installation de Longhorn ; jamais pour les bases (DAT-15 : disque local).
 # Valeurs « false » = anti-affinité STRICTE (une réplique ne se place pas sur un nœud/une zone déjà occupé).
 # Non vérifié sur banc : ni l'existence de ces clés dans v1.12.2 ni le placement réel n'ont été exécutés.
+# La StorageClass « longhorn » n'est PAS déclarée ici : elle est créée par l'installation (chart, valeurs.yaml) ;
+# la déclarer deux fois ferait écraser l'une par l'autre à chaque application.
 apiVersion: longhorn.io/v1beta2
 kind: Setting
 metadata: { name: replica-soft-anti-affinity, namespace: longhorn-system }
@@ -11,17 +13,9 @@ value: 'false'
 apiVersion: longhorn.io/v1beta2
 kind: Setting
 metadata: { name: replica-zone-soft-anti-affinity, namespace: longhorn-system }
-# À trancher par le MOA : « true » (préférence : une région à zone unique reste servie, TDR « lorsqu'elles
-# existent ») ou « false » (strict : refuse de créer un volume à 3 répliques s'il y a moins de 3 zones).
+# DÉCISION MOA (non tranchée, ENG-11) : « true » = Longhorn préfère une zone libre et ne partage une zone qu'à défaut
+# (une région à moins de 3 zones reste servie : lecture du TDR « lorsqu'elles existent », retenue ici) ; « false » =
+# strict (refuse de créer le volume à 3 répliques s'il y a moins de 3 zones). Le comportement réel de Longhorn
+# v1.12.2 n'est pas vérifié (image absente du miroir, banc sans Longhorn) : seule la répartition des pods par
+# l'ordonnanceur de Kubernetes l'est (tests/grappe/placement-zones.test.ts).
 value: 'true'
----
-apiVersion: storage.k8s.io/v1
-kind: StorageClass
-metadata: { name: longhorn }
-provisioner: driver.longhorn.io
-allowVolumeExpansion: true
-reclaimPolicy: Delete
-volumeBindingMode: Immediate
-parameters:
-  # TDR §6.4 (l. 551) : Longhorn, 3 répliques. Classe réservée aux volumes applicatifs (DAT-15).
-  numberOfReplicas: '3'

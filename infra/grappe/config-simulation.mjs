@@ -20,7 +20,7 @@ export const ECARTS = {
   // k3d fournit le jeton de grappe ; en production il reste dans /etc/rancher/k3s/token (E-20).
   'token-file': undefined,
   // Adresse virtuelle de l'API de la simulation (réseau Docker 172.28.0.0/16) au lieu de celle du banc.
-  'tls-san': ['172.28.0.250'],
+  'tls-san': [process.env.SOUVERAIN_VIP ?? '172.28.0.250'],
   // wireguard-native exige le module noyau, absent d'un conteneur.
   'flannel-backend': 'vxlan',
   // Le réseau Docker d'essai n'a pas d'IPv6 : simple pile IPv4, mêmes plages.

@@ -42,12 +42,15 @@ spec:
     enablePodAntiAffinity: true
     podAntiAffinityType: required
     topologyKey: kubernetes.io/hostname
-  # CLU-09 : par ZONE (en plus du nœud ci-dessus). « ScheduleAnyway » : une région à zone unique reste servie ;
-  # dès que des zones existent, le placement les répartit (maxSkew 1).
+  # CLU-09 : par ZONE (en plus du nœud ci-dessus). « DoNotSchedule » avec maxSkew 1 : des zones distinctes tant
+  # qu'il en reste de libres (3 instances, 3 zones : une par zone) ; avec moins de zones que d'instances, l'écart
+  # reste ≤ 1, et une région à zone unique n'est jamais bloquée. « Honor » : une zone dont les nœuds sont tous
+  # injoignables ne compte plus (sinon l'instance perdue ne serait jamais remplacée). Essai : tests/grappe/placement-zones.test.ts.
   topologySpreadConstraints:
     - maxSkew: 1
       topologyKey: topology.kubernetes.io/zone
-      whenUnsatisfiable: ScheduleAnyway
+      whenUnsatisfiable: DoNotSchedule
+      nodeTaintsPolicy: Honor
       labelSelector: { matchLabels: { 'cnpg.io/cluster': pg-dediee-@APP@ } }
   # INV-06 : une seule couche de réplication — PostgreSQL réplique, le volume ne réplique pas.
   storage:
