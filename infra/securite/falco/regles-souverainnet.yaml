@@ -1,0 +1,63 @@
+# SEC-12 / ADR-33 : détection à l'exécution par Falco. Quatre comportements interdits dans un conteneur :
+# interpréteur de commandes, lecture de secrets, écriture hors des volumes, connexion sortante inattendue.
+# Les listes ci-dessous sont les seuls réglages ; une exception se déclare dans la liste, jamais en désactivant la règle.
+# Chargement : falco -r regles-souverainnet.yaml (en plus ou à la place des règles par défaut).
+# Valeur de l'essai : la SYNTAXE et les champs sont validés par Falco 0.45.2 (essai tests/securite/detection-execution.test.ts) ;
+# la détection d'un événement réel exige le pilote eBPF du noyau, indisponible dans le banc (voir README) : non vérifié.
+- required_engine_version: 0.26.0
+
+- list: souverain_interpreteurs
+  items: [sh, bash, ash, dash, zsh, ksh, csh, tcsh, fish]
+
+- list: souverain_dossiers_secrets
+  items: [/run/secrets, /var/run/secrets, /etc/shadow, /etc/gshadow]
+
+- list: souverain_dossiers_ecriture
+  items: [/data, /var/lib, /var/log, /tmp, /run, /dev, /proc]
+
+- list: souverain_reseaux_internes
+  items: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, fd00::/8, ::1/128]
+
+- macro: souverain_conteneur
+  condition: container.id != host
+
+- rule: Souverain interpréteur de commandes dans un conteneur
+  desc: Ouverture d'un interpréteur de commandes dans un conteneur (SEC-12).
+  condition: >
+    evt.type in (execve, execveat) and souverain_conteneur
+    and proc.name in (souverain_interpreteurs)
+  output: >
+    Interpréteur de commandes dans un conteneur (utilisateur=%user.name processus=%proc.name ligne=%proc.cmdline
+    conteneur=%container.name image=%container.image.repository)
+  priority: WARNING
+  tags: [souverainnet, sec-12, shell]
+
+- rule: Souverain lecture de secrets dans un conteneur
+  desc: Lecture d'un fichier de secrets par un processus d'un conteneur (SEC-12).
+  condition: >
+    evt.type in (open, openat, openat2) and evt.is_open_read = true and fd.typechar = 'f'
+    and souverain_conteneur and fd.name pmatch (souverain_dossiers_secrets)
+  output: >
+    Lecture de secrets dans un conteneur (fichier=%fd.name processus=%proc.name conteneur=%container.name)
+  priority: WARNING
+  tags: [souverainnet, sec-12, secrets]
+
+- rule: Souverain écriture hors des volumes
+  desc: Écriture dans le système de fichiers d'un conteneur hors des dossiers de volumes déclarés (SEC-12).
+  condition: >
+    evt.type in (open, openat, openat2) and evt.is_open_write = true and fd.typechar = 'f'
+    and souverain_conteneur and not fd.name pmatch (souverain_dossiers_ecriture)
+  output: >
+    Écriture hors des volumes (fichier=%fd.name processus=%proc.name conteneur=%container.name)
+  priority: WARNING
+  tags: [souverainnet, sec-12, ecriture]
+
+- rule: Souverain connexion sortante inattendue
+  desc: Connexion sortante d'un conteneur vers une adresse hors des réseaux de la plateforme (SEC-12).
+  condition: >
+    evt.type = connect and souverain_conteneur and fd.typechar in (4, 6)
+    and not fd.snet in (souverain_reseaux_internes)
+  output: >
+    Connexion sortante inattendue (destination=%fd.sip:%fd.sport processus=%proc.name conteneur=%container.name)
+  priority: WARNING
+  tags: [souverainnet, sec-12, reseau]
