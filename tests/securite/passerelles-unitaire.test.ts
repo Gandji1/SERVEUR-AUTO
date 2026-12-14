@@ -330,3 +330,31 @@ describe('SEC-10 — planificateur : blocage automatique à J+14, horloge inject
     expect(n).toBe(3);
   });
 });
+
+describe('DNS-18 (b) — aucun certificat public pour une extension alignée', () => {
+  const publique = (alignees?: ReadonlySet<string>) => ({
+    ...options(apres(20)),
+    acme: { ...options(apres(20)).acme, publique: true },
+    ...(alignees === undefined ? {} : { extensionsAlignees: alignees }),
+  });
+
+  it('DNS-18 : avec une autorité publique, un nom d’extension alignée est écarté et signalé, les autres servis', () => {
+    const c = genererConfiguration(
+      [route({ nom: 'paiement.nete' }), route({ nom: 'boutique.bni' })],
+      [],
+      publique(new Set(['nete'])),
+    );
+    expect(c.caddyfile).not.toContain('paiement.nete');
+    expect(c.caddyfile).toContain('boutique.bni');
+    expect(c.anomalies.some((a) => a.includes('paiement.nete') && a.includes('DNS-18'))).toBe(true);
+  });
+
+  it('DNS-18 : autorité publique sans liste des extensions alignées : refus (échec fermé)', () => {
+    expect(() => genererConfiguration([route()], [], publique())).toThrow(/DNS-18/);
+  });
+
+  it('DNS-18 : l’autorité de la région (non publique) sert les noms des extensions alignées', () => {
+    const c = genererConfiguration([route({ nom: 'paiement.nete' })], [], options(apres(20)));
+    expect(c.caddyfile).toContain('paiement.nete');
+  });
+});

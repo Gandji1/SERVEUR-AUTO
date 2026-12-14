@@ -10,6 +10,7 @@
  * - E-18 §3 : certificats par ACME `http-01`/`tls-alpn-01` (aucun droit DNS sur la passerelle), TLS 1.2 minimum.
  */
 import { isIP } from 'node:net';
+import { certificatPublicInterdit } from '@souverainnet/contracts';
 import type pg from 'pg';
 
 /** E-10 §5 : délai avant blocage des niveaux CRS supérieurs à 1. */
@@ -55,6 +56,11 @@ export interface AutoriteAcme {
   readonly racine: string;
   /** Compte lié à la passerelle (EAB) : identifiants lus dans l'environnement, jamais dans la configuration. */
   readonly eab: boolean;
+  /**
+   * DNS-18 (b) / E-03 §5 : vrai si l'autorité est PUBLIQUE. Aucun nom d'une extension alignée n'est alors servi par
+   * cette passerelle (pas de demande de certificat public pour lui) ; `extensionsAlignees` est exigé.
+   */
+  readonly publique?: boolean;
 }
 
 export interface OptionsPasserelle {
@@ -66,6 +72,8 @@ export interface OptionsPasserelle {
   /** Rotation du journal à l'âge (heures, 24 par défaut) : la conservation vaut même pour un site peu fréquenté. */
   readonly rotationJournalHeures?: number;
   readonly dossierDonnees: string;
+  /** DNS-18 (b) : extensions alignées (`extensionsAlignees` du registre), exigées avec une autorité publique. */
+  readonly extensionsAlignees?: ReadonlySet<string>;
   /** Test seulement : certificats internes de Caddy, sans autorité. */
   readonly certificatsInternes?: boolean;
 }
@@ -296,6 +304,10 @@ export function genererConfiguration(
     throw new Error('autorité ACME invalide : HTTPS et chemin simples exigés');
   if (o.acme === undefined && o.certificatsInternes !== true)
     throw new Error('aucune autorité de certificats configurée');
+  // DNS-18 (b) : échec fermé — sans la liste des extensions alignées, rien ne garantit qu'aucun de leurs noms
+  // n'obtiendrait un certificat public.
+  if (o.acme?.publique === true && o.extensionsAlignees === undefined)
+    throw new Error('autorité publique sans liste des extensions alignées (DNS-18)');
 
   for (const d of derogations)
     if (!derogationValide(d, o.maintenant)) {
@@ -314,6 +326,8 @@ export function genererConfiguration(
     if (!r.actif) continue;
     const erreurs = controlerRoute(r);
     if (vus.has(r.nom)) erreurs.push(`${r.nom} : route en double`);
+    if (o.acme?.publique === true && certificatPublicInterdit(r.nom, o.extensionsAlignees ?? new Set()))
+      erreurs.push(`${r.nom} : extension alignée, aucun certificat de l’autorité publique (DNS-18)`);
     if (erreurs.length > 0) {
       anomalies.push(...erreurs.map((x) => `route écartée — ${x}`));
       continue;
