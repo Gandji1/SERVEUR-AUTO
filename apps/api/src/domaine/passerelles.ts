@@ -9,6 +9,7 @@
  *   et journalisés (détection) puis bloquent à J+14, sauf dérogation approuvée, datée et non révoquée.
  * - E-18 §3 : certificats par ACME `http-01`/`tls-alpn-01` (aucun droit DNS sur la passerelle), TLS 1.2 minimum.
  */
+import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import { certificatPublicInterdit } from '@souverainnet/contracts';
 import type pg from 'pg';
@@ -34,6 +35,11 @@ export interface RoutePasserelle {
   /** Requêtes par minute et par adresse source. */
   readonly debitParMinute: number;
   readonly actif: boolean;
+  /**
+   * ADM-08 : le locataire de ce site est suspendu. Le nom reste servi, mais par la page d'information fixe
+   * (`PAGE_SUSPENSION`) : aucun amont n'est joint, aucune donnée du locataire n'est lue ni envoyée.
+   */
+  readonly suspendu?: boolean;
 }
 
 export interface DerogationWaf {
@@ -196,7 +202,8 @@ export function niveauxWaf(r: RoutePasserelle, derogations: readonly DerogationW
   return { detection: r.niveauCrs, blocage: r.niveauCrs, raison: 'cible_atteinte', prochaineBascule: null };
 }
 
-function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
+/** Lignes `tls` d'un site (TLS 1.2 minimum, autorité de la région ou certificats internes d'essai). */
+function lignesTls(o: OptionsPasserelle): string[] {
   const i = '\t';
   const tls = [`${i}${i}protocols ${PROTOCOLES_TLS.join(' ')}`];
   if (o.certificatsInternes === true) tls.push(`${i}${i}issuer internal`);
@@ -209,22 +216,13 @@ function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
     if (o.acme.eab) tls.push(`${i}${i}${i}eab {env.PASSERELLE_EAB_ID} {env.PASSERELLE_EAB_MAC}`);
     tls.push(`${i}${i}}`);
   }
+  return tls;
+}
+
+/** Lignes `log` d'un site : journal d'accès JSON, sans cookie ni autorisation (PKI-08). */
+function lignesJournal(o: OptionsPasserelle): string[] {
+  const i = '\t';
   return [
-    `${r.nom} {`,
-    `${i}tls {`,
-    ...tls,
-    `${i}}`,
-    `${i}encode zstd gzip`,
-    `${i}request_body {`,
-    `${i}${i}max_size ${String(r.corpsMaxOctets)}`,
-    `${i}}`,
-    `${i}header {`,
-    `${i}${i}Strict-Transport-Security "max-age=31536000"`,
-    `${i}${i}X-Content-Type-Options nosniff`,
-    `${i}${i}?Referrer-Policy strict-origin-when-cross-origin`,
-    `${i}${i}?X-Frame-Options SAMEORIGIN`,
-    `${i}${i}-Server`,
-    `${i}}`,
     `${i}log {`,
     `${i}${i}output file ${o.dossierJournal}/acces.log {`,
     `${i}${i}${i}roll_size 50MiB`,
@@ -240,6 +238,64 @@ function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
     `${i}${i}${i}}`,
     `${i}${i}}`,
     `${i}}`,
+  ];
+}
+
+/**
+ * ADM-08 : page d'information servie à la place d'un site dont le locataire est suspendu. Texte FIXE : aucune
+ * valeur du locataire n'y entre (ni nom, ni motif), donc rien à échapper ; ni guillemet ni accolade, que
+ * le Caddyfile interpréterait.
+ */
+export const PAGE_SUSPENSION =
+  '<!doctype html><html lang=fr><head><meta charset=utf-8><meta name=robots content=noindex>' +
+  '<title>Site suspendu</title></head><body><h1>Ce site est suspendu</h1>' +
+  '<p>Ce site est momentanément inaccessible : le compte de son titulaire est suspendu. ' +
+  'Les données du site sont conservées. Contactez le titulaire du site ou le support de la plateforme.</p></body></html>';
+export const STATUT_SUSPENSION = 503;
+
+/** ADM-08 : bloc d'un site suspendu — mêmes TLS, en-têtes de sécurité et journal ; aucun amont, aucune WAF utile. */
+function blocSuspendu(r: RoutePasserelle, o: OptionsPasserelle): string {
+  const i = '\t';
+  return [
+    `${r.nom} {`,
+    `${i}tls {`,
+    ...lignesTls(o),
+    `${i}}`,
+    `${i}header {`,
+    `${i}${i}Strict-Transport-Security "max-age=31536000"`,
+    `${i}${i}X-Content-Type-Options nosniff`,
+    `${i}${i}Cache-Control no-store`,
+    `${i}${i}Content-Security-Policy "default-src 'none'"`,
+    `${i}${i}-Server`,
+    `${i}}`,
+    ...lignesJournal(o),
+    `${i}route {`,
+    `${i}${i}header Content-Type "text/html; charset=utf-8"`,
+    `${i}${i}respond "${PAGE_SUSPENSION}" ${String(STATUT_SUSPENSION)}`,
+    `${i}}`,
+    `}`,
+  ].join('\n');
+}
+
+function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
+  const i = '\t';
+  return [
+    `${r.nom} {`,
+    `${i}tls {`,
+    ...lignesTls(o),
+    `${i}}`,
+    `${i}encode zstd gzip`,
+    `${i}request_body {`,
+    `${i}${i}max_size ${String(r.corpsMaxOctets)}`,
+    `${i}}`,
+    `${i}header {`,
+    `${i}${i}Strict-Transport-Security "max-age=31536000"`,
+    `${i}${i}X-Content-Type-Options nosniff`,
+    `${i}${i}?Referrer-Policy strict-origin-when-cross-origin`,
+    `${i}${i}?X-Frame-Options SAMEORIGIN`,
+    `${i}${i}-Server`,
+    `${i}}`,
+    ...lignesJournal(o),
     `${i}route {`,
     ...(r.websocket
       ? []
@@ -323,8 +379,11 @@ export function genererConfiguration(
   let prochaine: number | null = null;
   const trier = [...routes].sort((a, b) => (a.nom < b.nom ? -1 : a.nom > b.nom ? 1 : 0));
   for (const r of trier) {
-    if (!r.actif) continue;
-    const erreurs = controlerRoute(r);
+    // ADM-08 : un site suspendu reste servi (page d'information) même si sa route est désactivée ; seul son nom
+    // compte, aucun amont n'est joint.
+    const suspendu = r.suspendu === true;
+    if (!r.actif && !suspendu) continue;
+    const erreurs = suspendu ? (NOM.test(r.nom) ? [] : [`${r.nom} : nom invalide`]) : controlerRoute(r);
     if (vus.has(r.nom)) erreurs.push(`${r.nom} : route en double`);
     if (o.acme?.publique === true && certificatPublicInterdit(r.nom, o.extensionsAlignees ?? new Set()))
       erreurs.push(`${r.nom} : extension alignée, aucun certificat de l’autorité publique (DNS-18)`);
@@ -333,6 +392,10 @@ export function genererConfiguration(
       continue;
     }
     vus.add(r.nom);
+    if (suspendu) {
+      blocs.push(blocSuspendu(r, o));
+      continue;
+    }
     const n = niveauxWaf(r, derogations, o.maintenant);
     niveaux.set(r.nom, n);
     if (n.prochaineBascule !== null && (prochaine === null || n.prochaineBascule.getTime() < prochaine))
@@ -377,9 +440,15 @@ export async function lireRegistrePasserelle(
     corps_max_octets: string;
     debit_par_minute: number;
     actif: boolean;
+    suspendu: boolean;
   }>(
-    `SELECT nom, amont, en_ligne_le, niveau_crs, websocket, corps_max_octets, debit_par_minute, actif
-       FROM routes_passerelle WHERE region = $1 ORDER BY nom`,
+    // ADM-08 : un nom servi par une application d'une organisation suspendue est servi par la page d'information.
+    `SELECT r.nom, r.amont, r.en_ligne_le, r.niveau_crs, r.websocket, r.corps_max_octets, r.debit_par_minute, r.actif,
+            EXISTS (SELECT 1 FROM routes_application ra
+                      JOIN applications a ON a.id = ra.application_id
+                      JOIN organisations o ON o.id = a.organisation_id
+                     WHERE ra.nom_complet = r.nom AND o.etat = 'SUSPENDUE') AS suspendu
+       FROM routes_passerelle r WHERE r.region = $1 ORDER BY r.nom`,
     [region],
   );
   const d = await db.query<{
@@ -410,6 +479,7 @@ export async function lireRegistrePasserelle(
       corpsMaxOctets: Number(x.corps_max_octets),
       debitParMinute: x.debit_par_minute,
       actif: x.actif,
+      suspendu: x.suspendu,
     })),
     derogations: d.rows.map((x) => ({
       nom: x.nom,
@@ -436,6 +506,11 @@ export interface EtatPlanificateur {
   readonly prochaineGeneration: Date | null;
   /** Vrai une fois qu'une configuration a été appliquée. */
   readonly appliquee: boolean;
+  /**
+   * Empreinte de la dernière configuration appliquée. Une modification du registre (suspension d'un locataire,
+   * ADM-08 ; nouvelle route) change l'empreinte : elle est appliquée au tour suivant, sans attendre J+14.
+   */
+  readonly empreinte?: string;
 }
 
 /**
@@ -451,18 +526,20 @@ export async function tourPasserelles(
   alerter: (message: string, champs: Record<string, unknown>) => void,
 ): Promise<EtatPlanificateur> {
   const t = maintenant();
-  if (etat.appliquee && (etat.prochaineGeneration === null || etat.prochaineGeneration.getTime() > t.getTime()))
-    return etat;
   try {
     const { routes, derogations } = await porte.lire();
     const c = genererConfiguration(routes, derogations, { ...options(t), maintenant: t });
+    const empreinte = createHash('sha256').update(c.caddyfile).digest('hex');
+    const echue = etat.prochaineGeneration !== null && etat.prochaineGeneration.getTime() <= t.getTime();
+    // Rien n'a changé (ni le registre, ni l'échéance) : la configuration en service est déjà la bonne.
+    if (etat.appliquee && !echue && etat.empreinte === empreinte) return etat;
     if (c.anomalies.length > 0) alerter('passerelle : anomalies de configuration', { anomalies: c.anomalies });
     const code = await porte.appliquer(c.caddyfile);
     if (code !== 0) {
       alerter('passerelle : configuration non appliquée', { code });
       return etat;
     }
-    return { prochaineGeneration: c.prochaineGeneration, appliquee: true };
+    return { prochaineGeneration: c.prochaineGeneration, appliquee: true, empreinte };
   } catch (e) {
     alerter('passerelle : régénération en échec', { erreur: e instanceof Error ? e.message : String(e) });
     return etat;

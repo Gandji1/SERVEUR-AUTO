@@ -1,0 +1,16 @@
+{
+  "machine": "organisation",
+  "version": 1,
+  "source": "TDR §11 (organizations : état active, suspendue, supprimée) et ADM-08",
+  "initial": "ACTIVE",
+  "etats": {
+    "ACTIVE": { "terminal": false, "publie": true },
+    "SUSPENDUE": { "terminal": false, "publie": false },
+    "SUPPRIMEE": { "terminal": true, "publie": false }
+  },
+  "transitions": [
+    { "de": ["ACTIVE"], "evenement": "suspendre", "vers": "SUSPENDUE", "effets": ["suspendre_applications"] },
+    { "de": ["SUSPENDUE"], "evenement": "reactiver", "vers": "ACTIVE", "effets": ["restaurer_applications"] },
+    { "de": ["ACTIVE", "SUSPENDUE"], "evenement": "supprimer", "vers": "SUPPRIMEE", "garde": "applications_supprimees" }
+  ]
+}

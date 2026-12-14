@@ -69,6 +69,7 @@ import {
   validerSession,
   type ConfigConnexion,
 } from '../domaine/sessions.js';
+import { reactiverApplications, suspendreApplications } from '../domaine/suspension-locataire.js';
 import { changerEtatOrganisation, creerOrganisation, type Contexte } from '../domaine/organisations.js';
 import { autoriser, type Attribution, type Condition, type Role } from '@souverainnet/contracts';
 import { refusProdOidc, VerificateurOidc } from './oidc.js';
@@ -863,8 +864,13 @@ export const executantsOrganisation = Object.fromEntries(
   Object.values(ACTIONS_ORGANISATION).map(({ action, vers }) => [
     action,
     {
-      executer: async (c: Client, x: Contexte, t: Tache): Promise<void> => {
-        await changerEtatOrganisation(c, x, t.ressourceId ?? '', vers);
+      executer: async (c: Client, x: Contexte, t: Tache, p: Record<string, unknown>): Promise<void> => {
+        const id = t.ressourceId ?? '';
+        await changerEtatOrganisation(c, x, id, vers);
+        // ADM-08 : les applications suivent, dans la même transaction (instances : reconcilierSuspensions).
+        if (vers === 'SUSPENDUE')
+          await suspendreApplications(c, x, id, typeof p['motif'] === 'string' ? p['motif'] : undefined);
+        else if (vers === 'ACTIVE') await reactiverApplications(c, x, id);
       },
     },
   ]),

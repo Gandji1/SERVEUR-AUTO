@@ -138,6 +138,12 @@ export async function demanderCreation(
       erreurs.map((e) => ({ chemin: e.chemin, code: e.code, message: e.message })),
     );
   const man = document as Manifeste;
+  // ADM-08 : un locataire suspendu ne crée rien (les applications qu'il a déjà restent intactes).
+  const org = await c.query<{ etat: string }>('SELECT etat FROM organisations WHERE id = $1 AND supprime_le IS NULL', [
+    organisationId,
+  ]);
+  if (org.rows[0]?.etat !== 'ACTIVE')
+    throw new ErreurMetier('ORGANIZATION_SUSPENDED', 403, 'ADM-08 : organisation suspendue ou inconnue');
   const source = analyserSource(man.spec['source'], m.registreInterne);
   if (source.type === 'archive' || man.spec.class === 'statique')
     throw new ErreurMetier(
