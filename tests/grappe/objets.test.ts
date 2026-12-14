@@ -588,9 +588,28 @@ describe('T2-08 — DAT-11 et DAT-14 : dépôt réel — un refus n’atteint ja
 
 /* ------- envoi présigné en QUARANTAINE, service et quota : sur Garage réel (correctifs après refus) ------- */
 import { createServer } from 'node:http';
+import { registreMemoire } from '../contracts/registre-memoire.js';
+import { RegistreUsagePg, type RegistreUsage } from '../../apps/api/src/donnees/usage-stockage.js';
+import { banc, requete } from '../integration/api-base.js';
+import { creerApplication } from '../integration/application-essai.js';
 import { configurationCycleDeVieQuarantaine } from '../../apps/api/src/domaine/cycle-de-vie.js';
 import { demanderEnvoi, promouvoir, type Evenement } from '../../apps/api/src/domaine/envoi-presigne.js';
 import { parametresLecture, servirMedia } from '../../apps/api/src/domaine/service-medias.js';
+
+/** Le registre PostgreSQL n'existe qu'une fois le banc monté : la configuration du serveur le désigne par délégation. */
+class RegistreUsagePgDelegue implements RegistreUsage {
+  static readonly cible: { registre?: RegistreUsagePg } = {};
+  private get r(): RegistreUsagePg {
+    if (RegistreUsagePgDelegue.cible.registre === undefined) throw new Error('registre non monté');
+    return RegistreUsagePgDelegue.cible.registre;
+  }
+  reserver: RegistreUsage['reserver'] = (...a) => this.r.reserver(...a);
+  lire: RegistreUsage['lire'] = (...a) => this.r.lire(...a);
+  lireConfirmee: RegistreUsage['lireConfirmee'] = (...a) => this.r.lireConfirmee(...a);
+  confirmer: RegistreUsage['confirmer'] = (...a) => this.r.confirmer(...a);
+  liberer: RegistreUsage['liberer'] = (...a) => this.r.liberer(...a);
+  purgerExpirees: RegistreUsage['purgerExpirees'] = (...a) => this.r.purgerExpirees(...a);
+}
 
 describe('T2-08 — DAT-10/DAT-11/DAT-12 : envoi présigné → quarantaine → contrôle serveur → promotion (Garage réel)', () => {
   const PNG = (n: number): Uint8Array => {
@@ -604,30 +623,7 @@ describe('T2-08 — DAT-10/DAT-11/DAT-12 : envoi présigné → quarantaine → 
     return o;
   };
   /** Registre d'usage en mémoire (le registre PostgreSQL est éprouvé dans tests/integration/usage-stockage.test.ts). */
-  const registreMemoire = () => {
-    const l = new Map<string, { o: number; etat: string }>();
-    let n = 0;
-    const total = (): number => [...l.values()].filter((x) => x.etat !== 'LIBEREE').reduce((a, x) => a + x.o, 0);
-    return {
-      total,
-      reserver: (_a: string, _b: string, _c: string, o: number, p: { locataire: number }) => {
-        if (total() + o > p.locataire) return Promise.resolve({ refus: 'QUOTA_LOCATAIRE' as const });
-        const id = `r${String(++n)}`;
-        l.set(id, { o, etat: 'RESERVEE' });
-        return Promise.resolve({ reservation: id });
-      },
-      confirmer: (id: string, o: number) => {
-        if (l.get(id)?.etat !== 'RESERVEE') return Promise.resolve(false);
-        l.set(id, { o, etat: 'CONFIRMEE' });
-        return Promise.resolve(true);
-      },
-      liberer: (id: string) => {
-        const x = l.get(id);
-        if (x) l.set(id, { ...x, etat: 'LIBEREE' });
-        return Promise.resolve();
-      },
-    };
-  };
+  const registreMemoireLocal = () => registreMemoire();
   const sain: AnalyseurAntivirus = { analyser: () => Promise.resolve({ etat: 'sain' }) };
 
   /** Deux compartiments, DEUX clés : la zone servie (c-) et la quarantaine (q-), sans droit croisé. */
@@ -655,7 +651,7 @@ describe('T2-08 — DAT-10/DAT-11/DAT-12 : envoi présigné → quarantaine → 
       acces: { base: s3Base, region: REGION, compartimentQuarantaine: `q-${app}`, cleQuarantaine: quar, expireS: 120 },
     };
   };
-  const demande = (m: Awaited<ReturnType<typeof monter>>, reg: ReturnType<typeof registreMemoire>, o: object) =>
+  const demande = (m: Awaited<ReturnType<typeof monter>>, reg: ReturnType<typeof registreMemoireLocal>, o: object) =>
     demanderEnvoi({
       registre: reg,
       acces: m.acces,
@@ -671,7 +667,7 @@ describe('T2-08 — DAT-10/DAT-11/DAT-12 : envoi présigné → quarantaine → 
 
   it('DAT-11 : CONTOURNEMENT FERMÉ — ELF de 3 Mio déclaré image/png envoyé par URL présignée : refusé, jamais servi, quarantaine vidée', async () => {
     const m = await monter('x');
-    const reg = registreMemoire();
+    const reg = registreMemoireLocal();
     const taille = 3 * 1024 * 1024;
     const e = await demande(m, reg, { taille });
     if ('refus' in e) throw new Error(JSON.stringify(e));
@@ -694,11 +690,8 @@ describe('T2-08 — DAT-10/DAT-11/DAT-12 : envoi présigné → quarantaine → 
       servi: m.depotServi,
       analyseur: sain,
       locataire: 'loc',
+      application: m.app,
       reservation: e.reservation,
-      cleQuarantaine: e.cleQuarantaine,
-      cle: 'media/image.png',
-      typeDeclare: 'image/png',
-      tailleReservee: taille,
       fichierOctets: 4 * 1024 * 1024,
       journal: (x) => evts.push(x),
     });
@@ -711,7 +704,7 @@ describe('T2-08 — DAT-10/DAT-11/DAT-12 : envoi présigné → quarantaine → 
 
   it('DAT-11/DAT-12 : la signature impose type et taille — autre type ou autre taille : refusé par Garage ; taille trop grande refusée avant toute URL', async () => {
     const m = await monter('y');
-    const reg = registreMemoire();
+    const reg = registreMemoireLocal();
     const e = await demande(m, reg, { taille: 100 });
     if ('refus' in e) throw new Error('refus');
     const mauvaisType = await fetch(e.url ?? '', {
@@ -741,7 +734,7 @@ describe('T2-08 — DAT-10/DAT-11/DAT-12 : envoi présigné → quarantaine → 
 
   it('DAT-12 : le quota du locataire est appliqué sur le chemin présigné (réservation avant URL)', async () => {
     const m = await monter('z');
-    const reg = registreMemoire();
+    const reg = registreMemoireLocal();
     const p = { application: 1000, locataire: 1500 };
     expect('url' in (await demande(m, reg, { taille: 1000, plafonds: p }))).toBe(true);
     expect(await demande(m, reg, { taille: 1000, plafonds: p })).toMatchObject({ refus: { code: 'QUOTA_LOCATAIRE' } });
@@ -749,7 +742,7 @@ describe('T2-08 — DAT-10/DAT-11/DAT-12 : envoi présigné → quarantaine → 
 
   it('DAT-11 : un envoi sain est promu ; servi par l’API avec attachment/nosniff/sandbox (HTTP réel) ; la lecture présignée force type et disposition', async () => {
     const m = await monter('s');
-    const reg = registreMemoire();
+    const reg = registreMemoireLocal();
     const e = await demande(m, reg, { taille: 2000 });
     if ('refus' in e) throw new Error('refus');
     const put = await fetch(e.url ?? '', {
@@ -764,11 +757,8 @@ describe('T2-08 — DAT-10/DAT-11/DAT-12 : envoi présigné → quarantaine → 
       servi: m.depotServi,
       analyseur: sain,
       locataire: 'loc',
+      application: m.app,
       reservation: e.reservation,
-      cleQuarantaine: e.cleQuarantaine,
-      cle: 'media/image.png',
-      typeDeclare: 'image/png',
-      tailleReservee: 2000,
       fichierOctets: 4 * 1024 * 1024,
     });
     expect(r).toEqual({ type: 'image/png', chiffre: false });
@@ -818,7 +808,7 @@ describe('T2-08 — DAT-10/DAT-11/DAT-12 : envoi présigné → quarantaine → 
 
   it('DAT-11 : texte actif (HTML) déposé en quarantaine comme text/plain — refusé à la promotion, jamais servi', async () => {
     const m = await monter('h');
-    const reg = registreMemoire();
+    const reg = registreMemoireLocal();
     const html = new TextEncoder().encode('<html><script>alert(1)</script></html>');
     const e = await demande(m, reg, { taille: html.length, typeDeclare: 'text/plain', cle: 'notes.txt' });
     if ('refus' in e) throw new Error('refus');
@@ -834,11 +824,8 @@ describe('T2-08 — DAT-10/DAT-11/DAT-12 : envoi présigné → quarantaine → 
       servi: m.depotServi,
       analyseur: sain,
       locataire: 'loc',
+      application: m.app,
       reservation: e.reservation,
-      cleQuarantaine: e.cleQuarantaine,
-      cle: 'notes.txt',
-      typeDeclare: 'text/plain',
-      tailleReservee: html.length,
       fichierOctets: 1 << 20,
     });
     expect(r).toMatchObject({ refus: { code: 'CONTENU_ACTIF' } });
@@ -847,7 +834,7 @@ describe('T2-08 — DAT-10/DAT-11/DAT-12 : envoi présigné → quarantaine → 
 
   it('DAT-10/DAT-11 : envoi FRACTIONNÉ présigné et REPRIS : la partie 1 déjà envoyée n’est pas renvoyée ; contrôlé puis promu', async () => {
     const m = await monter('f');
-    const reg = registreMemoire();
+    const reg = registreMemoireLocal();
     const p1 = 5 * 1024 * 1024;
     const p2 = 1000;
     const e = await demande(m, reg, { taille: p1 + p2, fractionne: true, fichierOctets: 8 * 1024 * 1024 });
@@ -878,17 +865,171 @@ describe('T2-08 — DAT-10/DAT-11/DAT-12 : envoi présigné → quarantaine → 
       servi: m.depotServi,
       analyseur: sain,
       locataire: 'loc',
+      application: m.app,
       reservation: e.reservation,
-      cleQuarantaine: e.cleQuarantaine,
-      cle: 'media/image.png',
-      typeDeclare: 'image/png',
-      tailleReservee: p1 + p2,
       fichierOctets: 8 * 1024 * 1024,
     });
     expect(r).toEqual({ type: 'image/png', chiffre: false });
     expect((await s3(m.servie, 'HEAD', `/c-${m.app}/media/image.png`)).statut).toBe(200);
     expect(await m.depotQuar.taille(e.cleQuarantaine)).toBeNull();
   }, 900_000);
+
+  it('DAT-11 : promotion IDEMPOTENTE sur Garage réel — l’URL PUT rejouée après promotion et la promotion rappelée ne suppriment pas l’objet servi ni ne rendent le quota', async () => {
+    const m = await monter('i');
+    const reg = registreMemoireLocal();
+    const e = await demande(m, reg, { taille: 2000 });
+    if ('refus' in e) throw new Error('refus');
+    const put = (remplissage: number) =>
+      fetch(e.url ?? '', {
+        method: 'PUT',
+        headers: { 'content-type': 'image/png' },
+        body: PNG(2000).fill(remplissage, 9).slice().buffer,
+      });
+    expect((await put(1)).status).toBe(200);
+    const P = {
+      registre: reg,
+      quarantaine: m.depotQuar,
+      servi: m.depotServi,
+      analyseur: sain,
+      locataire: 'loc',
+      application: m.app,
+      reservation: e.reservation,
+      fichierOctets: 4 * 1024 * 1024,
+    };
+    expect(await promouvoir(P)).toEqual({ type: 'image/png', chiffre: false });
+    expect((await m.depotServi.lire('media/image.png'))?.[9]).toBe(1);
+    // L'URL PUT reste valable (120 s) : le client redépose d'autres octets, puis rappelle la promotion.
+    const rejeu = await put(2);
+    expect(rejeu.status, 'le dépôt rejoué est accepté par le stockage, mais reste sans effet').toBe(200);
+    expect(await m.depotQuar.taille(e.cleQuarantaine)).toBe(2000);
+    expect(await promouvoir(P)).toEqual({ type: 'image/png', chiffre: false });
+    expect((await m.depotServi.lire('media/image.png'))?.[9], 'l’objet servi a été remplacé ou supprimé').toBe(1);
+    expect(await m.depotQuar.taille(e.cleQuarantaine), 'la quarantaine n’a pas été vidée').toBeNull();
+    expect(reg.total(), 'le quota a été rendu').toBe(2000);
+    expect(reg.lignes.get(e.reservation)?.etat).toBe('CONFIRMEE');
+  }, 600_000);
+
+  it('DAT-11 : la clé servie vient de la réservation — sur Garage réel, une promotion ne peut pas écraser l’objet d’une autre clé', async () => {
+    const m = await monter('k');
+    const reg = registreMemoireLocal();
+    await m.depotServi.deposer('media/victime.png', PNG(500).fill(7, 9), 'image/png');
+    const e = await demande(m, reg, { taille: 1000, cle: 'media/mien.png' });
+    if ('refus' in e) throw new Error('refus');
+    const put = await fetch(e.url ?? '', {
+      method: 'PUT',
+      headers: { 'content-type': 'image/png' },
+      body: PNG(1000).fill(3, 9).slice().buffer,
+    });
+    expect(put.status).toBe(200);
+    const r = await promouvoir({
+      registre: reg,
+      quarantaine: m.depotQuar,
+      servi: m.depotServi,
+      analyseur: sain,
+      locataire: 'loc',
+      application: m.app,
+      reservation: e.reservation,
+      fichierOctets: 4 * 1024 * 1024,
+      // Champs supprimés de l'interface : ignorés si un appelant les ajoute.
+      ...({ cle: 'media/victime.png' } as object),
+    });
+    expect(r).toEqual({ type: 'image/png', chiffre: false });
+    expect((await m.depotServi.lire('media/victime.png'))?.[9]).toBe(7);
+    expect((await m.depotServi.lire('media/mien.png'))?.[9]).toBe(3);
+  }, 300_000);
+
+  it('DAT-10 et DAT-12 : parties bornées sur Garage réel — 6 291 456 octets sous une réservation de 100 : aucune URL signée, et envoi refusé par Garage même avec une URL signée pour 100 octets', async () => {
+    const m = await monter('p');
+    const reg = registreMemoireLocal();
+    const e = await demande(m, reg, { taille: 100, fractionne: true });
+    if ('refus' in e || !e.fractionne) throw new Error('refus');
+    const ouv = await fetch(e.fractionne.ouverture, { method: 'POST', headers: { 'content-type': 'image/png' } });
+    const id = /<UploadId>([^<]+)<\/UploadId>/.exec(await ouv.text())?.[1] ?? '';
+    expect(id).not.toBe('');
+    const n = 6 * 1024 * 1024;
+    expect(n).toBe(6_291_456);
+    // 1. Le serveur ne signe ni cette taille, ni ce numéro de partie.
+    expect(() => e.fractionne?.partie(id, 1, n)).toThrow(RangeError);
+    expect(() => e.fractionne?.partie(id, 10000, 5 * 1024 ** 3)).toThrow(RangeError);
+    expect(() => e.fractionne?.partie(id, 2, 100)).toThrow(RangeError);
+    // 2. Avec la seule URL signée (100 octets), Garage refuse un corps de 6 291 456 octets.
+    const trop = await fetch(e.fractionne.partie(id, 1, 100), { method: 'PUT', body: PNG(n).slice().buffer });
+    expect([400, 403], await trop.text()).toContain(trop.status);
+    // Témoin : la partie conforme est acceptée.
+    const bon = await fetch(e.fractionne.partie(id, 1, 100), { method: 'PUT', body: PNG(100).slice().buffer });
+    expect(bon.status, await bon.text()).toBe(200);
+    const parties = await s3(m.quar, 'GET', `/q-${m.app}/${e.cleQuarantaine}`, { requete: `uploadId=${id}` });
+    expect(parties.corps).toContain('<Size>100</Size>');
+    expect(parties.corps).not.toContain(`<Size>${String(n)}</Size>`);
+  }, 300_000);
+
+  it('DAT-10, DAT-11, DAT-12 : routes HTTP du serveur réel sur Garage réel — envoi présigné, dépôt direct dans Garage, promotion, service ; rejeu sans effet', async () => {
+    const m = await monter('h');
+    const b = await banc({
+      config: {
+        medias: {
+          registre: new RegistreUsagePgDelegue(),
+          portes: () => ({ acces: m.acces, quarantaine: m.depotQuar, servi: m.depotServi }),
+          analyseur: sain,
+          plafonds: { application: 10_000_000, locataire: 10_000_000 },
+          fichierOctets: 4 * 1024 * 1024,
+          purgeMs: 0,
+        },
+      },
+    });
+    try {
+      Object.assign(RegistreUsagePgDelegue.cible, { registre: new RegistreUsagePg(b.pool) });
+      const l = await b.locataire();
+      const a = await creerApplication(b, l, `${m.app}-0a0a0a0a`);
+      const post = (chemin: string, corps?: unknown) =>
+        requete(b.serveur, 'POST', `/api/v1/applications/${a.id}/${chemin}`, {
+          jeton: l.jeton,
+          ...(corps !== undefined ? { corps } : {}),
+        });
+      const e = await post('media/uploads', { cle: 'media/photo.png', type: 'image/png', taille: 3000 });
+      expect(e.statut, JSON.stringify(e.corps)).toBe(201);
+      const reservation = String(e.corps['reservation']);
+      const url = String(e.corps['url']);
+      const put = (remplissage: number) =>
+        fetch(url, {
+          method: 'PUT',
+          headers: { 'content-type': 'image/png' },
+          body: PNG(3000).fill(remplissage, 9).slice().buffer,
+        });
+      expect((await put(4)).status).toBe(200);
+      const p = await post(`media/uploads/${reservation}/actions/promouvoir`);
+      expect(p.corps, JSON.stringify(p.corps)).toEqual({ type: 'image/png', chiffre: false });
+      const lire = (q: string) =>
+        b.serveur.app
+          .getHttpAdapter()
+          .getInstance()
+          .inject({
+            method: 'GET',
+            url: `/api/v1/applications/${a.id}/media?cle=media/photo.png${q}`,
+            headers: { authorization: `Bearer ${l.jeton}` },
+          });
+      const r = await lire('');
+      expect(r.statusCode).toBe(200);
+      expect(r.headers['content-disposition']).toMatch(/^attachment; filename="photo\.png"/);
+      expect(r.headers['x-content-type-options']).toBe('nosniff');
+      expect(r.headers['content-security-policy']).toBe("default-src 'none'; sandbox");
+      expect(r.rawPayload.length).toBe(3000);
+      expect((await lire('&affichage=integre')).headers['content-disposition']).toMatch(/^inline;/);
+      // Rejeu : le client redépose avec la même URL, puis rappelle la promotion.
+      expect((await put(8)).status).toBe(200);
+      const rejeu = await post(`media/uploads/${reservation}/actions/promouvoir`);
+      expect(rejeu.corps).toEqual({ type: 'image/png', chiffre: false });
+      expect((await m.depotServi.lire('media/photo.png'))?.[9]).toBe(4);
+      expect(await m.depotQuar.taille(`q/${reservation}`)).toBeNull();
+      const usage = await b.proprietaire.query<{ octets: string }>(
+        'SELECT octets FROM usage_locataire WHERE organisation_id = $1',
+        [l.organisationId],
+      );
+      expect(Number(usage.rows[0]?.octets)).toBe(3000);
+    } finally {
+      await b.fermer();
+    }
+  }, 600_000);
 
   it('DAT-12 : la règle de cycle de vie de la quarantaine est posée et relue (l’effet du passage quotidien : non vérifié)', async () => {
     const m = await monter('v');

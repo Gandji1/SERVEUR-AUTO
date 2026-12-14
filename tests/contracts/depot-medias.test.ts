@@ -14,8 +14,16 @@ import {
 } from '../../apps/api/src/domaine/cycle-de-vie.js';
 import { deposerMedia, lireMedia, type DepotObjets } from '../../apps/api/src/domaine/depot-medias.js';
 import type { Limites } from '../../apps/api/src/domaine/medias.js';
-import { demanderEnvoi, promouvoir } from '../../apps/api/src/domaine/envoi-presigne.js';
-import { entetesDeService, nomSur, servirMedia } from '../../apps/api/src/domaine/service-medias.js';
+import {
+  demanderEnvoi,
+  planParties,
+  promouvoir,
+  taillePartieAttendue,
+  TAILLE_PARTIE_MIN,
+} from '../../apps/api/src/domaine/envoi-presigne.js';
+import { registreMemoire } from './registre-memoire.js';
+import { AFFICHAGE_INTEGRE, entetesDeService, nomSur, servirMedia } from '../../apps/api/src/domaine/service-medias.js';
+import { contenuActif } from '../../apps/api/src/domaine/medias.js';
 import {
   EXPIRATION_PRESIGNEE_MAX_S,
   urlPresignee,
@@ -300,33 +308,7 @@ describe('DAT-10/DAT-11 — URL présignée : type et taille signés', () => {
 });
 
 describe('DAT-11/DAT-12 — envoi présigné : quarantaine, contrôle serveur, promotion', () => {
-  const registre = (plafond = 10_000) => {
-    const lignes = new Map<string, { octets: number; etat: string }>();
-    let id = 0;
-    const total = (): number =>
-      [...lignes.values()].filter((l) => l.etat !== 'LIBEREE').reduce((n, l) => n + l.octets, 0);
-    return {
-      lignes,
-      total,
-      reserver: (_l: string, _a: string, _c: string, octets: number) => {
-        if (total() + octets > plafond) return Promise.resolve({ refus: 'QUOTA_LOCATAIRE' as const });
-        const r = `r${String(++id)}`;
-        lignes.set(r, { octets, etat: 'RESERVEE' });
-        return Promise.resolve({ reservation: r });
-      },
-      confirmer: (r: string, o: number) => {
-        const l = lignes.get(r);
-        if (l?.etat !== 'RESERVEE') return Promise.resolve(false);
-        lignes.set(r, { octets: o, etat: 'CONFIRMEE' });
-        return Promise.resolve(true);
-      },
-      liberer: (r: string) => {
-        const l = lignes.get(r);
-        if (l) lignes.set(r, { ...l, etat: 'LIBEREE' });
-        return Promise.resolve();
-      },
-    };
-  };
+  const registre = (plafond = 10_000) => registreMemoire(plafond);
   const depot = () => {
     const m = new Map<string, Uint8Array>();
     return {
@@ -399,11 +381,8 @@ describe('DAT-11/DAT-12 — envoi présigné : quarantaine, contrôle serveur, p
       servi: s,
       analyseur: sain,
       locataire: 'loc',
+      application: 'app',
       reservation: r,
-      cleQuarantaine: `q/${r}`,
-      cle: 'media/x.png',
-      typeDeclare: 'image/png',
-      tailleReservee: 100,
       fichierOctets: 1000,
       ...extra,
     });
@@ -452,9 +431,14 @@ describe('DAT-11/DAT-12 — envoi présigné : quarantaine, contrôle serveur, p
     expect(s.m.get('media/x.png')).toEqual(PNG);
     expect(q.m.size).toBe(0);
     expect(reg.total()).toBe(PNG.length);
-    // Rejouée, la promotion ne passe pas deux fois.
+    // Rejouée (URL PUT encore valable : l'objet est redéposé en quarantaine), la promotion ne se refait pas : le
+    // résultat existant est rendu, la quarantaine est vidée, l'objet servi et le quota ne bougent pas (voir aussi
+    // les essais DAT-11 « promotion idempotente »).
     q.m.set(`q/${ok}`, PNG);
-    expect(await promo(reg, q, s, ok)).toMatchObject({ refus: { code: 'RESERVATION_CLOSE' } });
+    expect(await promo(reg, q, s, ok)).toEqual({ type: 'image/png', chiffre: false });
+    expect(s.m.get('media/x.png')).toEqual(PNG);
+    expect(q.m.size).toBe(0);
+    expect(reg.total()).toBe(PNG.length);
   });
 
   it('DAT-14 : sensible sans clé du coffre — refus, jamais écrit en clair ; avec clé — chiffré', async () => {
@@ -491,4 +475,117 @@ describe('DAT-11 — chemin réel de service : servirMedia applique les en-tête
     }
     expect(await servirMedia({ depot, cle: 'absent', typeStocke: 'image/png' })).toEqual({ statut: 404 });
   });
+});
+
+describe('DAT-10 et DAT-12 — parties d’un envoi fractionné bornées par la réservation', () => {
+  const acces = {
+    base: 'http://10.0.0.1:3900',
+    region: 'souverain',
+    compartimentQuarantaine: 'q-app',
+    cleQuarantaine: { id: 'GKq', secret: 'b'.repeat(64) },
+  };
+  const fractionne = async (taille: number) => {
+    const e = await demanderEnvoi({
+      registre: registreMemoire(),
+      acces,
+      locataire: 'loc',
+      application: 'app',
+      cle: 'media/x.png',
+      typeDeclare: 'image/png',
+      taille,
+      fichierOctets: 100 * 1024 ** 3,
+      plafonds: { application: 100 * 1024 ** 3, locataire: 100 * 1024 ** 3 },
+      fractionne: true,
+    });
+    if ('refus' in e || !e.fractionne) throw new Error('refus');
+    return e.fractionne;
+  };
+
+  it('DAT-12 : une partie n’est signée ni pour un numéro hors réservation, ni pour une taille autre que celle imposée', async () => {
+    const f = await fractionne(100);
+    expect(f.plan).toEqual({ taillePartie: TAILLE_PARTIE_MIN, nombre: 1 });
+    // Réservation de 100 octets : partie 10000 de 5 Gio, partie 2, partie 0, partie fractionnaire, taille 101 : refusées.
+    expect(() => f.partie('ID', 10000, 5 * 1024 ** 3)).toThrow(RangeError);
+    expect(() => f.partie('ID', 2, 100)).toThrow(RangeError);
+    expect(() => f.partie('ID', 0, 100)).toThrow(RangeError);
+    expect(() => f.partie('ID', 1.5, 100)).toThrow(RangeError);
+    expect(() => f.partie('ID', 1, 101)).toThrow(RangeError);
+    expect(() => f.partie('ID', 1, 6 * 1024 * 1024)).toThrow(RangeError);
+    // Témoin : la partie conforme est signée avec SA longueur.
+    const u = new URL(f.partie('ID', 1, 100));
+    expect(u.searchParams.get('partNumber')).toBe('1');
+    expect(u.searchParams.get('X-Amz-SignedHeaders')).toBe('content-length;host');
+  });
+
+  it('DAT-12 : la somme des parties imposées vaut exactement la taille réservée, jusqu’à 10 000 parties', async () => {
+    const Mio = 1024 * 1024;
+    for (const taille of [1, 5 * Mio, 5 * Mio + 1, 12 * Mio + 345, 80 * 1024 * Mio + 7]) {
+      const p = planParties(taille);
+      let somme = 0;
+      for (let n = 1; n <= p.nombre; n++) somme += taillePartieAttendue(taille, n);
+      expect(somme, String(taille)).toBe(taille);
+      expect(p.nombre).toBeLessThanOrEqual(10_000);
+      expect(() => taillePartieAttendue(taille, p.nombre + 1)).toThrow(RangeError);
+    }
+    const f = await fractionne(12 * Mio + 345);
+    expect(f.plan.nombre).toBe(3);
+    expect(() => f.partie('ID', 1, 5 * Mio)).not.toThrow();
+    expect(() => f.partie('ID', 2, 5 * Mio)).not.toThrow();
+    expect(() => f.partie('ID', 3, 2 * Mio + 345)).not.toThrow();
+    expect(() => f.partie('ID', 3, 5 * Mio)).toThrow(RangeError);
+  });
+});
+
+describe('DAT-11 — la défense est le service : liste blanche d’affichage intégré, contournements de l’heuristique inertes', () => {
+  const echantillons: [string, Uint8Array][] = [
+    ['image/jpeg', JPEG],
+    ['image/png', new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1])],
+    ['image/gif', new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1])],
+    ['image/webp', new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 1])],
+    ['application/pdf', new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31])],
+    ['video/mp4', new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 1])],
+    ['video/webm', new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1])],
+    ['text/plain', enc('bonjour')],
+  ];
+
+  it('DAT-11 : « inline » seulement pour la liste blanche d’images raster ; tout le reste en attachment, même si l’appelant demande l’affichage', () => {
+    expect([...AFFICHAGE_INTEGRE].sort()).toEqual(['image/gif', 'image/jpeg', 'image/png', 'image/webp']);
+    for (const [type, octets] of echantillons) {
+      const h = entetesDeService(octets, type, 'f', true);
+      expect(h['Content-Disposition'], type).toMatch(AFFICHAGE_INTEGRE.has(type) ? /^inline;/ : /^attachment;/);
+      expect(h['X-Content-Type-Options'], type).toBe('nosniff');
+      expect(h['Content-Security-Policy'], type).toContain('sandbox');
+      // Sans demande d'affichage : toujours attachment.
+      expect(entetesDeService(octets, type, 'f')['Content-Disposition'], type).toMatch(/^attachment;/);
+    }
+  });
+
+  it('DAT-11 : un type stocké falsifié (SVG, HTML) ou démenti par les octets n’est jamais servi inline, même demandé', () => {
+    const png = echantillons[1]?.[1] ?? new Uint8Array();
+    for (const type of ['image/svg+xml', 'text/html', 'application/xhtml+xml', 'image/x-icon'])
+      expect(entetesDeService(png, type, 'f', true)['Content-Disposition'], type).toMatch(/^attachment;/);
+    // Type « image/png » mais octets de texte : démenti par les octets.
+    const h = entetesDeService(enc('<svg onload=alert(1)>'), 'image/png', 'f', true);
+    expect(h['Content-Type']).toBe('application/octet-stream');
+    expect(h['Content-Disposition']).toMatch(/^attachment;/);
+  });
+
+  const contournements = [
+    'alert(1)',
+    'fetch("//x.example/"+localStorage.t)',
+    'location="//x.example"',
+    '<a href="java&#x73;cript:alert(1)">x</a>',
+    'self["ale"+"rt"](1)',
+    '<base href="//x.example/">',
+  ];
+  for (const texte of contournements)
+    it(`DAT-11 : « ${texte} » passe l’heuristique (réduction de surface seulement) mais est servi inerte : text/plain ou octet-stream, attachment, nosniff, sandbox`, () => {
+      // L'heuristique n'est PAS la défense : certains contournements sont reconnus, d'autres non ; seul le service compte.
+      void contenuActif(enc(texte));
+      const h = entetesDeService(enc(texte), 'text/plain', 'n.txt', true);
+      expect(['text/plain; charset=utf-8', 'application/octet-stream']).toContain(h['Content-Type']);
+      expect(h['Content-Disposition']).toMatch(/^attachment;/);
+      expect(h['X-Content-Type-Options']).toBe('nosniff');
+      expect(h['Content-Security-Policy']).toBe("default-src 'none'; sandbox");
+    });
 });

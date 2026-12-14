@@ -5,7 +5,8 @@
  */
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -63,7 +64,23 @@ const MDP = { a: randomBytes(18).toString('base64url'), b: randomBytes(18).toStr
 
 beforeAll(() => {
   execFileSync(join(R, 'infra/grappe/simulation.sh'), ['creer'], { stdio: 'pipe', timeout: 900_000 });
-  execFileSync(join(R, 'infra/platform/mariadb/simulation.sh'), ['installer'], { stdio: 'pipe', timeout: 900_000 });
+  // DAT-06 : l'opérateur n'est installé que si un manifeste le demande (decider.mjs → mariadbDemandee).
+  const demande = join(tmpdir(), `mariadb-demande-${String(process.pid)}.yaml`);
+  writeFileSync(
+    demande,
+    'apiVersion: souverain/v1\nkind: Application\nmetadata: { name: essai }\nspec:\n  services:\n    database: { engine: mariadb, quota: 1Gi }\n',
+  );
+  try {
+    const r = spawnSync(join(R, 'infra/platform/mariadb/simulation.sh'), ['installer-si-demande', demande], {
+      encoding: 'utf8',
+      timeout: 900_000,
+    });
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+    expect(r.stdout).toContain('MariaDB demandée');
+    expect(r.stdout).toContain('opérateur MariaDB installé');
+  } finally {
+    rmSync(demande, { force: true });
+  }
   execFileSync('docker', [
     'exec',
     '-i',
@@ -371,6 +388,127 @@ describe('DAT-06 — MariaDB : Galera à trois membres, isolement, restauration'
     expect(sql('root', racine, 'ANALYZE TABLE app_b.gros').code).toBe(0);
     appliquer('normal');
     expect(b('INSERT INTO app_b.gros (v) VALUES ("ok")').code).toBe(0);
+  }, 300_000);
+
+  /**
+   * Session applicative OUVERTE AVANT la sanction et tenue ouverte par son entrée standard (comme un pool de
+   * connexions : base par défaut `app_b`). Les instructions arrivent une à une ; on attend la sortie attendue.
+   */
+  const sessionOuverte = (compte: string, mdp: string, base: string) => {
+    const p = spawn(
+      'docker',
+      [
+        'exec',
+        '-i',
+        `k3d-${NOM}-server-1`,
+        'kubectl',
+        '-n',
+        NS,
+        'exec',
+        '-i',
+        'mariadb-mutualisee-0',
+        '-c',
+        'mariadb',
+        '--',
+        'env',
+        `MYSQL_PWD=${mdp}`,
+        'mariadb',
+        '-h',
+        '127.0.0.1',
+        '-u',
+        compte,
+        '-D',
+        base,
+        '-N',
+        '-B',
+      ],
+      { stdio: ['pipe', 'pipe', 'pipe'] },
+    );
+    let sortie = '';
+    let erreur = '';
+    p.stdout.on('data', (d: Buffer) => (sortie += d.toString()));
+    p.stderr.on('data', (d: Buffer) => (erreur += d.toString()));
+    const fini = new Promise<number>((ok) =>
+      p.on('close', (c) => {
+        ok(c ?? -1);
+      }),
+    );
+    return {
+      ecrire: (q: string) => p.stdin.write(`${q}\n`),
+      attendre: async (motif: string, ms = 30_000) => {
+        for (let i = 0; i < ms / 200 && !sortie.includes(motif); i++) await new Promise((r) => setTimeout(r, 200));
+        expect(sortie, `sortie de la session (erreurs : ${erreur})`).toContain(motif);
+      },
+      terminer: async () => {
+        p.stdin.end();
+        const code = await fini;
+        return { code, sortie, erreur };
+      },
+    };
+  };
+
+  it('DAT-06 et E-30 : la sanction atteint les sessions DÉJÀ OUVERTES (KILL USER) ; en lecture seule, DELETE et DROP restent possibles', async () => {
+    const mdp = MDP.b + 'xxxx';
+    const b = (q: string) => sql('app_b', mdp, q);
+    const appliquer = (e: Parameters<typeof sqlQuotaMariadb>[1]) => {
+      const r = sql('root', racine, sqlQuotaMariadb('b', e));
+      expect(r.code, r.sortie).toBe(0);
+    };
+    const compte = (q: string) => sql('root', racine, q);
+    appliquer('normal');
+    expect(
+      compte(
+        'CREATE TABLE IF NOT EXISTS app_b.s1 (id INT AUTO_INCREMENT PRIMARY KEY, v INT); DELETE FROM app_b.s1; ' +
+          'CREATE TABLE IF NOT EXISTS app_b.s2 (id INT AUTO_INCREMENT PRIMARY KEY, v INT)',
+      ).code,
+    ).toBe(0);
+
+    // --- Lecture seule : la session ouverte avec `-D app_b` AVANT la sanction ne peut plus écrire.
+    const ouverte = sessionOuverte('app_b', mdp, 'app_b');
+    ouverte.ecrire("INSERT INTO s1 (v) VALUES (1); SELECT 'avant';");
+    await ouverte.attendre('avant');
+    appliquer('lecture-seule');
+    ouverte.ecrire(
+      "INSERT INTO s1 (v) VALUES (2); UPDATE s1 SET v = 20 WHERE v = 1; CREATE TABLE neuve (v INT); SELECT 'apres';",
+    );
+    const fin = await ouverte.terminer();
+    expect(fin.sortie, 'une écriture a réussi dans la session ouverte avant la sanction').not.toContain('apres');
+    expect(fin.erreur).toMatch(/gone away|Lost connection|2006|2013|killed/i);
+    expect(compte('SELECT group_concat(v) FROM app_b.s1').sortie, 'la session ouverte a écrit après la sanction').toBe(
+      '1',
+    );
+    expect(compte('SHOW TABLES FROM app_b').sortie.split('\n')).not.toContain('neuve');
+
+    // --- Nouvelle connexion en lecture seule : lecture, DELETE et DROP possibles ; ni INSERT, ni UPDATE, ni CREATE.
+    expect(b('SELECT count(*) FROM app_b.s1').sortie).toBe('1');
+    for (const q of [
+      'INSERT INTO app_b.s1 (v) VALUES (3)',
+      'UPDATE app_b.s1 SET v = 9',
+      'CREATE TABLE app_b.n (v INT)',
+    ]) {
+      const r = b(q);
+      expect(r.code, q).not.toBe(0);
+      expect(r.sortie, q).toMatch(/denied/i);
+    }
+    expect(b('DELETE FROM app_b.s1').code, 'DELETE doit rester possible pour libérer de l’espace').toBe(0);
+    expect(b('SELECT count(*) FROM app_b.s1').sortie).toBe('0');
+    expect(b('DROP TABLE app_b.s2').code, 'DROP doit rester possible pour redescendre sous le quota').toBe(0);
+
+    // --- Suspension : une session ouverte pendant le retour à la normale est coupée, et le compte est verrouillé.
+    appliquer('normal');
+    compte('CREATE TABLE IF NOT EXISTS app_b.s3 (id INT AUTO_INCREMENT PRIMARY KEY, v INT)');
+    const longue = sessionOuverte('app_b', mdp, 'app_b');
+    longue.ecrire("INSERT INTO s3 (v) VALUES (1); SELECT 'avant';");
+    await longue.attendre('avant');
+    appliquer('suspendu');
+    longue.ecrire("INSERT INTO s3 (v) VALUES (2); SELECT 'apres';");
+    const f2 = await longue.terminer();
+    expect(f2.sortie, 'une écriture a réussi dans la session ouverte avant la suspension').not.toContain('apres');
+    expect(compte('SELECT group_concat(v) FROM app_b.s3').sortie).toBe('1');
+    expect(b('SELECT 1').sortie).toMatch(/locked|denied/i);
+    // Restitution : droits et compte rendus.
+    appliquer('normal');
+    expect(b('INSERT INTO app_b.s3 (v) VALUES (5)').code).toBe(0);
   }, 300_000);
 
   it('DAT-06 : le SQL d’attribution refuse un identifiant ou une limite invalides (aucune interpolation brute)', () => {

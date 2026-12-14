@@ -8,17 +8,52 @@
  *     zone servie, avec content-type et content-length signés (la signature impose la taille et le type annoncés) ;
  *  2. le client dépose (en une fois, ou par parties reprenables : DAT-10) ; rien n'est servi, et aucune URL de
  *     lecture de la quarantaine n'est jamais délivrée ;
- *  3. `promouvoir` : taille réelle, type réel par octets magiques, exécutables, contenu actif, antivirus avec
- *     refus par défaut (deposerMedia), chiffrement si sensible, écriture dans la zone servie ; puis confirmation
- *     de l'usage et suppression de la quarantaine. Tout refus : suppression, libération du quota, trace.
+ *  3. `promouvoir` : la clé de destination, le type et la taille réservée sont RELUS DANS LA RÉSERVATION (jamais
+ *     fournis par l'appelant : une réservation pour « m/mien.png » ne peut pas écrire « m/victime.png ») ; taille
+ *     réelle, type réel par octets magiques, exécutables, contenu actif, antivirus avec refus par défaut
+ *     (deposerMedia), chiffrement si sensible, écriture dans la zone servie ; puis confirmation de l'usage et
+ *     suppression de la quarantaine. Tout refus : suppression, libération du quota, trace.
+ *
+ * IDEMPOTENCE (INV-07) : une URL PUT reste valable jusqu'à son expiration, donc le client peut déposer de nouveau
+ * en quarantaine après la promotion, ou rappeler `promouvoir`. Une réservation CONFIRMEE n'est JAMAIS rejouée :
+ * l'appel rend le résultat existant, vide la quarantaine (le dépôt rejoué reste sans effet) et ne touche ni à
+ * l'objet servi ni au quota. Une réservation CONFIRMEE ne se libère que par la suppression réelle de l'objet.
+ *
+ * PURGE : une réservation jamais promue (envoi abandonné) garde son quota jusqu'à son échéance, puis
+ * `purgerReservationsAbandonnees` la libère et vide sa quarantaine (tour périodique `demarrerPurgeReservations`).
  */
 import { type AnalyseurAntivirus } from './antivirus.js';
 import { deposerMedia, type DepotObjets, type RefusDepot } from './depot-medias.js';
 import { type Limites, type RefusEnvoi, type TypeMedia } from './medias.js';
 import { urlPresignee, type CleS3 } from './urls-presignees.js';
-import type { Plafonds, RegistreUsage } from '../donnees/usage-stockage.js';
+import { ECHEANCE_RESERVATION_MS, type Plafonds, type RegistreUsage } from '../donnees/usage-stockage.js';
 
 export const PREFIXE_QUARANTAINE = 'q/';
+/** Clé de quarantaine d'une réservation : dérivée de la réservation seule, jamais fournie par un appelant. */
+export const cleQuarantaineDe = (reservation: string): string => `${PREFIXE_QUARANTAINE}${reservation}`;
+
+/** Plus petite partie d'un envoi fractionné (S3) : toutes sauf la dernière. */
+export const TAILLE_PARTIE_MIN = 5 * 1024 * 1024;
+/** Nombre maximal de parties d'un envoi fractionné (S3). */
+export const PARTIES_MAX = 10_000;
+
+/**
+ * Découpage imposé d'un envoi fractionné de `taille` octets : toutes les parties font `taillePartie` sauf la
+ * dernière (le reste). La somme des parties signées vaut donc exactement la taille réservée.
+ */
+export function planParties(taille: number): { readonly taillePartie: number; readonly nombre: number } {
+  if (!Number.isSafeInteger(taille) || taille <= 0) throw new RangeError('taille : entier positif');
+  const taillePartie = Math.max(TAILLE_PARTIE_MIN, Math.ceil(taille / PARTIES_MAX));
+  return { taillePartie, nombre: Math.ceil(taille / taillePartie) };
+}
+
+/** Taille exacte de la partie `n` (1 à `nombre`) ; refus (RangeError) hors de ces bornes. */
+export function taillePartieAttendue(taille: number, n: number): number {
+  const p = planParties(taille);
+  if (!Number.isInteger(n) || n < 1 || n > p.nombre)
+    throw new RangeError(`numéro de partie : entier entre 1 et ${String(p.nombre)} pour ${String(taille)} octets`);
+  return n < p.nombre ? p.taillePartie : taille - (p.nombre - 1) * p.taillePartie;
+}
 
 const TYPES: ReadonlySet<string> = new Set<TypeMedia>([
   'image/jpeg',
@@ -37,7 +72,7 @@ export interface DepotQuarantaine extends DepotObjets {
 }
 
 export interface Evenement {
-  readonly evenement: 'ENVOI_PROMU' | 'ENVOI_REFUSE' | 'ENVOI_ABSENT';
+  readonly evenement: 'ENVOI_PROMU' | 'ENVOI_REFUSE' | 'ENVOI_ABSENT' | 'ENVOI_ABANDONNE';
   readonly reservation: string;
   readonly cle: string;
   readonly motif?: string;
@@ -67,12 +102,37 @@ export interface DemandeEnvoi {
   readonly plafonds: Plafonds;
   /** Envoi en parties : l'URL d'ouverture, de partie et d'achèvement sont délivrées par le serveur. */
   readonly fractionne?: boolean;
+  /** Horloge injectée (tests) ; `echeanceMs` : durée de vie de la réservation non promue (1 h par défaut). */
+  readonly maintenant?: Date;
+  readonly echeanceMs?: number;
 }
 
 export type RefusDemande =
   | RefusEnvoi
   | { readonly code: 'TYPE_NON_ADMIS_DECLARE'; readonly type: string }
-  | { readonly code: 'TAILLE_INVALIDE' };
+  | { readonly code: 'TAILLE_INVALIDE' }
+  | { readonly code: 'CLE_INVALIDE' };
+
+/**
+ * Clé d'objet admise dans la zone servie : 1 à 1000 caractères sûrs, segments non vides, ni « . » ni « .. »,
+ * jamais de barre initiale (aucun parcours de dossier, aucun segment ambigu pour S3).
+ */
+export function cleObjetValide(cle: string): boolean {
+  return (
+    /^[A-Za-z0-9._~/-]{1,1000}$/.test(cle) && cle.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..')
+  );
+}
+
+export interface UrlsFractionnees {
+  readonly ouverture: string;
+  /**
+   * URL signée de la partie `numero`. REFUS (RangeError) si le numéro est hors de 1..nombre ou si `taille` n'est pas
+   * la taille exacte imposée par le découpage de la réservation : une partie ne peut pas dépasser la taille réservée.
+   */
+  readonly partie: (identifiant: string, numero: number, taille: number) => string;
+  readonly achevement: (identifiant: string) => string;
+  readonly plan: { readonly taillePartie: number; readonly nombre: number };
+}
 
 export interface EnvoiAutorise {
   readonly reservation: string;
@@ -80,18 +140,61 @@ export interface EnvoiAutorise {
   readonly typeDeclare: TypeMedia;
   /** PUT unique (absent si fractionné). */
   readonly url?: string;
-  readonly fractionne?: {
-    readonly ouverture: string;
-    readonly partie: (identifiant: string, numero: number, taille: number) => string;
-    readonly achevement: (identifiant: string) => string;
+  readonly fractionne?: UrlsFractionnees;
+}
+
+/**
+ * URL de l'envoi fractionné d'une réservation (ouverture, parties, achèvement) : partagée par `demanderEnvoi` et
+ * par la route qui délivre l'URL d'une partie, pour que les bornes soient les mêmes partout.
+ */
+export function urlsFractionnees(
+  acces: AccesPresigne,
+  reservation: string,
+  type: string,
+  taille: number,
+): UrlsFractionnees {
+  const plan = planParties(taille);
+  const base = {
+    base: acces.base,
+    compartiment: acces.compartimentQuarantaine,
+    cle: cleQuarantaineDe(reservation),
+    region: acces.region,
+    acces: acces.cleQuarantaine,
+    ...(acces.expireS ? { expireS: acces.expireS } : {}),
+  };
+  return {
+    plan,
+    ouverture: urlPresignee({
+      ...base,
+      methode: 'POST',
+      parametres: { uploads: '' },
+      entetes: { 'content-type': type },
+    }),
+    partie: (id, n, tailleDemandee) => {
+      const attendue = taillePartieAttendue(taille, n);
+      if (tailleDemandee !== attendue)
+        throw new RangeError(`taille de la partie ${String(n)} : ${String(attendue)} octets exactement`);
+      return urlPresignee({
+        ...base,
+        methode: 'PUT',
+        parametres: { partNumber: String(n), uploadId: id },
+        entetes: { 'content-length': String(attendue) },
+      });
+    },
+    achevement: (id) => urlPresignee({ ...base, methode: 'POST', parametres: { uploadId: id } }),
   };
 }
 
 export async function demanderEnvoi(d: DemandeEnvoi): Promise<EnvoiAutorise | { readonly refus: RefusDemande }> {
   if (!Number.isSafeInteger(d.taille) || d.taille <= 0) return { refus: { code: 'TAILLE_INVALIDE' } };
+  if (!cleObjetValide(d.cle)) return { refus: { code: 'CLE_INVALIDE' } };
   if (!TYPES.has(d.typeDeclare)) return { refus: { code: 'TYPE_NON_ADMIS_DECLARE', type: d.typeDeclare } };
   if (d.taille > d.fichierOctets) return { refus: { code: 'FICHIER_TROP_GRAND', limite: d.fichierOctets } };
-  const r = await d.registre.reserver(d.locataire, d.application, d.cle, d.taille, d.plafonds);
+  const echeance = new Date((d.maintenant ?? new Date()).getTime() + (d.echeanceMs ?? ECHEANCE_RESERVATION_MS));
+  const r = await d.registre.reserver(d.locataire, d.application, d.cle, d.taille, d.plafonds, {
+    type: d.typeDeclare,
+    echeance,
+  });
   if ('refus' in r)
     return {
       refus: {
@@ -99,48 +202,30 @@ export async function demanderEnvoi(d: DemandeEnvoi): Promise<EnvoiAutorise | { 
         limite: r.refus === 'QUOTA_APPLICATION' ? d.plafonds.application : d.plafonds.locataire,
       },
     };
-  const cleQ = `${PREFIXE_QUARANTAINE}${r.reservation}`;
+  const cleQ = cleQuarantaineDe(r.reservation);
   const type = d.typeDeclare as TypeMedia;
   const a = d.acces;
-  const base = {
-    base: a.base,
-    compartiment: a.compartimentQuarantaine,
-    cle: cleQ,
-    region: a.region,
-    acces: a.cleQuarantaine,
-    ...(a.expireS ? { expireS: a.expireS } : {}),
-  };
-  if (!d.fractionne)
+  if (d.fractionne)
     return {
       reservation: r.reservation,
       cleQuarantaine: cleQ,
       typeDeclare: type,
-      url: urlPresignee({
-        ...base,
-        methode: 'PUT',
-        entetes: { 'content-type': type, 'content-length': String(d.taille) },
-      }),
+      fractionne: urlsFractionnees(a, r.reservation, type, d.taille),
     };
   return {
     reservation: r.reservation,
     cleQuarantaine: cleQ,
     typeDeclare: type,
-    fractionne: {
-      ouverture: urlPresignee({
-        ...base,
-        methode: 'POST',
-        parametres: { uploads: '' },
-        entetes: { 'content-type': type },
-      }),
-      partie: (id, n, taille) =>
-        urlPresignee({
-          ...base,
-          methode: 'PUT',
-          parametres: { partNumber: String(n), uploadId: id },
-          entetes: { 'content-length': String(taille) },
-        }),
-      achevement: (id) => urlPresignee({ ...base, methode: 'POST', parametres: { uploadId: id } }),
-    },
+    url: urlPresignee({
+      base: a.base,
+      compartiment: a.compartimentQuarantaine,
+      cle: cleQ,
+      region: a.region,
+      acces: a.cleQuarantaine,
+      ...(a.expireS ? { expireS: a.expireS } : {}),
+      methode: 'PUT',
+      entetes: { 'content-type': type, 'content-length': String(d.taille) },
+    }),
   };
 }
 
@@ -149,13 +234,15 @@ export interface DemandePromotion {
   readonly quarantaine: DepotQuarantaine;
   readonly servi: DepotQuarantaine;
   readonly analyseur: AnalyseurAntivirus | undefined;
+  /** Locataire AUTHENTIFIÉ de la requête : la réservation doit lui appartenir. */
   readonly locataire: string;
+  /** Application dont `servi` et `quarantaine` sont les dépôts : la réservation doit être la sienne. */
+  readonly application: string;
+  /**
+   * Réservation à promouvoir. La clé servie, le type et la taille réservée en sont LUS (registre) : l'appelant ne
+   * peut désigner ni une autre clé, ni un autre type, ni une autre taille.
+   */
   readonly reservation: string;
-  readonly cleQuarantaine: string;
-  /** Clé dans la zone servie. */
-  readonly cle: string;
-  readonly typeDeclare: string;
-  readonly tailleReservee: number;
   readonly fichierOctets: number;
   readonly typesAdmis?: readonly TypeMedia[];
   /** DAT-14 : objet sensible → chiffré avec la clé du coffre avant d'être écrit dans la zone servie. */
@@ -168,25 +255,55 @@ export type ResultatPromotion =
   | { readonly type: TypeMedia; readonly chiffre: boolean }
   | {
       readonly refus:
-        RefusDepot | { readonly code: 'ABSENT' | 'TAILLE_DEPASSEE' | 'CLE_ABSENTE' | 'RESERVATION_CLOSE' };
+        | RefusDepot
+        | {
+            readonly code: 'ABSENT' | 'TAILLE_DEPASSEE' | 'CLE_ABSENTE' | 'RESERVATION_CLOSE' | 'RESERVATION_INCONNUE';
+          };
     };
 
 export async function promouvoir(d: DemandePromotion): Promise<ResultatPromotion> {
   const trace = d.journal ?? (() => undefined);
+  const res = await d.registre.lire(d.reservation);
+  // Une réservation d'un autre locataire est « inconnue » : aucune fuite d'existence entre locataires.
+  if (res === null || res.locataire !== d.locataire || res.application !== d.application)
+    return { refus: { code: 'RESERVATION_INCONNUE' } };
+  const cleQ = cleQuarantaineDe(res.id);
+  const cle = res.cle;
+  const type = res.type;
+  const dejaConfirmee = (): ResultatPromotion =>
+    type !== null && TYPES.has(type)
+      ? { type: type as TypeMedia, chiffre: res.chiffre }
+      : { refus: { code: 'TYPE_INCONNU' } };
+  // Réservation déjà confirmée : rien à refaire. Un dépôt rejoué en quarantaine (URL PUT encore valable) est
+  // ignoré et effacé ; l'objet servi et le quota ne sont jamais touchés.
+  if (res.etat === 'CONFIRMEE') {
+    await d.quarantaine.supprimer(cleQ);
+    return dejaConfirmee();
+  }
+  if (res.etat === 'LIBEREE') {
+    await d.quarantaine.supprimer(cleQ);
+    return { refus: { code: 'RESERVATION_CLOSE' } };
+  }
   const echec = async (
     refus: Extract<ResultatPromotion, { refus: unknown }>['refus'],
     evenement: Evenement['evenement'] = 'ENVOI_REFUSE',
   ): Promise<ResultatPromotion> => {
     // Suppression d'abord, libération du quota ensuite : un objet refusé ne reste ni lisible ni compté.
-    await d.quarantaine.supprimer(d.cleQuarantaine);
-    await d.registre.liberer(d.reservation);
-    trace({ evenement, reservation: d.reservation, cle: d.cle, motif: refus.code });
+    await d.quarantaine.supprimer(cleQ);
+    if (!(await d.registre.liberer(res.id))) {
+      // Rien à libérer : une promotion concurrente a confirmé la réservation (son objet n'est pas touché) ou une
+      // purge l'a close.
+      const apres = await d.registre.lire(res.id);
+      if (apres?.etat === 'CONFIRMEE') return { type: (apres.type ?? type) as TypeMedia, chiffre: apres.chiffre };
+    }
+    trace({ evenement, reservation: res.id, cle, motif: refus.code });
     return { refus };
   };
-  const taille = await d.quarantaine.taille(d.cleQuarantaine);
+  if (type === null || !TYPES.has(type)) return echec({ code: 'TYPE_INCONNU' });
+  const taille = await d.quarantaine.taille(cleQ);
   if (taille === null) return echec({ code: 'ABSENT' }, 'ENVOI_ABSENT');
-  if (taille > d.tailleReservee || taille > d.fichierOctets) return echec({ code: 'TAILLE_DEPASSEE' });
-  const octets = await d.quarantaine.lire(d.cleQuarantaine);
+  if (taille > res.octets || taille > d.fichierOctets) return echec({ code: 'TAILLE_DEPASSEE' });
+  const octets = await d.quarantaine.lire(cleQ);
   if (octets === null) return echec({ code: 'ABSENT' }, 'ENVOI_ABSENT');
   const limites: Limites = {
     fichierOctets: d.fichierOctets,
@@ -200,24 +317,112 @@ export async function promouvoir(d: DemandePromotion): Promise<ResultatPromotion
   let cleChiffrement: Uint8Array | undefined;
   if (d.sensible) {
     if (!d.cleDonnees) return echec({ code: 'CLE_ABSENTE' }); // jamais de sensible écrit en clair
-    cleChiffrement = await d.cleDonnees(d.locataire);
+    cleChiffrement = await d.cleDonnees(res.locataire);
   }
   const r = await deposerMedia({
     depot: d.servi,
     analyseur: d.analyseur,
-    cle: d.cle,
+    cle,
     octets,
-    typeDeclare: d.typeDeclare,
+    typeDeclare: type,
     limites,
     ...(cleChiffrement ? { cleChiffrement } : {}),
   });
   if ('refus' in r) return echec(r.refus);
-  if (!(await d.registre.confirmer(d.reservation, octets.length))) {
-    await d.servi.supprimer(d.cle);
-    await d.quarantaine.supprimer(d.cleQuarantaine);
+  if (!(await d.registre.confirmer(res.id, octets.length, r.chiffre))) {
+    // Perdue : la réservation a été confirmée entre-temps (promotion concurrente) ou close (purge). Dans le
+    // premier cas l'objet servi est celui de la réservation confirmée : il n'est JAMAIS supprimé.
+    const apres = await d.registre.lire(res.id);
+    await d.quarantaine.supprimer(cleQ);
+    if (apres?.etat === 'CONFIRMEE') return { type: r.type, chiffre: apres.chiffre };
+    await d.servi.supprimer(cle);
     return { refus: { code: 'RESERVATION_CLOSE' } };
   }
-  await d.quarantaine.supprimer(d.cleQuarantaine);
-  trace({ evenement: 'ENVOI_PROMU', reservation: d.reservation, cle: d.cle });
+  await d.quarantaine.supprimer(cleQ);
+  trace({ evenement: 'ENVOI_PROMU', reservation: res.id, cle });
   return r;
+}
+
+/**
+ * Purge des réservations ABANDONNÉES (jamais promues, échéance passée) : le quota est rendu et la quarantaine
+ * vidée. L'horloge est fournie par l'appelant. Rend les réservations purgées.
+ */
+export async function purgerReservationsAbandonnees(
+  registre: RegistreUsage,
+  quarantaine: (r: { locataire: string; application: string }) => DepotQuarantaine,
+  maintenant: Date,
+  journal?: (e: Evenement) => void,
+): Promise<{ readonly reservation: string; readonly cle: string }[]> {
+  const purgees = await registre.purgerExpirees(maintenant);
+  for (const p of purgees) {
+    // Un objet resté en quarantaine ne sera jamais servi ; son effacement échoué se rattrape par la règle de cycle de vie.
+    await quarantaine(p)
+      .supprimer(cleQuarantaineDe(p.id))
+      .catch(() => undefined);
+    journal?.({ evenement: 'ENVOI_ABANDONNE', reservation: p.id, cle: p.cle, motif: 'ECHEANCE' });
+  }
+  return purgees.map((p) => ({ reservation: p.id, cle: p.cle }));
+}
+
+/**
+ * Tour de purge (sur le modèle de `tourReconciliationDns`) : ne lève jamais ; une panne part en alerte et le
+ * tour suivant réessaie.
+ */
+export async function tourPurgeReservations(
+  registre: RegistreUsage,
+  quarantaine: (r: { locataire: string; application: string }) => DepotQuarantaine,
+  horloge: () => Date,
+  alerter: (message: string, champs: Record<string, unknown>) => void,
+): Promise<number | null> {
+  try {
+    const n = (await purgerReservationsAbandonnees(registre, quarantaine, horloge())).length;
+    if (n > 0) alerter('stockage : réservations abandonnées purgées', { nombre: n });
+    return n;
+  } catch (e) {
+    alerter('stockage : purge des réservations en échec', { erreur: e instanceof Error ? e.message : String(e) });
+    return null;
+  }
+}
+
+/** Purge de fond : un tour toutes les `intervalleMs` (60 s par défaut), jamais deux à la fois. */
+export function demarrerPurgeReservations(
+  registre: RegistreUsage,
+  quarantaine: (r: { locataire: string; application: string }) => DepotQuarantaine,
+  alerter: (message: string, champs: Record<string, unknown>) => void,
+  horloge: () => Date = () => new Date(),
+  intervalleMs = 60_000,
+): () => Promise<void> {
+  let enCours: Promise<unknown> = Promise.resolve();
+  const minuterie = setInterval(() => {
+    enCours = enCours.then(() => tourPurgeReservations(registre, quarantaine, horloge, alerter));
+  }, intervalleMs);
+  minuterie.unref();
+  return async () => {
+    clearInterval(minuterie);
+    await enCours;
+  };
+}
+
+/** Accès d'une application au stockage : URL présignées de quarantaine, dépôt de quarantaine et dépôt de la zone servie. */
+export interface PortesApplication {
+  readonly acces: AccesPresigne;
+  readonly quarantaine: DepotQuarantaine;
+  readonly servi: DepotQuarantaine;
+}
+
+/** Configuration des routes de médias de l'API (DAT-10 à DAT-12, DAT-14) ; absente : les routes répondent 503. */
+export interface ConfigMedias {
+  readonly registre: RegistreUsage;
+  readonly portes: (a: { locataire: string; application: string }) => PortesApplication;
+  readonly analyseur: AnalyseurAntivirus | undefined;
+  readonly plafonds: Plafonds;
+  readonly fichierOctets: number;
+  readonly typesAdmis?: readonly TypeMedia[];
+  /** DAT-14 : tous les objets sont chiffrés avec la clé du coffre (requiert `cleDonnees`). */
+  readonly sensible?: boolean;
+  readonly cleDonnees?: FournisseurCle;
+  /** Durée de vie d'une réservation non promue (1 h par défaut). */
+  readonly echeanceMs?: number;
+  /** Intervalle de la purge des réservations abandonnées (60 s par défaut ; 0 : aucun tour). */
+  readonly purgeMs?: number;
 }
