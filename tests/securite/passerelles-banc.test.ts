@@ -147,6 +147,7 @@ const options = (maintenant: Date): Parameters<typeof genererConfiguration>[2] =
   dossierJournal: '/var/log/passerelle',
   dossierDonnees: '/data',
   acme: { repertoire: `https://${HOTE_CA}:9000/acme/acme/directory`, racine: '/conf/racine.pem', eab: false },
+  repertoiresAcmeInternes: new Set([`https://${HOTE_CA}:9000/acme/acme/directory`]),
 });
 const route = (nom: string, o: Partial<RoutePasserelle> = {}): RoutePasserelle => ({
   nom,

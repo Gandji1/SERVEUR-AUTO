@@ -3,6 +3,9 @@ import { createHash } from 'node:crypto';
 /**
  * Grammaire des étiquettes et des noms (TDR §9.2, corrigée par l'erratum E-21).
  * Le contrôle porte sur l'entrée brute : aucune conversion Unicode n'est faite avant (U+212A ne devient pas « k »).
+ * Casse (TDR §9.2 « insensible, stockage en minuscules », E-21 §1 « octet hors [A-Za-z0-9-] refusé ») : les
+ * majuscules ASCII sont ADMISES à la saisie et converties en minuscules par `normaliserEtiquette`, APRÈS le contrôle
+ * des octets ; `controlerEtiquette` juge la forme stockée (minuscules).
  */
 export const LONGUEUR_ETIQUETTE = { min: 2, max: 63 } as const;
 export const LONGUEUR_NOM_MAX = 253;
@@ -26,6 +29,16 @@ export const NOMS_RESERVES_AMORCAGE: readonly string[] = [
 ];
 
 const ASCII_PERMIS = /^[a-z0-9-]+$/;
+const ASCII_SAISIE = /^[A-Za-z0-9-]*$/;
+
+/**
+ * Forme STOCKÉE d'une étiquette saisie : refus (null) de tout octet hors [A-Za-z0-9-] (contrôle AVANT conversion :
+ * U+212A, « İ », « ß » ne deviennent jamais des lettres ASCII), puis minuscules ASCII. Ne juge pas la grammaire :
+ * l'appelant passe le résultat à `controlerEtiquette`.
+ */
+export function normaliserEtiquette(brute: string): string | null {
+  return ASCII_SAISIE.test(brute) ? brute.toLowerCase() : null;
+}
 
 export function controlerEtiquette(brute: string, reserves: ReadonlySet<string> = new Set()): RefusEtiquette | null {
   if (brute.length < LONGUEUR_ETIQUETTE.min || brute.length > LONGUEUR_ETIQUETTE.max) return 'LONGUEUR';

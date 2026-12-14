@@ -1,7 +1,7 @@
 import fc from 'fast-check';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { controlerEtiquette, longueurNom, origineN0 } from '../../contracts/src/etiquette.js';
+import { controlerEtiquette, longueurNom, normaliserEtiquette, origineN0 } from '../../contracts/src/etiquette.js';
 
 const graine = Number(process.env['FC_SEED']);
 const schema = JSON.parse(readFileSync(new URL('../../contracts/souverain.schema.json', import.meta.url), 'utf8')) as {
@@ -27,6 +27,29 @@ describe('DNS-03 et E-21 — grammaire des étiquettes', () => {
     ['1234', 'SANS_LETTRE'],
   ] as const)('E-21 : « %s » → %s', (etiquette, attendu) => {
     expect(controlerEtiquette(etiquette)).toBe(attendu);
+  });
+
+  it('DNS-03 : casse insensible, stockage en minuscules ; octet hors [A-Za-z0-9-] refusé AVANT conversion (E-21 §1, TDR §9.2)', () => {
+    expect(normaliserEtiquette('Boutique-KARIM')).toBe('boutique-karim');
+    expect(controlerEtiquette(normaliserEtiquette('Boutique') ?? '')).toBeNull();
+    // U+212A (signe Kelvin), « İ », ESZETT, accents, espace : jamais convertis en lettres ASCII.
+    for (const e of ['\u212Aarim', 'İstanbul', 'straße', 'café', 'a b', 'a_b', '']) {
+      if (e !== '') expect(normaliserEtiquette(e), e).toBeNull();
+    }
+    // La grammaire s'applique à la forme stockée.
+    expect(controlerEtiquette(normaliserEtiquette('AB--CD') ?? '')).toBe('DOUBLE_TIRET');
+    expect(controlerEtiquette(normaliserEtiquette('A') ?? '')).toBe('LONGUEUR');
+    fc.assert(
+      fc.property(fc.string({ maxLength: 40 }), (s) => {
+        const n = normaliserEtiquette(s);
+        if (n !== null) {
+          expect(n).toBe(n.toLowerCase());
+          expect(n).toMatch(/^[a-z0-9-]*$/);
+          expect(n.length).toBe(s.length);
+        } else expect(/^[A-Za-z0-9-]*$/.test(s)).toBe(false);
+      }),
+      { seed: graine, numRuns: 3000 },
+    );
   });
 
   it('DNS-03 : les noms réservés sont refusés', () => {

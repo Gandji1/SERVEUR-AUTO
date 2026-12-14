@@ -1,15 +1,16 @@
 # Région d'écriture du registre (CLU-02) : inscription, isolement, promotion
 
-Code : migrations `0012`, `0021` et `0028` (`apps/api/migrations`). Preuves : `tests/integration/noms.test.ts`
-(CLU-02 : refus sur les 8 tables du registre, promotion refusée sans région inscrite ni isolement constaté).
+Code : migrations `0012`, `0021`, `0028`, `0033` et `0038` (`apps/api/migrations`). Preuves : `tests/integration/noms.test.ts`
+(CLU-02 : refus sur les 11 tables du registre, liste lue au catalogue et comparée à ce document ; promotion refusée sans
+région inscrite ni isolement constaté).
 
 ## Principe
 
 La région mère porte l'unique instance en écriture du registre ; les autres régions n'en ont qu'une copie
 asynchrone (TDR CLU-02). La base décide, pas l'application : un déclencheur `registre_en_ecriture` refuse
 (SQLSTATE 25006) toute écriture sur `noms`, `journal_noms`, `enregistrements_dns`, `transferts_noms`,
-`extensions`, `parametres_registre`, `quotas_registre` et `configuration_extensions` quand la région de
-l'instance n'est pas la région d'écriture (`registre_region`). La région de l'instance est déduite de
+`extensions`, `parametres_registre`, `quotas_registre`, `configuration_extensions`, `noms_reserves`, `noms_notoires`
+et `signalements_noms` quand la région de l'instance n'est pas la région d'écriture (`registre_region`). La région de l'instance est déduite de
 `cluster_name` (réglage du serveur, qu'aucune session ne change) par la table `grappes_region` ; instance non
 inscrite : écriture refusée (échec fermé). Seul le propriétaire de la base écrit `grappes_region`,
 `registre_region`, `journal_region`.

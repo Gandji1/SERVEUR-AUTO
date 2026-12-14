@@ -4,10 +4,12 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  autoriteInterne,
   controlerRoute,
   derogationValide,
   genererConfiguration,
   niveauxWaf,
+  repertoiresAcmeInternesDepuisEnvironnement,
   tourPasserelles,
   type EtatPlanificateur,
   type PortePasserelle,
@@ -38,16 +40,19 @@ const derog = (o: Partial<DerogationWaf> = {}): DerogationWaf => ({
   valableJusqu: apres(40),
   ...o,
 });
+const REPERTOIRE_INTERNE = 'https://ca.region-b.bni:9000/acme/acme/directory';
+/** Options d'une passerelle dont l'autorité est DÉCLARÉE interne par le déploiement (liste d'environnement). */
 const options = (maintenant: Date) => ({
   maintenant,
   socketAdmin: '/run/passerelle/admin.sock',
   dossierJournal: '/var/log/passerelle',
   dossierDonnees: '/data',
   acme: {
-    repertoire: 'https://ca.region-b.bni:9000/acme/acme/directory',
+    repertoire: REPERTOIRE_INTERNE,
     racine: '/etc/passerelle/racine.pem',
     eab: false,
   },
+  repertoiresAcmeInternes: new Set([REPERTOIRE_INTERNE]),
 });
 
 describe('SEC-10 / E-10 §5 — niveaux CRS par site', () => {
@@ -257,7 +262,8 @@ describe('SEC-10 — planificateur : blocage automatique à J+14, horloge inject
     const appliquees: string[] = [];
     const alertes: string[] = [];
     const porte: PortePasserelle = {
-      lire: () => Promise.resolve({ routes: [route({ niveauCrs: 3 })], derogations: [] }),
+      lire: () =>
+        Promise.resolve({ routes: [route({ niveauCrs: 3 })], derogations: [], extensionsAlignees: new Set<string>() }),
       appliquer: (c) => {
         appliquees.push(c);
         return Promise.resolve(0);
@@ -300,7 +306,12 @@ describe('SEC-10 — planificateur : blocage automatique à J+14, horloge inject
     let n = 0;
     const alertes: string[] = [];
     const porte: PortePasserelle = {
-      lire: () => Promise.resolve({ routes: [route()], derogations: [derog({ valableJusqu: apres(30) })] }),
+      lire: () =>
+        Promise.resolve({
+          routes: [route()],
+          derogations: [derog({ valableJusqu: apres(30) })],
+          extensionsAlignees: new Set<string>(),
+        }),
       appliquer: () => {
         n++;
         return Promise.resolve(code);
@@ -332,13 +343,15 @@ describe('SEC-10 — planificateur : blocage automatique à J+14, horloge inject
 });
 
 describe('DNS-18 (b) — aucun certificat public pour une extension alignée', () => {
-  const publique = (alignees?: ReadonlySet<string>) => ({
+  const LETS_ENCRYPT = 'https://acme-v02.api.letsencrypt.org/directory';
+  /** Autorité publique : le répertoire n'est pas dans la liste interne (le champ `publique` n'existe plus). */
+  const publique = (alignees?: ReadonlySet<string>, repertoire = LETS_ENCRYPT) => ({
     ...options(apres(20)),
-    acme: { ...options(apres(20)).acme, publique: true },
+    acme: { ...options(apres(20)).acme, repertoire },
     ...(alignees === undefined ? {} : { extensionsAlignees: alignees }),
   });
 
-  it('DNS-18 : avec une autorité publique, un nom d’extension alignée est écarté et signalé, les autres servis', () => {
+  it('DNS-18 : une autorité absente de la liste interne est PUBLIQUE : un nom d’extension alignée est écarté et signalé, les autres servis', () => {
     const c = genererConfiguration(
       [route({ nom: 'paiement.nete' }), route({ nom: 'boutique.bni' })],
       [],
@@ -349,12 +362,89 @@ describe('DNS-18 (b) — aucun certificat public pour une extension alignée', (
     expect(c.anomalies.some((a) => a.includes('paiement.nete') && a.includes('DNS-18'))).toBe(true);
   });
 
-  it('DNS-18 : autorité publique sans liste des extensions alignées : refus (échec fermé)', () => {
-    expect(() => genererConfiguration([route()], [], publique())).toThrow(/DNS-18/);
+  it('DNS-18 : sans aucune déclaration de l’appelant, Let’s Encrypt n’obtient jamais paiement.nete (garde-fou fermé par défaut)', () => {
+    const o = {
+      maintenant: apres(20),
+      socketAdmin: '/run/passerelle/admin.sock',
+      dossierJournal: '/var/log/passerelle',
+      dossierDonnees: '/data',
+      acme: { repertoire: LETS_ENCRYPT, racine: '/etc/ssl/racine.pem', eab: false },
+      extensionsAlignees: new Set(['nete']),
+    };
+    const c = genererConfiguration([route({ nom: 'paiement.nete' })], [], o);
+    expect(c.caddyfile).not.toContain('paiement.nete');
+    expect(c.anomalies.join('\n')).toContain('DNS-18');
   });
 
-  it('DNS-18 : l’autorité de la région (non publique) sert les noms des extensions alignées', () => {
+  it('DNS-18 : autorité publique (ou non déclarée interne) sans liste des extensions alignées : refus (échec fermé)', () => {
+    expect(() => genererConfiguration([route()], [], publique())).toThrow(/DNS-18/);
+    // liste interne vide ou absente : l'autorité de la région elle-même est alors traitée comme publique
+    const { repertoiresAcmeInternes: _i, ...sansListe } = options(apres(20)); // eslint-disable-line @typescript-eslint/no-unused-vars
+    expect(() => genererConfiguration([route()], [], sansListe)).toThrow(/DNS-18/);
+    expect(() => genererConfiguration([route()], [], { ...sansListe, repertoiresAcmeInternes: new Set() })).toThrow(
+      /DNS-18/,
+    );
+  });
+
+  it('DNS-18 : un répertoire voisin de la liste interne (hôte, port, chemin) reste PUBLIC : correspondance à l’identique', () => {
+    const interne = new Set([REPERTOIRE_INTERNE]);
+    expect(autoriteInterne({ repertoire: REPERTOIRE_INTERNE, racine: '/r', eab: false }, interne)).toBe(true);
+    for (const r of [
+      'https://ca.region-b.bni:9001/acme/acme/directory',
+      'https://ca.region-b.bni.example.org:9000/acme/acme/directory',
+      'https://ca.region-b.bni:9000/acme/acme/directory2',
+      'https://CA.region-b.bni:9000/acme/acme/directory',
+    ])
+      expect(autoriteInterne({ repertoire: r, racine: '/r', eab: false }, interne), r).toBe(false);
+    expect(autoriteInterne({ repertoire: REPERTOIRE_INTERNE, racine: '/r', eab: false }, undefined)).toBe(false);
+  });
+
+  it('DNS-18 : la liste interne vient de la configuration d’environnement ; une valeur mal écrite est refusée', () => {
+    const l = repertoiresAcmeInternesDepuisEnvironnement({
+      PASSERELLE_ACME_INTERNES: ` ${REPERTOIRE_INTERNE} , https://ca.region-c.bni:9000/acme/acme/directory `,
+    });
+    expect([...l]).toEqual([REPERTOIRE_INTERNE, 'https://ca.region-c.bni:9000/acme/acme/directory']);
+    expect(repertoiresAcmeInternesDepuisEnvironnement({}).size).toBe(0);
+    expect(() =>
+      repertoiresAcmeInternesDepuisEnvironnement({ PASSERELLE_ACME_INTERNES: 'http://ca:9000/x' }),
+    ).toThrow();
+  });
+
+  it('DNS-18 : l’autorité interne de la région sert les noms des extensions alignées', () => {
     const c = genererConfiguration([route({ nom: 'paiement.nete' })], [], options(apres(20)));
     expect(c.caddyfile).toContain('paiement.nete');
+  });
+
+  it('DNS-18 : le planificateur lit les extensions alignées dans le registre à chaque tour (aucune valeur de l’appelant ne l’emporte)', async () => {
+    const appliquees: string[] = [];
+    const alertes: string[] = [];
+    const porte: PortePasserelle = {
+      lire: () =>
+        Promise.resolve({
+          routes: [route({ nom: 'paiement.nete' }), route({ nom: 'boutique.bni' })],
+          derogations: [],
+          extensionsAlignees: new Set(['nete']),
+        }),
+      appliquer: (c) => {
+        appliquees.push(c);
+        return Promise.resolve(0);
+      },
+    };
+    const opts = () => {
+      const { maintenant: _m, repertoiresAcmeInternes: _i, ...reste } = options(apres(20)); // eslint-disable-line @typescript-eslint/no-unused-vars
+      // Mauvaise déclaration de l'appelant : liste vide d'extensions alignées.
+      return { ...reste, acme: { ...reste.acme, repertoire: LETS_ENCRYPT }, extensionsAlignees: new Set<string>() };
+    };
+    await tourPasserelles(
+      { prochaineGeneration: null, appliquee: false },
+      porte,
+      opts,
+      () => apres(20),
+      (m) => alertes.push(m),
+    );
+    expect(appliquees).toHaveLength(1);
+    expect(appliquees[0]).not.toContain('paiement.nete');
+    expect(appliquees[0]).toContain('boutique.bni');
+    expect(alertes).toEqual(['passerelle : anomalies de configuration']);
   });
 });
