@@ -492,7 +492,7 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
         [n, region, amont, hote],
       );
     }
-    await m.pool.query(
+    await c.query(
       'UPDATE deploiements SET sbom_sha256 = $3, analyse_vulnerabilites = $4, maj_le = now() WHERE application_id = $1 AND numero = $2',
       [app.id, 1, inventaire.sha256, JSON.stringify(preuveStatique(inventaire))],
     );
@@ -515,7 +515,7 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
     const st = statique();
     const { fichiers, inventaire } = await controlerArchive(st, sha256);
     await publierSite(st.sites, app.identifiant_technique, fichiers, (st.limites ?? LIMITES_ARCHIVE_DEFAUT).totalMax);
-    await m.pool.query(
+    await c.query(
       'UPDATE deploiements SET sbom_sha256 = $3, analyse_vulnerabilites = $4, maj_le = now() WHERE application_id = $1 AND numero = $2',
       [app.id, numero, inventaire.sha256, JSON.stringify(preuveStatique(inventaire))],
     );

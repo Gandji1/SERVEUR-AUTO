@@ -565,7 +565,9 @@ function requete(
         });
       },
     );
-    r.on('error', ko);
+    r.on('error', (e) => {
+      ko(new Error(`${o.methode ?? 'GET'} ${nom}${o.chemin ?? '/'} : ${e.message}`));
+    });
     r.on('timeout', () => r.destroy(new Error('délai dépassé')));
     r.end();
   });
@@ -603,11 +605,14 @@ async function demarrerCaddy(): Promise<string[]> {
   const ipCaddy = docker('inspect', '-f', `{{(index .NetworkSettings.Networks "${reseauCaddy}").IPAddress}}`, CADDY);
   // Les requêtes de l'essai visent l'adresse du conteneur : l'hôte du banc joint le réseau de la grappe.
   caddyIp = ipCaddy;
-  for (let i = 0; i < 60; i++) {
-    try {
-      if ((await requete(deployes.get('vitrine')?.domaine ?? 'x.y', { chemin: '/index.html' })).statut > 0) break;
-    } catch {
-      await dormir(1000);
+  // Les certificats internes sont émis au démarrage : on attend que CHAQUE site réponde avant de mesurer.
+  for (const s of deployes.values()) {
+    for (let i = 0; i < 60; i++) {
+      try {
+        if ((await requete(s.domaine, { chemin: '/index.html' })).statut > 0) break;
+      } catch {
+        await dormir(1000);
+      }
     }
   }
   return [...c.anomalies];
@@ -622,7 +627,10 @@ describe('T2-13 — route Caddy GÉNÉRÉE depuis le registre, vers le service w
       if (s === undefined) continue;
       const index = s.fichiers.find((f) => f.chemin === 'index.html');
       // Sonde de disponibilité du modèle technique « statique » : GET /index.html.
-      const r = await requete(s.domaine, { chemin: '/' });
+      const r = await requete(s.domaine, { chemin: '/' }).catch((e: unknown) => {
+        const journal = spawnSync('docker', ['logs', '--tail', '15', CADDY], { encoding: 'utf8' });
+        throw new Error(`${m} (${s.domaine}) : ${String(e)}\n${journal.stderr.slice(-1500)}`);
+      });
       expect(r.statut, `${m} /`).toBe(200);
       expect(r.corps.equals(index?.octets ?? Buffer.alloc(0)), `${m} : contenu de la racine`).toBe(true);
       expect(r.entetes['content-security-policy']).toBe(CSP_SITE_STATIQUE);
@@ -644,7 +652,12 @@ describe('T2-13 — route Caddy GÉNÉRÉE depuis le registre, vers le service w
       expect((await requete(s.domaine, { methode: 'HEAD', chemin: '/' })).statut).toBe(200);
     }
     // Un nom d'hôte qui n'est pas dans le registre n'atteint aucun compartiment.
-    expect((await requete(`inconnu.${extension}`)).statut).not.toBe(200);
+    // (Caddy ne détient aucun certificat pour ce nom : la poignée de main TLS est refusée, statut 0.)
+    const inconnu = await requete(`inconnu.${extension}`).then(
+      (r) => r.statut,
+      () => 0,
+    );
+    expect(inconnu).not.toBe(200);
   }, 300_000);
 
   it('ADR-20 : un site désactivé disparaît de la configuration générée (APP-02) et redevient présent à l’activation', async () => {
@@ -698,7 +711,7 @@ describe('T2-13 — APP-10 : sauvegarde et restauration des applications d’exe
     const sauv = await sauvegarderSite(sites, sauvegardes, s.id);
     // Altération : même clé, contenu différent → l'empreinte du nom ne correspond plus.
     const autre = construireArchive([{ chemin: 'index.html', octets: Buffer.from('<h1>altéré</h1>') }]);
-    await sauvegardes.deposer(`sauvegardes/${sauv.id}.zip`, autre, 'application/zip');
+    await sauvegardes.deposer(`sauvegardes/${sauv.id}.zip`, new Uint8Array(autre), 'application/zip');
     await expect(restaurerSite(sites, sauvegardes, analyseur, s.id, sauv.id)).rejects.toMatchObject({
       code: 'ARCHIVE_INVALID',
     });
@@ -707,7 +720,7 @@ describe('T2-13 — APP-10 : sauvegarde et restauration des applications d’exe
       { chemin: 'index.html', octets: Buffer.from('<h1>ok</h1>') },
       { chemin: 'eicar.txt', octets: Buffer.from(EICAR) },
     ]);
-    await sauvegardes.deposer(`sauvegardes/${s.id}/${sha(infectee)}.zip`, infectee, 'application/zip');
+    await sauvegardes.deposer(`sauvegardes/${s.id}/${sha(infectee)}.zip`, new Uint8Array(infectee), 'application/zip');
     const r = await restaurerSite(sites, sauvegardes, analyseur, s.id, `${s.id}/${sha(infectee)}`);
     expect('refus' in r ? r.refus.code : 'restaurée').toBe('VIRUS');
     // Le contenu servi est resté celui du modèle.
@@ -844,7 +857,7 @@ describe('T2-13 — APP-01, APP-02 : zéro reliquat, suppression avec sauvegarde
     const m = moteur({
       statique: statique(analyseur, {
         deposer: async (site, chemin, octets, type) => {
-          if (++n === 2) throw new Error('panne injectée pendant la publication');
+          if (++n >= 2) throw new Error('panne injectée pendant la publication');
           await sites.deposer(site, chemin, octets, type);
         },
       }),
