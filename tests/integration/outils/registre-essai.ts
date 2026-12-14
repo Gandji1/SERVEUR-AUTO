@@ -133,9 +133,10 @@ export async function signerImage(
   depot: string,
   empreinte: string,
   privee: KeyObject,
-  options: { chargePour?: string } = {},
+  options: { chargePour?: string; referencePour?: string } = {},
 ): Promise<void> {
-  const charge = chargeCosign(depot, options.chargePour ?? empreinte);
+  // Comme cosign : « hôte:port/dépôt » dans la charge.
+  const charge = chargeCosign(options.referencePour ?? `${z.adresse}/${depot}`, options.chargePour ?? empreinte);
   const signature = createSign('sha256').update(charge).sign(privee).toString('base64');
   const blobCharge = await pousserBlob(z, depot, charge);
   const config = Buffer.from('{}');

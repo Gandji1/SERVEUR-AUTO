@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -113,21 +113,41 @@ export function sbomSyft(binaire: string, httpClair: boolean): PorteSbom {
 /**
  * Analyse par osv-scanner (ADR-37) : code 0 = aucune faille, 1 = failles trouvées (lues dans la sortie JSON),
  * tout autre code (base injoignable, SBOM sans paquet reconnu…) = analyse indisponible → erreur.
+ *
+ * EN LIGNE : interroge api.osv.dev. Hors Internet (INV-08, ENG-07) aucune image ne serait déployable : la voie de
+ * production est `analyseOsvHorsLigne`, qui lit une base locale du miroir interne.
  */
 export function analyseOsv(binaire: string): PorteAnalyse {
+  return analyserAvecOsv(binaire, 'osv-scanner', [], {});
+}
+
+/** Fichier d'un SBOM jugé « analysable » : au moins un composant d'un écosystème interrogeable. */
+function composantsAnalysables(sbom: Sbom): number {
+  // Constat de l'essai : osv-scanner écarte sans bruit les composants sans PURL et répond « aucune faille »
+  // (code 0) SANS interroger sa source. Un SBOM sans composant analysable n'est donc PAS « sans faille » :
+  // analyse impossible, image refusée (échec fermé).
+  return (
+    (JSON.parse(sbom.contenu) as { components?: { purl?: string }[] }).components?.filter(
+      // « pkg:generic » n'appartient à aucun écosystème interrogeable : osv-scanner l'écarte lui aussi.
+      (c) => typeof c.purl === 'string' && !c.purl.startsWith('pkg:generic/'),
+    ).length ?? 0
+  );
+}
+
+function analyserAvecOsv(
+  binaire: string,
+  outil: string,
+  args: readonly string[],
+  env: Readonly<Record<string, string>>,
+  avant?: () => Promise<void>,
+): PorteAnalyse {
   return {
     async analyser(sbom) {
-      // Constat de l'essai : osv-scanner écarte sans bruit les composants sans PURL et répond « aucune faille »
-      // (code 0) SANS interroger sa source. Un SBOM sans composant analysable n'est donc PAS « sans faille » :
-      // analyse impossible, image refusée (échec fermé).
-      const analysables = (JSON.parse(sbom.contenu) as { components?: { purl?: string }[] }).components?.filter(
-        // « pkg:generic » n'appartient à aucun écosystème interrogeable : osv-scanner l'écarte lui aussi.
-        (c) => typeof c.purl === 'string' && !c.purl.startsWith('pkg:generic/'),
-      ).length;
-      if (analysables === undefined || analysables === 0)
+      if (composantsAnalysables(sbom) === 0)
         throw new Error(
           'aucun composant analysable (écosystème interrogeable) dans le SBOM : absence de faille non démontrable',
         );
+      await avant?.();
       const dossier = await mkdtemp(join(tmpdir(), 'sbom-'));
       try {
         const fichier = join(dossier, 'image.cdx.json');
@@ -136,9 +156,10 @@ export function analyseOsv(binaire: string): PorteAnalyse {
         let code = 0;
         try {
           sortie = (
-            await exec(binaire, ['scan', 'source', '--sbom', fichier, '--format', 'json'], {
+            await exec(binaire, ['scan', 'source', '--sbom', fichier, '--format', 'json', ...args], {
               maxBuffer: 256 * 1024 * 1024,
               timeout: 120_000,
+              env: { ...process.env, ...env },
             })
           ).stdout;
         } catch (e) {
@@ -155,10 +176,79 @@ export function analyseOsv(binaire: string): PorteAnalyse {
         for (const r of doc.results ?? [])
           for (const p of r.packages ?? []) for (const v of p.vulnerabilities ?? []) ids.add(v.id);
         if (code === 1 && ids.size === 0) throw new Error('osv-scanner signale des failles sans les nommer');
-        return { outil: 'osv-scanner', failles: [...ids].map((id) => ({ id })) };
+        return { outil, failles: [...ids].map((id) => ({ id })) };
       } finally {
         await rm(dossier, { recursive: true, force: true });
       }
     },
   };
+}
+
+export interface ConfigOsvHorsLigne {
+  /** Binaire osv-scanner (versions.lock). */
+  readonly binaire: string;
+  /** Dossier de la base locale, tel que le travail planifié le remplit : `<dossier>/osv-scalibr/<écosystème>/all.zip`. */
+  readonly dossierBase: string;
+  /**
+   * Âge maximal de la base, en jours : au-delà, l'analyse est indisponible et l'image refusée (échec fermé).
+   * OBLIGATOIRE et SANS défaut : la valeur est une décision du MOA (ENG-11), elle n'est pas inventée ici.
+   */
+  readonly ageMaxJours: number;
+  readonly maintenant?: () => Date;
+}
+
+/**
+ * Analyse de vulnérabilités SANS Internet (INV-08, OBS-07) : osv-scanner en mode `--offline`, sur la base OSV que
+ * `actualiserBaseOsv` a déposée dans le miroir interne. Échec fermé : base absente, vide ou plus vieille que
+ * `ageMaxJours` = analyse indisponible = image refusée ; jamais « sans faille » par défaut.
+ */
+export function analyseOsvHorsLigne(c: ConfigOsvHorsLigne): PorteAnalyse {
+  if (!Number.isFinite(c.ageMaxJours) || c.ageMaxJours <= 0)
+    throw new Error('analyse hors ligne : ageMaxJours (jours, > 0) est obligatoire — valeur à fixer par le MOA');
+  return analyserAvecOsv(
+    c.binaire,
+    'osv-scanner (base locale)',
+    ['--offline'],
+    { OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY: c.dossierBase },
+    async () => {
+      const racine = join(c.dossierBase, 'osv-scalibr');
+      let ecosystemes: string[];
+      try {
+        ecosystemes = await readdir(racine);
+      } catch {
+        throw new Error('base OSV locale absente : analyse impossible (échec fermé)');
+      }
+      const limite = (c.maintenant?.() ?? new Date()).getTime() - c.ageMaxJours * 86_400_000;
+      let presentes = 0;
+      for (const e of ecosystemes) {
+        const st = await stat(join(racine, e, 'all.zip')).catch(() => undefined);
+        if (st === undefined) continue;
+        presentes++;
+        if (st.mtimeMs < limite)
+          throw new Error(`base OSV locale périmée (${e}, plus de ${String(c.ageMaxJours)} jours) : échec fermé`);
+      }
+      if (presentes === 0) throw new Error('base OSV locale vide : analyse impossible (échec fermé)');
+    },
+  );
+}
+
+/**
+ * Travail planifié (OBS-07) : rapatrie la base OSV d'un écosystème dans le miroir interne, de façon atomique
+ * (fichier temporaire puis renommage : un téléchargement interrompu ne remplace jamais une base valide). `lire`
+ * est la seule sortie vers l'extérieur — la source (miroir interne ou Internet autorisé au travail seulement).
+ */
+export async function actualiserBaseOsv(
+  dossierBase: string,
+  ecosysteme: string,
+  lire: (ecosysteme: string) => Promise<Buffer>,
+): Promise<void> {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(ecosysteme)) throw new Error('écosystème OSV invalide');
+  const zip = await lire(ecosysteme);
+  if (zip.length < 22 || (zip.readUInt32LE(0) !== 0x04034b50 && zip.readUInt32LE(0) !== 0x06054b50))
+    throw new Error('base OSV reçue : archive ZIP illisible, base précédente conservée');
+  const dossier = join(dossierBase, 'osv-scalibr', ecosysteme);
+  await mkdir(dossier, { recursive: true });
+  const temporaire = join(dossier, `all.zip.${String(process.pid)}.tmp`);
+  await writeFile(temporaire, zip, { mode: 0o640 });
+  await rename(temporaire, join(dossier, 'all.zip'));
 }

@@ -36,18 +36,32 @@ export function empreinteCle(k: KeyObject): string {
   return sha256(k.export({ type: 'spki', format: 'der' }));
 }
 
-/** Charge signée telle que cosign l'écrit pour (dépôt, empreinte). */
-export function chargeCosign(depot: string, empreinte: string): Buffer {
+/**
+ * Charge signée telle que cosign l'écrit pour (dépôt, empreinte). `reference` est le dépôt tel que le signataire
+ * l'a nommé, avec ou sans hôte du registre (cosign écrit « hôte:port/dépôt »).
+ */
+export function chargeCosign(reference: string, empreinte: string): Buffer {
   return Buffer.from(
     JSON.stringify({
       critical: {
-        identity: { 'docker-reference': depot },
+        identity: { 'docker-reference': reference },
         image: { 'docker-manifest-digest': empreinte },
         type: 'cosign container image signature',
       },
       optional: null,
     }),
   );
+}
+
+/**
+ * Dépôt désigné par une « docker-reference » : le premier composant est un hôte s'il contient « . » ou « : », ou
+ * s'il vaut « localhost » (règle des références Docker) ; le reste est le dépôt.
+ */
+export function depotDeReference(reference: string): string {
+  const i = reference.indexOf('/');
+  if (i < 0) return reference;
+  const tete = reference.slice(0, i);
+  return tete.includes('.') || tete.includes(':') || tete === 'localhost' ? reference.slice(i + 1) : reference;
 }
 
 const refus = (message: string): ErreurMetier => new ErreurMetier('IMAGE_SIGNATURE_INVALID', 422, message);
@@ -86,17 +100,24 @@ export async function verifierSignatureImage(
     const charge = await registre.blob(depot, couche.digest);
     if (charge === undefined || `sha256:${sha256(charge)}` !== couche.digest) continue;
     let designe: string | undefined;
+    let reference: unknown;
     try {
-      designe = (
-        JSON.parse(charge.toString('utf8')) as { critical?: { image?: { 'docker-manifest-digest'?: string } } }
-      ).critical?.image?.['docker-manifest-digest'];
+      const c = (
+        JSON.parse(charge.toString('utf8')) as {
+          critical?: { image?: { 'docker-manifest-digest'?: string }; identity?: { 'docker-reference'?: unknown } };
+        }
+      ).critical;
+      designe = c?.image?.['docker-manifest-digest'];
+      reference = c?.identity?.['docker-reference'];
     } catch {
       continue;
     }
     // La charge doit désigner CETTE image : sinon la signature d'une image servirait pour une autre.
     if (designe !== empreinte) continue;
+    // …et CE dépôt : une signature recopiée sous un autre dépôt (même empreinte) ne vaut pas pour lui (APP-05).
+    if (typeof reference !== 'string' || depotDeReference(reference) !== depot) continue;
     const brute = Buffer.from(valeur, 'base64');
     for (const k of publiques) if (verify('sha256', charge, k, brute)) return { cle: empreinteCle(k) };
   }
-  throw refus('signature absente, altérée, d’une autre image ou d’une clé inconnue du MOA');
+  throw refus('signature absente, altérée, d’une autre image ou d’un autre dépôt, ou d’une clé inconnue du MOA');
 }

@@ -10,6 +10,8 @@ import { describe, expect, it } from 'vitest';
 import { ErreurMetier } from '../../apps/api/src/domaine/erreurs.js';
 import {
   analyserSource,
+  controlerArchiveDeposee,
+  exigerImageDeLOrganisation,
   LIMITES_ARCHIVE_DEFAUT,
   nomEntreeSur,
   validerArchiveZip,
@@ -183,5 +185,113 @@ describe('APP-03 — archive ZIP d’un site statique : validation seulement', (
     alteré[30 + 1] = 0x42; // un octet du contenu stocké
     expect(valider(alteré)).toBe('ARCHIVE_INVALID');
     expect(valider(Buffer.from('ceci n’est pas un zip'))).toBe('ARCHIVE_INVALID');
+  });
+});
+
+describe('APP-03 — liens symboliques, doublons Unicode, hôtes déclarés (défauts du vérificateur)', () => {
+  const lien = (hote: number): Buffer =>
+    zip([{ nom: 'lien', donnees: Buffer.from('/etc/passwd'), attr: 0o120777 * 65536, hote }]);
+  it('APP-03 : un lien symbolique est refusé quel que soit l’hôte déclaré (0 DOS, 3 Unix, 10 NTFS, 19 OS X, autres)', () => {
+    for (const hote of [0, 3, 10, 19, 7, 255])
+      expect(valider(lien(hote)), `hôte ${String(hote)}`).toBe('ARCHIVE_INVALID');
+    // Un fichier ordinaire du même hôte reste admis (le contrôle ne refuse pas tout ce qui n'est pas Unix).
+    for (const hote of [0, 3, 19])
+      expect(valider(zip([{ nom: 'a.html', donnees: page, hote }])), `ordinaire, hôte ${String(hote)}`).toBe('accepte');
+  });
+  it('APP-03 : un point d’analyse NTFS (attribut 0x400) est refusé comme lien', () => {
+    expect(valider(zip([{ nom: 'jonction', donnees: page, hote: 10, attr: 0x400 }]))).toBe('ARCHIVE_INVALID');
+  });
+  it('APP-03 : doublons après normalisation Unicode (NFC/NFD, NFKC) et casse refusés', () => {
+    const pair = (a: string, b: string): Buffer =>
+      zip([
+        { nom: a, donnees: page },
+        { nom: b, donnees: page },
+      ]);
+    expect(valider(pair('caf\u00e9.html', 'cafe\u0301.html')), 'NFC contre NFD').toBe('ARCHIVE_INVALID');
+    expect(valider(pair('\ufb01le.html', 'file.html')), 'ligature fi (NFKC)').toBe('ARCHIVE_INVALID');
+    expect(valider(pair('\uff21.html', 'a.html')), 'A pleine chasse (NFKC puis casse)').toBe('ARCHIVE_INVALID');
+    expect(valider(pair('Stra\u00dfe.html', 'STRASSE.html')), 'casse et ß').toBe('ARCHIVE_INVALID');
+    expect(valider(pair('a.html', 'b.html'))).toBe('accepte');
+  });
+  it('APP-03 : fichier et dossier de même nom, ou entrée sous un fichier, refusés', () => {
+    const f = (nom: string, dossier = false): { nom: string; donnees: Buffer; methode?: 0 } =>
+      dossier ? { nom, donnees: Buffer.alloc(0), methode: 0 } : { nom, donnees: page };
+    expect(valider(zip([f('a'), f('a/', true)]))).toBe('ARCHIVE_INVALID');
+    expect(valider(zip([f('a'), f('a/b')]))).toBe('ARCHIVE_INVALID');
+    expect(valider(zip([f('a/b'), f('a')]))).toBe('ARCHIVE_INVALID');
+    expect(valider(zip([f('a/', true), f('a/b')]))).toBe('accepte');
+  });
+  it('APP-03 : une traversée écrite en pleine chasse (« ．． » et « ／ » deviennent « .. » et « / ») est refusée', () => {
+    expect(nomEntreeSur('a/\uff0e\uff0e/b')).toBe(false);
+    expect(nomEntreeSur('\uff0e\uff0e\uff0fetc')).toBe(false);
+    expect(valider(zip([{ nom: '\uff0e\uff0e/x', donnees: page }]))).toBe('ARCHIVE_INVALID');
+  });
+  it('APP-03 : l’archive est lue par son empreinte puis validée ; absente, elle est refusée', async () => {
+    const z = zip([{ nom: 'index.html', donnees: page }]);
+    const h = empreinte(z);
+    const lues: string[] = [];
+    const magasin = {
+      lire: (sha: string): Promise<Buffer | undefined> => {
+        lues.push(sha);
+        return Promise.resolve(sha === h ? z : undefined);
+      },
+    };
+    expect(await controlerArchiveDeposee({ type: 'archive', sha256: h }, magasin)).toEqual({
+      fichiers: 1,
+      octets: page.length,
+    });
+    expect(lues).toEqual([h]);
+    await expect(controlerArchiveDeposee({ type: 'archive', sha256: 'e'.repeat(64) }, magasin)).rejects.toMatchObject({
+      code: 'ARCHIVE_INVALID',
+    });
+  });
+});
+
+describe('APP-03 — dépôt de l’image : grammaire et appartenance à l’organisation', () => {
+  it('APP-03 : les segments « .. », « . » ou vides, les majuscules et les séparateurs doubles sont refusés', () => {
+    for (const depot of ['a/../b', '../b', 'a/./b', 'a//b', '/a', 'a/', 'A/b', 'a/-b', 'a/b-', 'a/b..c', 'a/b___c'])
+      expect(
+        code(() => analyserSource({ image: `${REG}/${depot}@${D}` }, REG)),
+        depot,
+      ).toBe('SOURCE_INVALID');
+    for (const depot of ['org-a/site', 'org-a/sous/site', 'a.b/c_d/e-f', 'a/b__c'])
+      expect(
+        code(() => analyserSource({ image: `${REG}/${depot}@${D}` }, REG)),
+        depot,
+      ).toBe('accepte');
+  });
+  it('APP-03 : le premier segment du dépôt est l’identifiant de l’organisation, sinon IMAGE_NOT_OWNED', () => {
+    const img = (depot: string): Extract<ReturnType<typeof analyserSource>, { type: 'image' }> =>
+      analyserSource({ image: `${REG}/${depot}@${D}` }, REG) as Extract<
+        ReturnType<typeof analyserSource>,
+        { type: 'image' }
+      >;
+    expect(
+      code(() => {
+        exigerImageDeLOrganisation(img('org-a/site'), 'org-a');
+      }),
+    ).toBe('accepte');
+    expect(
+      code(() => {
+        exigerImageDeLOrganisation(img('org-a/x/y'), 'org-a');
+      }),
+    ).toBe('accepte');
+    expect(
+      code(() => {
+        exigerImageDeLOrganisation(img('org-b/site'), 'org-a');
+      }),
+    ).toBe('IMAGE_NOT_OWNED');
+    // Préfixe de chaîne n'est pas appartenance : « org-ab » n'est pas « org-a ».
+    expect(
+      code(() => {
+        exigerImageDeLOrganisation(img('org-ab/site'), 'org-a');
+      }),
+    ).toBe('IMAGE_NOT_OWNED');
+    // Dépôt sans nom sous l'organisation : refusé aussi.
+    expect(
+      code(() => {
+        exigerImageDeLOrganisation(img('org-a'), 'org-a');
+      }),
+    ).toBe('IMAGE_NOT_OWNED');
   });
 });

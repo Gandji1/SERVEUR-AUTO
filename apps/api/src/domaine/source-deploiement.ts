@@ -12,7 +12,15 @@ export type SourceAnalysee =
   | { readonly type: 'image'; readonly reference: string; readonly depot: string; readonly empreinte: string }
   | { readonly type: 'archive'; readonly sha256: string };
 
-const IMAGE = /^([a-z0-9.-]+(?::[0-9]{2,5})?)\/([a-z0-9._/-]+)@(sha256:[0-9a-f]{64})$/;
+/**
+ * Dépôt OCI : segments séparés par « / », chacun fait de composants alphanumériques minuscules joints par « . »,
+ * « _ », « __ » ou des tirets. Aucun segment vide, aucun « .. » ni « . » (grammaire de la spécification de
+ * distribution OCI) : « a/../b » et « a//b » sont refusés.
+ */
+const SEGMENT_DEPOT = '[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*';
+const IMAGE = new RegExp(
+  `^([a-z0-9.-]+(?::[0-9]{2,5})?)/(${SEGMENT_DEPOT}(?:/${SEGMENT_DEPOT})*)@(sha256:[0-9a-f]{64})$`,
+);
 
 export function analyserSource(source: unknown, registreInterne: string): SourceAnalysee {
   if (typeof source !== 'object' || source === null) throw new ErreurMetier('SOURCE_INVALID', 422, 'source absente');
@@ -35,6 +43,52 @@ export function analyserSource(source: unknown, registreInterne: string): Source
   throw new ErreurMetier('SOURCE_INVALID', 422, 'APP-03 : source inconnue (image, git ou archive)');
 }
 
+/**
+ * APP-03, SEC-11 — appartenance de l'image : convention du registre interne, le PREMIER segment du dépôt est
+ * l'identifiant de l'organisation (« <organisation>/<nom> »). Une image du dépôt d'un autre locataire est refusée,
+ * même signée par la clé du MOA (la signature atteste l'origine, pas le droit de l'employer).
+ */
+export function exigerImageDeLOrganisation(
+  source: Extract<SourceAnalysee, { type: 'image' }>,
+  identifiantOrganisation: string,
+): void {
+  const [premier, ...reste] = source.depot.split('/');
+  if (premier !== identifiantOrganisation || reste.length === 0)
+    throw new ErreurMetier(
+      'IMAGE_NOT_OWNED',
+      422,
+      'APP-03 : le dépôt de l’image doit appartenir à l’organisation (« <organisation>/<nom> »)',
+    );
+}
+
+/** Magasin des archives déposées (par empreinte) ; absent : aucune archive ne peut être vérifiée. */
+export interface PorteArchives {
+  lire(sha256: string): Promise<Buffer | undefined>;
+}
+
+/**
+ * APP-03 : voie « archive ZIP » — l'archive est lue par son empreinte et VALIDÉE avant toute mise en file ; une
+ * archive absente ou invalide est refusée (ARCHIVE_INVALID, 422). Rien n'est extrait ici.
+ */
+export async function controlerArchiveDeposee(
+  source: Extract<SourceAnalysee, { type: 'archive' }>,
+  archives: PorteArchives,
+  limites: LimitesArchive = LIMITES_ARCHIVE_DEFAUT,
+): Promise<{ fichiers: number; octets: number }> {
+  const zip = await archives.lire(source.sha256);
+  if (zip === undefined)
+    throw new ErreurMetier('ARCHIVE_INVALID', 422, 'APP-03 : archive introuvable à cette empreinte');
+  return validerArchiveZip(zip, source.sha256, limites);
+}
+
+/**
+ * Clé d'unicité d'un nom d'entrée : NFKC, pliage de la casse (majuscules puis minuscules : « ß » et « SS » se
+ * rejoignent), NFKC de nouveau, sans barre finale.
+ */
+function cleUnicite(nom: string): string {
+  return nom.normalize('NFKC').toUpperCase().toLowerCase().normalize('NFKC').replace(/\/$/, '');
+}
+
 export interface LimitesArchive {
   readonly tailleMax: number;
   readonly fichiersMax: number;
@@ -55,6 +109,9 @@ const refus = (m: string): ErreurMetier => new ErreurMetier('ARCHIVE_INVALID', 4
 
 /** Nom d'entrée sûr : relatif, sans « .. », sans barre inverse, sans octet nul ni lettre de lecteur. */
 export function nomEntreeSur(nom: string): boolean {
+  // La forme NFKC est jugée AUSSI : « ．． » (pleine chasse) ou « ／ » deviennent « .. » et « / » à la normalisation.
+  const n = nom.normalize('NFKC');
+  if (n !== nom && !nomEntreeSur(n)) return false;
   if (nom.length === 0 || nom.length > 255 || nom.includes('\0') || nom.includes('\\')) return false;
   if (nom.startsWith('/') || /^[A-Za-z]:/.test(nom)) return false;
   return !nom.split('/').some((seg, i, a) => seg === '..' || seg === '.' || (seg === '' && i !== a.length - 1));
@@ -86,6 +143,8 @@ export function validerArchiveZip(
   if (total > limites.fichiersMax) throw refus('trop de fichiers');
   if (decalageRep + tailleRep > eocd) throw refus('répertoire central hors de l’archive');
   const vus = new Set<string>();
+  const dossiers = new Set<string>();
+  const parents = new Set<string>();
   let pos = decalageRep;
   let octets = 0;
   for (let n = 0; n < total; n++) {
@@ -104,10 +163,23 @@ export function validerArchiveZip(
     const nom = zip.subarray(pos + 46, pos + 46 + lNom).toString('utf8');
     pos += 46 + lNom + lExtra + lComm;
     if (!nomEntreeSur(nom)) throw refus(`nom d’entrée refusé : ${nom.slice(0, 80)}`);
-    if (vus.has(nom.toLowerCase())) throw refus(`entrée en double : ${nom}`);
-    vus.add(nom.toLowerCase());
+    // Doublon : après normalisation Unicode (NFC et NFKC) et pliage de la casse ; un fichier et un dossier de même
+    // nom, ou un fichier sous un chemin qui est déjà un fichier, se heurtent aussi.
+    const cle = cleUnicite(nom);
+    if (vus.has(cle)) throw refus(`entrée en double : ${nom}`);
+    vus.add(cle);
+    const segments = cle.split('/');
+    for (let i = 1; i < segments.length; i++)
+      if (vus.has(segments.slice(0, i).join('/')) && !dossiers.has(segments.slice(0, i).join('/')))
+        throw refus(`entrée sous un fichier de même nom : ${nom}`);
+    if (!nom.endsWith('/') && parents.has(cle)) throw refus(`fichier du nom d’un dossier : ${nom}`);
+    if (nom.endsWith('/')) dossiers.add(cle);
+    for (let i = 1; i < segments.length; i++) parents.add(segments.slice(0, i).join('/'));
     if ((fanions & 1) !== 0) throw refus('entrée chiffrée');
-    if (hote === 3 && ((attr >>> 16) & 0o170000) === 0o120000) throw refus(`lien symbolique refusé : ${nom}`);
+    // Lien symbolique : mode Unix S_IFLNK dans les attributs externes, QUEL QUE SOIT l'hôte déclaré (3 Unix,
+    // 19 OS X, ou tout autre : le champ est lisible partout). Hôte NTFS : point d'analyse (0x400).
+    if (((attr >>> 16) & 0o170000) === 0o120000 || (hote === 10 && (attr & 0x400) !== 0))
+      throw refus(`lien symbolique refusé : ${nom}`);
     if (methode !== 0 && methode !== 8) throw refus('méthode de compression non admise');
     if (decomp > limites.fichierMax) throw refus(`fichier trop grand : ${nom}`);
     octets += decomp;
