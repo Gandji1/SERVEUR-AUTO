@@ -15,6 +15,10 @@ const RUPTURES: readonly [RegExp, string][] = [
     "contrainte ajoutée sans NOT VALID (verrou et rejet de l'ancien code)",
   ],
   [/\bRENAME\b/i, 'renommage'],
+  // Valeur par défaut retirée : l'ancien code, qui n'écrit pas la colonne, ne peut plus insérer.
+  [/\bALTER\s+COLUMN\s+\S+\s+DROP\s+DEFAULT\b/i, 'valeur par défaut retirée'],
+  // Vidage de table : écritures confirmées perdues (INV-04).
+  [/(?:^|;)\s*TRUNCATE\b/i, 'vidage de table'],
   [/\bALTER\s+COLUMN\s+\S+\s+(SET\s+DATA\s+)?TYPE\b/i, 'changement de type'],
   [/\bALTER\s+COLUMN\s+\S+\s+SET\s+NOT\s+NULL\b/i, 'contrainte NOT NULL sur colonne existante'],
   [
@@ -34,6 +38,21 @@ export function controlerCompatibilite(nom: string, sql: string, adrExistants: R
 }
 
 /**
+ * ENG-09 : contrôle de compatibilité de TOUTES les migrations d'un dossier (la première, qui crée le socle, n'a pas
+ * de version antérieure à ménager). Renvoie les refus, vide si tout est compatible.
+ */
+export function controlerMigrations(dossier: string, adrExistants: ReadonlySet<string> = new Set()): string[] {
+  return readdirSync(dossier)
+    .filter((f) => /^\d{4}_[a-z0-9_]+\.sql$/.test(f))
+    .sort()
+    .flatMap((nom) =>
+      nom === '0001_socle.sql'
+        ? []
+        : controlerCompatibilite(nom, readFileSync(join(dossier, nom), 'utf8'), adrExistants),
+    );
+}
+
+/**
  * Migrations versionnées, appliquées dans l'ordre, une seule fois, chacune dans sa transaction (sauf en-tête
  * « -- souverain: hors-transaction », requis par CREATE INDEX CONCURRENTLY). Une migration déjà appliquée
  * dont le contenu a changé est refusée (empreinte SHA-256). Verrou consultatif : un seul migrateur à la fois.
@@ -47,9 +66,7 @@ export async function migrer(
     .filter((f) => /^\d{4}_[a-z0-9_]+\.sql$/.test(f))
     .sort();
   const lus = fichiers.map((nom) => ({ nom, sql: readFileSync(join(dossier, nom), 'utf8') }));
-  const refus = lus.flatMap(({ nom, sql }) =>
-    nom === '0001_socle.sql' ? [] : controlerCompatibilite(nom, sql, adrExistants),
-  );
+  const refus = controlerMigrations(dossier, adrExistants);
   if (refus.length > 0) throw new Error(refus.join('\n'));
   const c = await pool.connect();
   try {
