@@ -25,6 +25,7 @@ const options = (maintenant: Date) => ({
   dossierJournal: '/var/log/passerelle',
   dossierDonnees: '/data',
   acme: { repertoire: 'https://ca.region-b.bni:9000/acme/acme/directory', racine: '/conf/racine.pem', eab: false },
+  repertoiresAcmeInternes: new Set(['https://ca.region-b.bni:9000/acme/acme/directory']),
 });
 
 describe('PKI-07 — la configuration vient du registre seul', () => {

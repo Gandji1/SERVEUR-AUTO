@@ -17,7 +17,16 @@ const racine = lireRacinePublique(
   readFileSync(new URL('../../contracts/racine-publique.txt', import.meta.url), 'utf8'),
 );
 
+const NOMS = NOMS_NOTOIRES.map((x) => x.nom);
+
 describe('DNS-18 a — étiquettes trompeuses refusées', () => {
+  it('DNS-18 a/c : une étiquette com, net, org (ou confondable) est refusée : elle bâtirait `paypal.com.nete`', () => {
+    for (const e of ['com', 'net', 'org', 'info', 'biz', 'edu', 'c0m', 'corn', 'n3t'.replace('3', 'e'), '0rg'])
+      expect(controlerEtiquetteTrompeuse(e, NOMS)?.refus, e).toBe('EXTENSION_IMITEE');
+    // Hors liste : un mot qui contient « com » n'est pas refusé.
+    expect(controlerEtiquetteTrompeuse('commerce-cotonou', NOMS)).toBeNull();
+  });
+
   it('DNS-18 a : distance de Damerau-Levenshtein (insertion, suppression, substitution, transposition)', () => {
     expect(distanceDamerauLevenshtein('paypal', 'paypal')).toBe(0);
     expect(distanceDamerauLevenshtein('paypal', 'paypall')).toBe(1);
@@ -51,15 +60,15 @@ describe('DNS-18 a — étiquettes trompeuses refusées', () => {
       ['impot', 'NOTOIRE_PROCHE'],
       ['gouvv', 'NOTOIRE_PROCHE'],
     ];
-    for (const [e, attendu] of corpus) expect(controlerEtiquetteTrompeuse(e)?.refus, e).toBe(attendu);
+    for (const [e, attendu] of corpus) expect(controlerEtiquetteTrompeuse(e, NOMS)?.refus, e).toBe(attendu);
   });
 
   it('DNS-18 a : toute entrée de la liste notoire est refusée, ainsi que ses variantes à une lettre', () => {
     expect(NOMS_NOTOIRES.length).toBeGreaterThan(30);
     for (const { nom } of NOMS_NOTOIRES) {
-      expect(controlerEtiquetteTrompeuse(nom), nom).not.toBeNull();
-      expect(controlerEtiquetteTrompeuse(`${nom}s`), `${nom}s`).not.toBeNull();
-      expect(controlerEtiquetteTrompeuse(`x${nom}`), `x${nom}`).not.toBeNull();
+      expect(controlerEtiquetteTrompeuse(nom, NOMS), nom).not.toBeNull();
+      expect(controlerEtiquetteTrompeuse(`${nom}s`, NOMS), `${nom}s`).not.toBeNull();
+      expect(controlerEtiquetteTrompeuse(`x${nom}`, NOMS), `x${nom}`).not.toBeNull();
     }
   });
 
@@ -72,7 +81,7 @@ describe('DNS-18 a — étiquettes trompeuses refusées', () => {
       'radio-parakou',
       'orangerie-du-nord',
     ])
-      expect(controlerEtiquetteTrompeuse(e), e).toBeNull();
+      expect(controlerEtiquetteTrompeuse(e, NOMS), e).toBeNull();
   });
 
   it('DNS-18 a : la liste est un paramètre (administrable) — un nom ajouté est refusé, un nom absent ne l’est pas', () => {
@@ -114,7 +123,7 @@ describe('DNS-18 — extensions alignées, certificats, voisins', () => {
 
 describe('DNS-18 — formes normalisées, noms notoires contenus', () => {
   it('DNS-18 a : une étiquette à une lettre d’un notoire APRÈS repli des confusions est refusée (rnicrosofl)', () => {
-    for (const e of ['rnicrosofl', 'rnicrosoftt', 'paypa1l']) expect(controlerEtiquetteTrompeuse(e), e).not.toBeNull();
+    for (const e of ['rnicrosofl', 'rnicrosoftt', 'paypa1l']) expect(controlerEtiquetteTrompeuse(e, NOMS), e).not.toBeNull();
   });
 
   it('DNS-18 d : les tirets et les confusions rn/vv ne cachent plus un voisin', () => {

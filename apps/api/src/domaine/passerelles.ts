@@ -12,6 +12,7 @@
 import { isIP } from 'node:net';
 import { certificatPublicInterdit } from '@souverainnet/contracts';
 import type pg from 'pg';
+import { extensionsAlignees as lireExtensionsAlignees } from './extensions.js';
 
 /** E-10 §5 : délai avant blocage des niveaux CRS supérieurs à 1. */
 export const DELAI_BLOCAGE_NIVEAUX_SUPERIEURS_MS = 14 * 86_400_000;
@@ -56,11 +57,37 @@ export interface AutoriteAcme {
   readonly racine: string;
   /** Compte lié à la passerelle (EAB) : identifiants lus dans l'environnement, jamais dans la configuration. */
   readonly eab: boolean;
-  /**
-   * DNS-18 (b) / E-03 §5 : vrai si l'autorité est PUBLIQUE. Aucun nom d'une extension alignée n'est alors servi par
-   * cette passerelle (pas de demande de certificat public pour lui) ; `extensionsAlignees` est exigé.
-   */
-  readonly publique?: boolean;
+}
+
+/**
+ * DNS-18 (b) / E-03 §5 : une autorité est PUBLIQUE sauf si son répertoire figure, à l'identique, dans la liste des
+ * répertoires ACME INTERNES de la région (`repertoiresAcmeInternes`, tirée de la configuration d'environnement :
+ * `repertoiresAcmeInternesDepuisEnvironnement`). Aucune déclaration de l'appelant sur l'autorité elle-même : une
+ * autorité inconnue, une liste absente ou vide, un répertoire écrit autrement (hôte voisin, autre port, autre
+ * chemin) donnent « publique » — échec fermé.
+ */
+export function autoriteInterne(acme: AutoriteAcme, internes: ReadonlySet<string> | undefined): boolean {
+  return internes?.has(acme.repertoire) === true;
+}
+
+/** Variable d'environnement qui porte les répertoires ACME internes de la région (séparés par des virgules). */
+export const VARIABLE_ACME_INTERNES = 'PASSERELLE_ACME_INTERNES';
+
+/**
+ * Répertoires ACME internes déclarés par le déploiement (PKI-07 : configuration d'environnement, jamais le registre
+ * des routes, jamais l'appelant d'une génération). Une valeur invalide lève : mieux vaut ne rien générer que
+ * déclarer interne une autorité mal écrite.
+ */
+export function repertoiresAcmeInternesDepuisEnvironnement(
+  env: Readonly<Record<string, string | undefined>>,
+): ReadonlySet<string> {
+  const valeurs = (env[VARIABLE_ACME_INTERNES] ?? '')
+    .split(',')
+    .map((v) => v.trim())
+    .filter((v) => v !== '');
+  for (const v of valeurs)
+    if (!REPERTOIRE_ACME.test(v)) throw new Error(`${VARIABLE_ACME_INTERNES} : répertoire ACME invalide « ${v} »`);
+  return new Set(valeurs);
 }
 
 export interface OptionsPasserelle {
@@ -72,6 +99,8 @@ export interface OptionsPasserelle {
   /** Rotation du journal à l'âge (heures, 24 par défaut) : la conservation vaut même pour un site peu fréquenté. */
   readonly rotationJournalHeures?: number;
   readonly dossierDonnees: string;
+  /** DNS-18 (b) : répertoires ACME INTERNES de la région ; toute autre autorité est publique (voir autoriteInterne). */
+  readonly repertoiresAcmeInternes?: ReadonlySet<string>;
   /** DNS-18 (b) : extensions alignées (`extensionsAlignees` du registre), exigées avec une autorité publique. */
   readonly extensionsAlignees?: ReadonlySet<string>;
   /** Test seulement : certificats internes de Caddy, sans autorité. */
@@ -304,10 +333,11 @@ export function genererConfiguration(
     throw new Error('autorité ACME invalide : HTTPS et chemin simples exigés');
   if (o.acme === undefined && o.certificatsInternes !== true)
     throw new Error('aucune autorité de certificats configurée');
-  // DNS-18 (b) : échec fermé — sans la liste des extensions alignées, rien ne garantit qu'aucun de leurs noms
-  // n'obtiendrait un certificat public.
-  if (o.acme?.publique === true && o.extensionsAlignees === undefined)
-    throw new Error('autorité publique sans liste des extensions alignées (DNS-18)');
+  // DNS-18 (b) : échec fermé — l'autorité est publique tant qu'elle n'est pas déclarée interne par le déploiement ;
+  // sans la liste des extensions alignées, rien ne garantit qu'aucun de leurs noms n'obtiendrait un certificat public.
+  const publique = o.acme !== undefined && !autoriteInterne(o.acme, o.repertoiresAcmeInternes);
+  if (publique && o.extensionsAlignees === undefined)
+    throw new Error('autorité publique (ou non déclarée interne) sans liste des extensions alignées (DNS-18)');
 
   for (const d of derogations)
     if (!derogationValide(d, o.maintenant)) {
@@ -326,7 +356,7 @@ export function genererConfiguration(
     if (!r.actif) continue;
     const erreurs = controlerRoute(r);
     if (vus.has(r.nom)) erreurs.push(`${r.nom} : route en double`);
-    if (o.acme?.publique === true && certificatPublicInterdit(r.nom, o.extensionsAlignees ?? new Set()))
+    if (publique && certificatPublicInterdit(r.nom, o.extensionsAlignees ?? new Set()))
       erreurs.push(`${r.nom} : extension alignée, aucun certificat de l’autorité publique (DNS-18)`);
     if (erreurs.length > 0) {
       anomalies.push(...erreurs.map((x) => `route écartée — ${x}`));
@@ -363,11 +393,19 @@ export function genererConfiguration(
   };
 }
 
-/** PKI-07 : lit le REGISTRE (seule source de vérité des routes, INV-05) et en tire routes et dérogations. */
+/** Ce que la passerelle lit du registre : routes, dérogations et extensions alignées (DNS-18 b, une seule source). */
+export interface LectureRegistre {
+  routes: RoutePasserelle[];
+  derogations: DerogationWaf[];
+  /** Extensions alignées du registre : toujours fournies, jamais déclarées par l'appelant. */
+  extensionsAlignees: ReadonlySet<string>;
+}
+
+/** PKI-07 : lit le REGISTRE (seule source de vérité des routes, INV-05) et en tire routes, dérogations et extensions alignées. */
 export async function lireRegistrePasserelle(
   db: pg.Pool | pg.PoolClient,
   region: string,
-): Promise<{ routes: RoutePasserelle[]; derogations: DerogationWaf[] }> {
+): Promise<LectureRegistre> {
   const r = await db.query<{
     nom: string;
     amont: string;
@@ -401,6 +439,7 @@ export async function lireRegistrePasserelle(
     [region],
   );
   return {
+    extensionsAlignees: await lireExtensionsAlignees(db),
     routes: r.rows.map((x) => ({
       nom: x.nom,
       amont: x.amont,
@@ -426,7 +465,7 @@ export async function lireRegistrePasserelle(
 
 /** Porte du planificateur : lecture du registre et application sur la passerelle (appliquer.sh). */
 export interface PortePasserelle {
-  lire(): Promise<{ routes: RoutePasserelle[]; derogations: DerogationWaf[] }>;
+  lire(): Promise<LectureRegistre>;
   /** Code de retour d'appliquer.sh (0 appliquée). */
   appliquer(caddyfile: string): Promise<number>;
 }
@@ -454,8 +493,9 @@ export async function tourPasserelles(
   if (etat.appliquee && (etat.prochaineGeneration === null || etat.prochaineGeneration.getTime() > t.getTime()))
     return etat;
   try {
-    const { routes, derogations } = await porte.lire();
-    const c = genererConfiguration(routes, derogations, { ...options(t), maintenant: t });
+    const { routes, derogations, extensionsAlignees } = await porte.lire();
+    // DNS-18 (b) : la liste vient du registre, lue à chaque tour ; elle l'emporte sur toute valeur des options.
+    const c = genererConfiguration(routes, derogations, { ...options(t), maintenant: t, extensionsAlignees });
     if (c.anomalies.length > 0) alerter('passerelle : anomalies de configuration', { anomalies: c.anomalies });
     const code = await porte.appliquer(c.caddyfile);
     if (code !== 0) {

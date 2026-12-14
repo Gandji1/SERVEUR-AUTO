@@ -1260,31 +1260,97 @@ describe('T2-01 — corrections : transfert expiré ou refusé, région, verrous
     }
   });
 
-  const TABLES_REGION = [
-    'noms',
-    'journal_noms',
-    'enregistrements_dns',
-    'transferts_noms',
-    'extensions',
-    'parametres_registre',
-    'quotas_registre',
-    'configuration_extensions',
-  ] as const;
+  it('DNS-07 : un transfert CLOS (expiré) ne se refuse ni ne s’accepte plus ; le transfert en cours d’une autre partie n’est pas touché', async () => {
+    const n = await nomActif();
+    const [x, y] = [await orgReceveuse(), await orgReceveuse()];
+    const t1 = await transaction(pool, (c) => demanderTransfert(c, ctx(), n.id, titulaireId, x));
+    await b.proprietaire.query("UPDATE noms SET echeance = now() - interval '1 minute' WHERE id = $1", [n.id]);
+    await transaction(pool, (c) => avancerEcheances(c, ctx()));
+    const t2 = await transaction(pool, (c) => demanderTransfert(c, ctx(), n.id, titulaireId, y));
+    expect(await etatsTransferts(n.id)).toEqual(['EXPIRE', 'DEMANDE']);
+    // La receveuse du transfert CLOS ne peut ni le refuser (REFUSE réécrirait l'historique et ramènerait le nom à ACTIF,
+    // bloquant t2 à vie) ni l'accepter.
+    for (const action of [refuserTransfert, accepterTransfert])
+      await expect(transaction(pool, (c) => action(c, ctx(), t1, x))).rejects.toMatchObject({
+        code: 'TRANSFER_CLOSED',
+        statut: 409,
+      });
+    expect(await etatsTransferts(n.id)).toEqual(['EXPIRE', 'DEMANDE']);
+    expect((await lireNom(n.id)).etat).toBe('TRANSFERT_EN_ATTENTE');
+    // La base le tient aussi contre une écriture directe : un transfert tranché est définitif.
+    for (const issue of ['REFUSE', 'ACCEPTE', 'DEMANDE'])
+      await expect(pool.query('UPDATE transferts_noms SET etat = $2 WHERE id = $1', [t1, issue])).rejects.toThrow(
+        /déjà tranché/,
+      );
+    // t2 suit son cours : seule sa receveuse l'accepte.
+    await expect(transaction(pool, (c) => accepterTransfert(c, ctx(), t2, x))).rejects.toMatchObject({
+      code: 'TRANSFER_OTHER_PARTY',
+    });
+    expect((await transaction(pool, (c) => accepterTransfert(c, ctx(), t2, y))).titulaire_id).toBe(y);
+    expect(await etatsTransferts(n.id)).toEqual(['EXPIRE', 'ACCEPTE']);
+  });
 
-  it('CLU-02 : le déclencheur de région refuse l’écriture sur CHACUNE des 8 tables du registre', async () => {
+  it('DNS-07 : un transfert hors délai, pas encore traité par avancerEcheances, ne s’accepte ni ne se refuse (il expire)', async () => {
+    const n = await nomActif();
+    const x = await orgReceveuse();
+    const t = await transaction(pool, (c) => demanderTransfert(c, ctx(), n.id, titulaireId, x));
+    await b.proprietaire.query("UPDATE noms SET echeance = now() - interval '3 days' WHERE id = $1", [n.id]);
+    for (const action of [accepterTransfert, refuserTransfert])
+      await expect(transaction(pool, (c) => action(c, ctx(), t, x))).rejects.toMatchObject({
+        code: 'TRANSFER_EXPIRED',
+        statut: 409,
+      });
+    const apres = await pool.query<{ titulaire_id: string }>('SELECT titulaire_id FROM noms WHERE id = $1', [n.id]);
+    expect(apres.rows[0]?.titulaire_id).toBe(titulaireId);
+    // Écriture directe contournant le code : refusée par la base (délai).
+    await expect(pool.query("UPDATE transferts_noms SET etat = 'ACCEPTE', tranche_le = now() WHERE id = $1", [t])).rejects.toThrow(
+      /délai du transfert dépassé/,
+    );
+    await transaction(pool, (c) => avancerEcheances(c, ctx()));
+    expect(await etatsTransferts(n.id)).toEqual(['EXPIRE']);
+    expect((await lireNom(n.id)).etat).toBe('ACTIF');
+  });
+
+  it('DNS-07 : l’acceptation d’un transfert ne renouvelle pas le nom : le nouveau titulaire hérite de l’échéance d’origine', async () => {
+    const n = await nomActif();
+    const x = await orgReceveuse();
+    const origine = await echeanceDans(n.id, 20);
+    const t = await transaction(pool, (c) => demanderTransfert(c, ctx(), n.id, titulaireId, x));
+    const apres = await transaction(pool, (c) => accepterTransfert(c, ctx(), t, x));
+    expect(apres.titulaire_id).toBe(x);
+    expect(apres.etat).toBe('ACTIF');
+    expect(apres.generation).toBe(2);
+    expect(apres.echeance?.getTime()).toBe(origine.getTime());
+  });
+
+  /** Tables du registre déduites du CATALOGUE : toutes celles qui portent le déclencheur de région. */
+  const tablesRegion = async (): Promise<string[]> =>
+    (
+      await b.proprietaire.query<{ t: string }>(
+        `SELECT DISTINCT c.relname AS t FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid
+           JOIN pg_proc p ON p.oid = g.tgfoid
+          WHERE p.proname = 'registre_en_ecriture' AND NOT g.tgisinternal ORDER BY 1`,
+      )
+    ).rows.map((r) => r.t);
+
+  it('CLU-02 : la procédure documentée liste exactement les tables du registre portant le déclencheur de région (catalogue)', async () => {
+    const tables = await tablesRegion();
+    // Garde-fou : les tables historiques et les listes administrables (0033) sont bien du registre.
+    for (const t of ['noms', 'journal_noms', 'enregistrements_dns', 'transferts_noms', 'extensions', 'noms_reserves', 'noms_notoires'])
+      expect(tables, t).toContain(t);
+    const doc = readFileSync(new URL('../../infra/grappe/registre-region.md', import.meta.url), 'utf8');
+    const paragraphe = /\(SQLSTATE 25006\)([\s\S]*?)quand la région/.exec(doc)?.[1] ?? '';
+    const documentees = [...paragraphe.matchAll(/`([a-z_]+)`/g)].map((m) => m[1] ?? '').sort();
+    expect(documentees).toEqual(tables);
+    // Le nombre cité dans le texte est celui du catalogue, pas un chiffre figé.
+    expect(doc).toContain(`${String(tables.length)} tables du registre`);
+  });
+
+  it('CLU-02 : le déclencheur de région refuse l’écriture sur CHACUNE des tables du registre (liste lue au catalogue)', async () => {
     const grappe = (await b.proprietaire.query<{ g: string }>("SELECT current_setting('cluster_name') AS g")).rows[0]
       ?.g;
-    // Les 8 tables portent bien le déclencheur de région (catalogue), pas seulement celles que l'on essaie.
-    const portes = await b.proprietaire.query<{ t: string }>(
-      `SELECT c.relname AS t FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid
-         JOIN pg_proc p ON p.oid = g.tgfoid
-        WHERE p.proname = 'registre_en_ecriture' AND NOT g.tgisinternal`,
-    );
-    for (const t of TABLES_REGION)
-      expect(
-        portes.rows.map((r) => r.t),
-        t,
-      ).toContain(t);
+    const TABLES_REGION = await tablesRegion();
+    expect(TABLES_REGION.length).toBeGreaterThanOrEqual(10);
     const essayer = async (t: string): Promise<string | undefined> => {
       const c = await b.proprietaire.connect();
       try {
@@ -1404,20 +1470,68 @@ describe('T2-01 — noms réservés (TDR §9.2, E-21 §1)', () => {
   ]);
   const E21 = ['acces', 'id', 'compte', 'annuaire', 'portail', 'registre', 's3', 'ntfy', 'turn', 'wpad', 'autoconfig'];
 
-  it('DNS-03 : tout nom réservé du TDR §9.2 et d’E-21 est refusé à la réservation (en base réelle), dans toute extension', async () => {
-    for (const e of [...TDR, ...E21]) {
-      const err = await transaction(pool, (c) => reserver(c, ctx(), e, extensionId)).catch((x: unknown) => x);
-      expect(err, e).toMatchObject({ code: 'LABEL_INVALID', statut: 422 });
-      expect((err as Error).message, e).toContain('RESERVE');
+  /** Seconde extension, créée comme la première : « dans toute extension » se prouve sur deux au moins. */
+  const secondeExtension = async (): Promise<string> =>
+    transaction(pool, async (c) => {
+      const u = (await c.query<{ id: string }>('SELECT id FROM utilisateurs ORDER BY cree_le LIMIT 1')).rows[0]?.id ?? '';
+      const e = await c.query<{ id: string }>('INSERT INTO extensions (nom, cree_par) VALUES ($1, $2) RETURNING id', [
+        `y${randomBytes(4).toString('hex')}`,
+        u,
+      ]);
+      const id = e.rows[0]?.id ?? '';
+      await enregistrerEvenement(c, {
+        agregatType: 'extension',
+        agregatId: id,
+        version: 1,
+        type: 'extension.creee',
+        donnees: {},
+        correlation: id,
+      });
+      return id;
+    });
+
+  it('DNS-03 : tout nom réservé du TDR §9.2 et d’E-21 est refusé à la réservation (en base réelle), dans toute extension (deux extensions)', async () => {
+    const extensions = [extensionId, await secondeExtension()];
+    expect(new Set(extensions).size).toBe(2);
+    for (const ext of extensions) {
+      for (const e of [...TDR, ...E21]) {
+        for (const saisie of [e, e.toUpperCase()]) {
+          const err = await transaction(pool, (c) => reserver(c, ctx(), saisie, ext)).catch((x: unknown) => x);
+          expect(err, `${saisie} dans ${ext}`).toMatchObject({ code: 'LABEL_INVALID', statut: 422 });
+          expect((err as Error).message, saisie).toContain('RESERVE');
+        }
+      }
+      expect(
+        (await pool.query('SELECT 1 FROM noms WHERE extension_id = $1 AND etiquette = ANY($2)', [ext, [...TDR, ...E21]]))
+          .rowCount,
+      ).toBe(0);
     }
-    expect(
-      (
-        await pool.query('SELECT 1 FROM noms WHERE extension_id = $1 AND etiquette = ANY($2)', [
-          extensionId,
-          [...TDR, ...E21],
-        ])
-      ).rowCount,
-    ).toBe(0);
+  });
+
+  it('DNS-03 : casse insensible, stockage en minuscules (TDR §9.2, E-21 §1) ; un octet hors [A-Za-z0-9-] est refusé AVANT conversion', async () => {
+    const base = etiquette();
+    const n = await transaction(pool, (c) => reserver(c, ctx(), base.toUpperCase(), extensionId));
+    expect(n.etiquette).toBe(base);
+    expect((await pool.query('SELECT etiquette FROM noms WHERE id = $1', [n.id])).rows[0]).toEqual({ etiquette: base });
+    // Même nom, autre casse : conflit d'unicité (une seule ligne), et disponibilité insensible à la casse.
+    await expect(transaction(pool, (c) => reserver(c, ctx(), base, extensionId))).rejects.toMatchObject({
+      code: 'NAME_TAKEN',
+    });
+    await expect(
+      transaction(pool, (c) => reserver(c, ctx(), `${base[0]?.toUpperCase() ?? ''}${base.slice(1)}`, extensionId)),
+    ).rejects.toMatchObject({ code: 'NAME_TAKEN' });
+    expect(await transaction(pool, (c) => disponible(c, base.toUpperCase(), extensionId))).toBe(false);
+    // Aucune conversion Unicode : U+212A (signe Kelvin), « İ » et l'ESZETT ne deviennent pas des lettres ASCII.
+    for (const e of ['\u212Aarim', 'İstanbul', 'straße', 'caf\u00e9', 'a b'])
+      await expect(transaction(pool, (c) => reserver(c, ctx(), e, extensionId)), e).rejects.toMatchObject({
+        code: 'LABEL_INVALID',
+        statut: 422,
+      });
+    // La forme stockée reste soumise à la grammaire : majuscules ou non, « -- » et tiret en bord sont refusés.
+    for (const e of ['AB--CD', '-Ab', 'Ab-'])
+      await expect(transaction(pool, (c) => reserver(c, ctx(), e, extensionId)), e).rejects.toMatchObject({
+        code: 'LABEL_INVALID',
+      });
   });
 
   it('DNS-03 : la table administrable contient exactement la liste d’amorçage ; un nom voisin n’est pas réservé', async () => {
