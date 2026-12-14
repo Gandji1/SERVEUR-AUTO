@@ -409,12 +409,18 @@ beforeAll(async () => {
 
   // Garage RÉEL dans un espace de noms à moi, par l'installation du dépôt (essais parallèles : SOUVERAIN_NS_OBJETS).
   aNettoyer.push(NS_OBJETS);
-  const inst = spawnSync('bash', [join(R, 'infra/platform/garage/simulation.sh'), 'installer'], {
-    encoding: 'utf8',
-    env: { ...process.env, SOUVERAIN_NS_OBJETS: NS_OBJETS },
-    timeout: 1_200_000,
-  });
-  if (inst.status !== 0) throw new Error(`installation de Garage : ${inst.stderr}${inst.stdout}`);
+  // L'installateur est idempotent ; les instances ne se voient parfois pas dès le premier passage (constaté : « vu : 2 »).
+  let inst = spawnSync('true', [], { encoding: 'utf8' });
+  for (let essai = 1; essai <= 4; essai++) {
+    inst = spawnSync('bash', [join(R, 'infra/platform/garage/simulation.sh'), 'installer'], {
+      encoding: 'utf8',
+      env: { ...process.env, SOUVERAIN_NS_OBJETS: NS_OBJETS },
+      timeout: 1_200_000,
+    });
+    if (inst.status === 0) break;
+    await dormir(15_000);
+  }
+  if (inst.status !== 0) throw new Error(`installation de Garage : ${String(inst.stderr)}${String(inst.stdout)}`);
   expect(
     appliquerYaml(
       JSON.stringify({
@@ -446,10 +452,11 @@ afterAll(async () => {
   );
   spawnSync('docker', ['rm', '-f', GW]);
   spawnSync('docker', ['network', 'rm', RESEAU]);
-  amont.close();
-  zot.arreter();
+  // beforeAll peut avoir échoué avant d'assigner ces variables : nettoyage tolérant.
+  (amont as Server | undefined)?.close();
+  (zot as ZotEssai | undefined)?.arreter();
   rmSync(BASE, { recursive: true, force: true });
-  await fermerBase();
+  await (fermerBase as (() => Promise<void>) | undefined)?.();
 }, 180_000);
 
 const jouerTache = async (type: string): Promise<void> => {
@@ -479,12 +486,42 @@ const lireFichierVolume = (): string => {
   return docker('exec', noeud, 'cat', `${chemin}/f.txt`);
 };
 let ecrivainNoeud = '';
-const statGarage = (): { octets: number; objets: number } => {
+const statGarage = (): { octets: number; objets: number; exact: boolean } => {
+  // Garage 2.x : l'API JSON d'administration donne l'octet exact ; le tableau lisible n'a qu'un chiffre décimal.
+  const json = spawnSync(
+    'docker',
+    [
+      'exec',
+      SERVEUR,
+      'kubectl',
+      '-n',
+      NS_OBJETS,
+      'exec',
+      'garage-0',
+      '--',
+      '/garage',
+      'json-api',
+      'GetBucketInfo',
+      JSON.stringify({ globalAlias: compartiment }),
+    ],
+    { encoding: 'utf8' },
+  );
+  if (json.status === 0) {
+    try {
+      const j = JSON.parse(json.stdout) as { bytes?: number; objects?: number };
+      if (typeof j.bytes === 'number' && typeof j.objects === 'number')
+        return { octets: j.bytes, objets: j.objects, exact: true };
+    } catch {
+      /* repli sur le tableau lisible */
+    }
+  }
   const sortie = garage('bucket', 'info', compartiment);
-  const taille = /Size:\s+[^(]*\((\d[\d,. ]*) B\)/.exec(sortie) ?? /Size:\s+(\d+)\s*B/.exec(sortie);
+  const taille = /Size:\s+([\d.]+)\s*(B|kB|MB|GB)\b/.exec(sortie);
   const nb = /Objects:\s+(\d+)/.exec(sortie);
-  if (taille?.[1] === undefined || nb?.[1] === undefined) throw new Error(`garage bucket info illisible : ${sortie}`);
-  return { octets: Number(taille[1].replace(/[^\d]/g, '')), objets: Number(nb[1]) };
+  if (taille?.[1] === undefined || taille[2] === undefined || nb?.[1] === undefined)
+    throw new Error(`garage bucket info illisible : ${sortie}`);
+  const facteur: Record<string, number> = { B: 1, kB: 1000, MB: 1e6, GB: 1e9 };
+  return { octets: Math.round(Number(taille[1]) * (facteur[taille[2]] ?? 1)), objets: Number(nb[1]), exact: false };
 };
 
 describe('ADM-08 — suspension d’un locataire réel sans destruction', () => {
@@ -551,11 +588,8 @@ describe('ADM-08 — suspension d’un locataire réel sans destruction', () => 
     const pod = {
       apiVersion: 'v1',
       kind: 'Pod',
-      metadata: {
-        name: 'ecrivain',
-        namespace: ns,
-        labels: { 'souverain.internal/application': appTech, 'souverain.internal/code': 'non-verifie' },
-      },
+      // Étiquettes et annotations du gabarit de l'application (dont le débit de sortie exigé par APP-15).
+      metadata: { ...(modele.metadata as Record<string, unknown>), name: 'ecrivain', namespace: ns },
       spec: { ...spec, restartPolicy: 'Never' },
     };
     const ap = appliquerYaml(JSON.stringify(pod));
@@ -749,30 +783,37 @@ const topPod = (): { cpuM: number; memMi: number } => {
   const l = kubectl('-n', ns, 'top', 'pod', '--no-headers').split('\n').filter(Boolean)[0]?.trim().split(/\s+/) ?? [];
   return { cpuM: Number(/^(\d+)m$/.exec(l[1] ?? '')?.[1]), memMi: Number(/^(\d+)Mi$/.exec(l[2] ?? '')?.[1]) };
 };
-/** Working set du conteneur lu dans son cgroup, sur le nœud : memory.current - inactive_file (définition de cAdvisor). */
+/**
+ * Working set du conteneur lu dans son cgroup, sur le nœud (définition de cAdvisor : usage moins fichiers inactifs).
+ * Les nœuds de ce banc sont en cgroup v1 (hiérarchies memory et cpuacct séparées) ; la v2 est aussi gérée.
+ */
 function cgroup(p: { noeud: string; uid: string; conteneur: string; qos: string }): {
-  dossier: string;
   memoire: () => number;
   cpuUsec: () => number;
 } {
-  const sc = `cri-containerd-${p.conteneur}.scope`;
-  const dossier = docker(
-    'exec',
-    p.noeud,
-    'sh',
-    '-c',
-    `find /sys/fs/cgroup -type d -name '${sc}' 2>/dev/null | head -1`,
-  );
-  if (dossier === '') throw new Error(`cgroup de ${sc} introuvable sur ${p.noeud}`);
-  const lire = (f: string): string => docker('exec', p.noeud, 'cat', `${dossier}/${f}`);
+  const sh = (cmd: string): string => docker('exec', p.noeud, 'sh', '-c', cmd);
+  const v2 = spawnSync('docker', ['exec', p.noeud, 'test', '-f', '/sys/fs/cgroup/cgroup.controllers']).status === 0;
+  const trouver = (racine: string, nom: string): string => {
+    const d = sh(`find ${racine} -type d -name '${nom}' 2>/dev/null | head -1`);
+    if (d === '') throw new Error(`cgroup ${nom} introuvable sous ${racine} sur ${p.noeud}`);
+    return d;
+  };
+  const lire = (d: string, f: string): string => sh(`cat ${d}/${f}`);
+  if (v2) {
+    const d = trouver('/sys/fs/cgroup', `cri-containerd-${p.conteneur}.scope`);
+    return {
+      memoire: () =>
+        Number(lire(d, 'memory.current')) - Number(/^inactive_file (\d+)$/m.exec(lire(d, 'memory.stat'))?.[1] ?? '0'),
+      cpuUsec: () => Number(/^usage_usec (\d+)$/m.exec(lire(d, 'cpu.stat'))?.[1]),
+    };
+  }
+  const dm = trouver('/sys/fs/cgroup/memory', p.conteneur);
+  const dc = trouver('/sys/fs/cgroup/cpuacct', p.conteneur);
   return {
-    dossier,
-    memoire: () => {
-      const stat = lire('memory.stat');
-      const inactif = Number(/^inactive_file (\d+)$/m.exec(stat)?.[1] ?? '0');
-      return Number(lire('memory.current')) - inactif;
-    },
-    cpuUsec: () => Number(/^usage_usec (\d+)$/m.exec(lire('cpu.stat'))?.[1]),
+    memoire: () =>
+      Number(lire(dm, 'memory.usage_in_bytes')) -
+      Number(/^total_inactive_file (\d+)$/m.exec(lire(dm, 'memory.stat'))?.[1] ?? '0'),
+    cpuUsec: () => Number(lire(dc, 'cpuacct.usage')) / 1000,
   };
 }
 const mesureEnregistree = async (g: string): Promise<{ valeur: number }> => {
@@ -803,13 +844,13 @@ describe('ADM-09 — mesure rapprochée des sources réelles', () => {
         '--',
         'sh',
         '-c',
-        'i=0; while [ $i -lt 6000000 ]; do i=$((i+1)); done',
+        'i=0; while [ $i -lt 60000000 ]; do i=$((i+1)); done',
       ],
       { stdio: 'ignore' },
     );
     try {
       // Attend que metrics-server voie la charge (fenêtre de 15 s) : mesure stable, comparaison honnête.
-      await attendre('charge visible de metrics-server', 150_000, () => topPod().cpuM >= 50);
+      await attendre('charge visible de metrics-server', 240_000, () => topPod().cpuM >= 90);
       const c1 = cg.cpuUsec();
       const t1 = Date.now();
       await dormir(1000);
@@ -856,8 +897,13 @@ describe('ADM-09 — mesure rapprochée des sources réelles', () => {
     // Tolérance : 0 octet. Justification : les deux comptent les mêmes objets (octets de données, hors métadonnées) ;
     // le registre ne compte que les réservations CONFIRMÉES et aucun envoi n'est en cours ici. Un écart révèlerait
     // un objet non facturé ou facturé à tort.
-    expect(m.valeur).toBe(g.octets);
-    expect(g.octets).toBe(attendu);
+    // Repli (tableau lisible, un chiffre décimal en kB) : arrondi de Garage, soit 50 octets au plus.
+    const tolGarage = g.exact ? 0 : 50;
+    process.stderr.write(
+      `ADM-09 stockage : enregistré ${String(m.valeur)} o, Garage ${String(g.octets)} o (exact : ${String(g.exact)})\n`,
+    );
+    expect(Math.abs(m.valeur - g.octets)).toBeLessThanOrEqual(tolGarage);
+    expect(Math.abs(g.octets - attendu)).toBeLessThanOrEqual(tolGarage);
     expect(g.objets).toBe(objets.size);
   });
 
@@ -875,7 +921,9 @@ describe('ADM-09 — mesure rapprochée des sources réelles', () => {
       return r;
     };
     for (let i = 0; i < 5; i++) expect((await faire({})).statut).toBe(200);
-    expect((await faire({ methode: 'POST', corps: randomBytes(321) })).statut).toBe(200);
+    expect(
+      (await faire({ methode: 'POST', corps: Buffer.from(randomBytes(161).toString('hex').slice(0, 321)) })).statut,
+    ).toBe(200);
     await jouerTache('organisation.suspendre');
     await reconcilierSuspensions({ ...moteur }, ctx(), org);
     await tourPlanificateur();
