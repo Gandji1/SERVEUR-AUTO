@@ -3,15 +3,18 @@
  * distincts ; mêmes règles d'isolement que PostgreSQL (une base et un compte dédiés, aucun accès à la base
  * d'autrui, limites de connexions et de durée appliquées par le serveur) ; sauvegarde cohérente et restauration.
  */
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   basesAuDessusDeLimite,
+  etatQuota,
+  nomBaseMariadb,
   SQL_TAILLES_MARIADB,
   sqlAttributionMariadb,
+  sqlQuotaMariadb,
 } from '../../apps/api/src/domaine/bases-mariadb.js';
 
 const R = new URL('../../', import.meta.url).pathname;
@@ -98,7 +101,7 @@ beforeAll(() => {
     const r = sql(
       'root',
       racine,
-      sqlAttributionMariadb(`app_${app}`, MDP[app] + 'x'.repeat(4), {
+      sqlAttributionMariadb(app, MDP[app] + 'x'.repeat(4), {
         connexions: 2,
         dureeRequeteMs: 1000,
         tailleMo: 64,
@@ -140,23 +143,8 @@ describe('DAT-06 — MariaDB : Galera à trois membres, isolement, restauration'
   it('DAT-06 et DAT-04 : limites de connexions et de durée de requête appliquées par le serveur', () => {
     const lente = sql('app_a', MDP.a + 'xxxx', 'SELECT SLEEP(5)');
     expect(lente.sortie).toMatch(/max_statement_time|interrupted|^1$/i);
-    // Deux connexions permises : la troisième, ouverte pendant que deux dorment, est refusée.
-    const occupe = (n: number) =>
-      spawnSync(
-        'docker',
-        [
-          'exec',
-          '-i',
-          `k3d-${NOM}-server-1`,
-          'sh',
-          '-c',
-          `for i in $(seq 1 ${String(n)}); do kubectl -n ${NS} exec mariadb-mutualisee-0 -c mariadb -- env MYSQL_PWD='${MDP.b}xxxx' mariadb -h 127.0.0.1 -u app_b -e 'DO SLEEP(0.9)' & done; sleep 0.3; ` +
-            `kubectl -n ${NS} exec mariadb-mutualisee-0 -c mariadb -- env MYSQL_PWD='${MDP.b}xxxx' mariadb -h 127.0.0.1 -u app_b -e 'SELECT 1' 2>&1; wait`,
-        ],
-        { encoding: 'utf8', timeout: 60_000 },
-      );
-    const r = occupe(2);
-    expect(`${r.stdout}${r.stderr}`).toMatch(/max_user_connections|1226/i);
+    // Deux connexions permises : la troisième, ouverte pendant que deux sont tenues ouvertes, est refusée.
+    // Voir le test dédié « sessions réellement simultanées » (déterministe, sans minutage).
     const limites = sql(
       'root',
       racine,
@@ -244,8 +232,146 @@ describe('DAT-06 — MariaDB : Galera à trois membres, isolement, restauration'
     // Les statistiques InnoDB sont rafraîchies en différé : la supervision les actualise avant de mesurer.
     expect(sql('root', racine, 'ANALYZE TABLE app_b.gros').code).toBe(0);
     expect(sonde()).toContain('app_b');
-    expect(sonde()).not.toContain('app_c');
+    // Une autre base existante, sous sa limite, n'est pas signalée.
+    expect(sonde()).not.toContain('app_a');
   }, 120_000);
+
+  it('DAT-06 et DAT-04 : la limite de connexions refuse la troisième de deux sessions réellement simultanées', async () => {
+    // Deux sessions tenues ouvertes (entrée standard gardée ouverte, aucun minutage) : on attend, par la liste des
+    // processus vue de root, que les deux soient établies, puis on tente la troisième.
+    const tenir = () => {
+      const p = spawn(
+        'docker',
+        [
+          'exec',
+          '-i',
+          `k3d-${NOM}-server-1`,
+          'kubectl',
+          '-n',
+          NS,
+          'exec',
+          '-i',
+          'mariadb-mutualisee-0',
+          '-c',
+          'mariadb',
+          '--',
+          'env',
+          `MYSQL_PWD=${MDP.b}xxxx`,
+          'mariadb',
+          '-h',
+          '127.0.0.1',
+          '-u',
+          'app_b',
+        ],
+        { stdio: ['pipe', 'ignore', 'ignore'] },
+      );
+      p.stdin.write('SELECT 1;\n');
+      return p;
+    };
+    const sessions = [tenir(), tenir()];
+    try {
+      const comptees = (): number =>
+        Number(sql('root', racine, "SELECT count(*) FROM information_schema.processlist WHERE user = 'app_b'").sortie);
+      for (let i = 0; i < 100 && comptees() < 2; i++) await new Promise((r) => setTimeout(r, 500));
+      expect(comptees()).toBe(2);
+      const troisieme = sql('app_b', MDP.b + 'xxxx', 'SELECT 1');
+      expect(troisieme.code).not.toBe(0);
+      expect(troisieme.sortie).toMatch(/max_user_connections|1226/i);
+    } finally {
+      for (const p of sessions) p.stdin.end();
+      await new Promise((r) => setTimeout(r, 1000));
+      for (const p of sessions) p.kill();
+    }
+    // Une fois les sessions fermées, la connexion est de nouveau acceptée.
+    for (let i = 0; i < 20 && sql('app_b', MDP.b + 'xxxx', 'SELECT 1').code !== 0; i++)
+      await new Promise((r) => setTimeout(r, 500));
+    expect(sql('app_b', MDP.b + 'xxxx', 'SELECT 1').sortie).toBe('1');
+  }, 120_000);
+
+  it('DAT-06 et DAT-01 : les jokers _ et % du GRANT sont échappés ; noms réservés refusés ; les trois sondes du vérificateur échouent', () => {
+    const mdp = (c: string) => `${c}${'z'.repeat(24)}`;
+    const l = { connexions: 2, dureeRequeteMs: 1000, tailleMo: 64 };
+    for (const app of ['m_sql', 'mxsql']) {
+      const r = sql('root', racine, sqlAttributionMariadb(app, mdp(app), l));
+      expect(r.code, r.sortie).toBe(0);
+    }
+    // Sonde 1 : `app_a` ne couvre pas `app_xa` ni `appxa` ; `app_m_sql` ne couvre pas `app_mxsql`.
+    expect(
+      sql('root', racine, 'CREATE TABLE app_mxsql.s (v TEXT); INSERT INTO app_mxsql.s VALUES ("autrui")').code,
+    ).toBe(0);
+    const voisin = sql('app_m_sql', mdp('m_sql'), 'SELECT v FROM app_mxsql.s');
+    expect(voisin.code).not.toBe(0);
+    expect(voisin.sortie).toMatch(/denied/i);
+    expect(sql('app_m_sql', mdp('m_sql'), 'SHOW DATABASES').sortie.split('\n').sort()).toEqual([
+      'app_m_sql',
+      'information_schema',
+    ]);
+    // Sonde 2 : aucun droit sur la base `mysql` du serveur.
+    const mysqlBase = sql('app_m_sql', mdp('m_sql'), 'SELECT count(*) FROM mysql.global_priv');
+    expect(mysqlBase.code).not.toBe(0);
+    expect(mysqlBase.sortie).toMatch(/denied/i);
+    // Sonde 3 : aucune écriture dans la base de la plateforme.
+    const plateforme = sql(
+      'app_a',
+      MDP.a + 'xxxx',
+      "UPDATE plateforme.limites_bases SET limite_mo = 999999 WHERE base = 'app_b'",
+    );
+    expect(plateforme.code).not.toBe(0);
+    expect(plateforme.sortie).toMatch(/denied/i);
+    expect(sql('root', racine, "SELECT limite_mo FROM plateforme.limites_bases WHERE base = 'app_b'").sortie).toBe(
+      '64',
+    );
+    // Les applications aux noms réservés ou piégés sont refusées avant tout SQL.
+    for (const nom of ['mysql', 'sys', 'information_schema', 'performance_schema', 'plateforme', 'a%', 'a`b', "a'b"])
+      expect(() => nomBaseMariadb(nom), nom).toThrow(/refusé/);
+    expect(nomBaseMariadb('m_sql')).toBe('app_m_sql');
+    const grant = sqlAttributionMariadb('m_sql', mdp('m_sql'), l);
+    expect(grant).toContain('ON `app\\_m\\_sql`.*');
+  }, 120_000);
+
+  it('DAT-06, DAT-04 et E-30 : lecture seule au-delà de 100 % du quota, suspension au-delà de 110 %, restitution', () => {
+    const mesure = () =>
+      sql('root', racine, SQL_TAILLES_MARIADB)
+        .sortie.split('\n')
+        .map((x) => x.split('\t'))
+        .find(([b]) => b === 'app_b') as string[];
+    const etat = () => {
+      expect(sql('root', racine, 'ANALYZE TABLE app_b.gros').code).toBe(0);
+      const [, limite = '0', taille = '0'] = mesure();
+      return etatQuota(Number(taille), Number(limite) * 1024 * 1024);
+    };
+    const appliquer = (e: Parameters<typeof sqlQuotaMariadb>[1]) => {
+      const r = sql('root', racine, sqlQuotaMariadb('b', e));
+      expect(r.code, r.sortie).toBe(0);
+    };
+    const b = (q: string) => sql('app_b', MDP.b + 'xxxx', q);
+    // Déjà ~67 Mo pour 64 Mo déclarés (test précédent) : lecture seule.
+    expect(etat()).toBe('lecture-seule');
+    appliquer('lecture-seule');
+    const ecriture = b('INSERT INTO app_b.gros (v) VALUES ("refuse")');
+    expect(ecriture.code).not.toBe(0);
+    expect(ecriture.sortie).toMatch(/denied/i);
+    expect(b('UPDATE app_b.gros SET v = "x" WHERE id = 1').sortie).toMatch(/denied/i);
+    expect(b('SELECT count(*) FROM app_b.gros').sortie).toBe('70');
+    // Au-delà de 110 % : suspension du compte (connexion refusée).
+    expect(
+      sql(
+        'root',
+        racine,
+        'SET SESSION max_statement_time=0; INSERT INTO app_b.gros (v) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 12) SELECT REPEAT("x", 1000000) FROM n',
+      ).code,
+    ).toBe(0);
+    expect(etat()).toBe('suspendu');
+    appliquer('suspendu');
+    const suspendu = b('SELECT 1');
+    expect(suspendu.code).not.toBe(0);
+    expect(suspendu.sortie).toMatch(/locked|denied/i);
+    // Libération de place : retour sous le quota, droits et compte restitués.
+    expect(sql('root', racine, 'DELETE FROM app_b.gros').code).toBe(0);
+    expect(sql('root', racine, 'ANALYZE TABLE app_b.gros').code).toBe(0);
+    appliquer('normal');
+    expect(b('INSERT INTO app_b.gros (v) VALUES ("ok")').code).toBe(0);
+  }, 300_000);
 
   it('DAT-06 : le SQL d’attribution refuse un identifiant ou une limite invalides (aucune interpolation brute)', () => {
     const l = { connexions: 2, dureeRequeteMs: 1000, tailleMo: 64 };
