@@ -1,7 +1,9 @@
 import { createReadStream } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { pipeline } from 'node:stream';
+import { createGunzip } from 'node:zlib';
 import type pg from 'pg';
 import { espaceDe } from './deploiement.js';
 
@@ -26,7 +28,12 @@ import { espaceDe } from './deploiement.js';
  * s'achève exactement à `début` appartient à l'intervalle précédent. Des intervalles contigus se partagent donc les mesures sans en compter une deux fois ;
  * `lireMesures` et `releveConsommation` appliquent la même règle (`DANS_INTERVALLE`).
  * Trafic : les fenêtres lues dans le journal ne se chevauchent JAMAIS (une fenêtre qui en recoupe une autre déjà
- * mesurée est refusée : les mêmes lignes seraient comptées deux fois) ; seul le rejeu EXACT d'une fenêtre est admis.
+ * mesurée est refusée : les mêmes lignes seraient comptées deux fois) ; seul le rejeu EXACT d'une fenêtre est admis
+ * (sans effet : clé unique). Limites connues : (1) la vérification est faite avant l'écriture, sans verrou propre : la
+ * collecte de fond la rend exclusive par un verrou consultatif (consommation-fond.ts), un appel manuel concurrent ne
+ * l'est pas ; (2) une fenêtre court de la fin de la précédente à « maintenant − grâce » : après une période sans
+ * aucune ligne (donc sans mesure), elle couvre aussi cette période calme, et une fenêtre qui enjambe la borne d'un
+ * intervalle de facturation est rattachée à l'intervalle où elle se termine (écart au plus d'une période de collecte).
  * NON MESURÉ (non vérifié) : volumes persistants (kubelet), stockage des bases de données, sortie réseau des pods
  * (vue de la passerelle seulement : le trafic d'un site ne passant pas par une passerelle n'est pas vu).
  */
@@ -188,12 +195,34 @@ export function analyserLigneAcces(ligne: string): LigneAcces | null {
   };
 }
 
-/** Lignes du journal d'un dossier : `acces.log` et ses fichiers de rotation (`acces-*.log`). */
-export async function* lignesDuJournal(dossier: string): AsyncGenerator<string> {
-  const fichiers = (await readdir(dossier)).filter((f) => /^acces.*\.log$/.test(f)).sort();
-  for (const f of fichiers)
-    for await (const l of createInterface({ input: createReadStream(join(dossier, f)), crlfDelay: Infinity }))
-      if (l.trim() !== '') yield l;
+/** Écart d'horloge toléré entre l'écrivain du journal et ce processus (volume partagé entre nœuds). */
+const MARGE_HORLOGE_MS = 60_000;
+
+/**
+ * Lignes du journal d'un dossier : `acces.log` et ses fichiers de rotation, en clair (`acces-*.log`) ou compressés
+ * (`acces-*.log.gz`, ce que Caddy produit à la rotation). `depuis` : un fichier dont la dernière écriture précède
+ * cet instant ne peut contenir aucune ligne de la fenêtre, il n'est pas lu (la rotation date l'archive de l'instant
+ * de la rotation, qui suit sa dernière ligne). Sans `depuis`, tous les fichiers sont lus.
+ */
+export async function* lignesDuJournal(dossier: string, depuis?: Date): AsyncGenerator<string> {
+  const fichiers = (await readdir(dossier)).filter((f) => /^acces.*\.log(\.gz)?$/.test(f)).sort();
+  for (const f of fichiers) {
+    const chemin = join(dossier, f);
+    // Un fichier purgé entre la liste et la lecture (PKI-08) n'existe plus : il n'a plus de ligne à compter.
+    let derniere: number;
+    try {
+      derniere = (await stat(chemin)).mtimeMs;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw e;
+    }
+    if (depuis !== undefined && derniere < depuis.getTime() - MARGE_HORLOGE_MS) continue;
+    // `pipeline` propage aussi une erreur de lecture du fichier au flux décompressé (rien ne reste en suspens).
+    const flux = f.endsWith('.gz')
+      ? pipeline(createReadStream(chemin), createGunzip(), () => undefined)
+      : createReadStream(chemin);
+    for await (const l of createInterface({ input: flux, crlfDelay: Infinity })) if (l.trim() !== '') yield l;
+  }
 }
 
 export interface BilanTrafic {

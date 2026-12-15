@@ -26,8 +26,8 @@ const INTERVALLE_MIN_MS = 1000;
 const INTERVALLE_MAX_MS = 86_400_000;
 
 /** Clés des verrous consultatifs (entiers 32 bits stables, propres à ces deux tâches). */
-const VERROU_SUSPENSIONS = 150_801;
-const VERROU_CONSOMMATION = 150_902;
+export const VERROU_SUSPENSIONS = 150_801;
+export const VERROU_CONSOMMATION = 150_902;
 
 export type Alerter = (message: string, champs: Record<string, unknown>) => void;
 
@@ -155,7 +155,7 @@ export async function tourConsommation(c: ConfigConsommation, alerter: Alerter):
         const fin = new Date(horloge().getTime() - (c.graceMs ?? 5000));
         const debut = (await derniereFinTrafic(c.pool)) ?? new Date(fin.getTime() - c.intervalleMs);
         if (!(debut.getTime() < fin.getTime())) return 0;
-        const b = await collecterTrafic(c.pool, lignesDuJournal(dossier), debut, fin);
+        const b = await collecterTrafic(c.pool, lignesDuJournal(dossier, debut), debut, fin);
         return b.ecrites;
       });
     }

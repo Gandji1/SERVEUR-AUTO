@@ -174,13 +174,22 @@ export async function reconcilierSuspensions(
   );
   for (const a of aRattraper.rows) {
     try {
-      await transaction(m.pool, async (c) => {
+      const faite = await transaction(m.pool, async (c) => {
+        // Le registre peut avoir changé depuis la lecture : la suspension doit être TOUJOURS ouverte (verrou pris
+        // avant celui de l'application, dans l'ordre de `reactiverApplications`). Sinon l'application resterait
+        // suspendue, rattachée à une suspension close, dans une organisation redevenue ACTIVE.
+        const ouverte = await c.query(
+          'SELECT 1 FROM suspensions_locataire WHERE id = $1 AND reactivee_le IS NULL FOR UPDATE',
+          [a.suspension],
+        );
+        if (ouverte.rowCount === 0) return false;
         const l = await c.query<LigneApp>('SELECT id, etat FROM applications WHERE id = $1 FOR UPDATE', [a.id]);
         const app = l.rows[0];
-        if (app !== undefined && (ETATS_SUSPENDABLES as readonly string[]).includes(app.etat))
-          await suspendreUne(c, x, a.suspension, app);
+        if (app === undefined || !(ETATS_SUSPENDABLES as readonly string[]).includes(app.etat)) return false;
+        await suspendreUne(c, x, a.suspension, app);
+        return true;
       });
-      rattrapees++;
+      if (faite) rattrapees++;
     } catch (e) {
       erreurs.push(e);
     }

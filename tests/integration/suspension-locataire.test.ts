@@ -12,6 +12,11 @@ import {
   demanderCreation,
   type Moteur,
 } from '../../apps/api/src/domaine/applications.js';
+import {
+  demarrerSuspensions,
+  tourSuspensions,
+  VERROU_SUSPENSIONS,
+} from '../../apps/api/src/domaine/consommation-fond.js';
 import type { ObjetKube, PorteEspaces } from '../../apps/api/src/domaine/deploiement.js';
 import { changerEtatOrganisation, creerOrganisation, type Contexte } from '../../apps/api/src/domaine/organisations.js';
 import {
@@ -512,5 +517,136 @@ describe('ADM-08 — convergence de la grappe vers le registre', () => {
 
   it('ADM-08 : seuls les états que la machine suspend sont consignés comme « état d’avant »', () => {
     expect([...ETATS_SUSPENDABLES]).toEqual(['EN_SERVICE', 'DEGRADEE', 'ARRETEE', 'DESACTIVEE']);
+  });
+});
+
+describe('ADM-08 — convergence de fond (tâche démarrée par le point d’entrée)', () => {
+  const moteurDe = (g: ReturnType<typeof grappeEnregistreuse>, porte: PorteEspaces = g.porte) => ({
+    pool,
+    grappe: porte,
+    registreInterne: REG,
+    options: { bancSansGvisor: true },
+    delaiPretMs: 2000,
+  });
+  /** Réplicas de l'application dans la grappe d'essai (une tâche de fond converge TOUS les locataires suspendus). */
+  const replicasDe = async (g: ReturnType<typeof grappeEnregistreuse>, appId: string): Promise<number | undefined> =>
+    g.replicas.get(
+      `t-${(await pool.query<{ identifiant_technique: string }>('SELECT identifiant_technique FROM applications WHERE id = $1', [appId])).rows[0]?.identifiant_technique ?? ''}`,
+    );
+  const attendre = async (condition: () => boolean, ms = 15_000): Promise<void> => {
+    const fin = Date.now() + ms;
+    while (Date.now() < fin) {
+      if (condition()) return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error('délai dépassé');
+  };
+
+  it('ADM-08 : un tour de fond arrête les instances d’un locataire suspendu (la suspension seule ne touche pas la grappe)', async () => {
+    const { org, apps } = await locataire(['EN_SERVICE']);
+    const id = apps[0]?.id ?? '';
+    const g = grappeEnregistreuse();
+    await suspendre(org);
+    expect(await replicasDe(g, id)).toBeUndefined();
+    const alertes: string[] = [];
+    expect(await tourSuspensions(moteurDe(g), (m) => alertes.push(m))).toBe(true);
+    expect(await replicasDe(g, id)).toBe(0);
+    expect(alertes).toEqual([]);
+  });
+
+  it('ADM-08 : une panne de la grappe est ALERTÉE (jamais masquée) et le tour suivant converge', async () => {
+    const { org, apps } = await locataire(['EN_SERVICE']);
+    const id = apps[0]?.id ?? '';
+    const g = grappeEnregistreuse();
+    let panne = true;
+    const porte: PorteEspaces = {
+      ...g.porte,
+      appliquer: (o) => (panne ? Promise.reject(new Error('grappe indisponible')) : g.porte.appliquer(o)),
+    };
+    await suspendre(org);
+    const alertes: { message: string; champs: Record<string, unknown> }[] = [];
+    const alerter = (message: string, champs: Record<string, unknown>): void => {
+      alertes.push({ message, champs });
+    };
+    await tourSuspensions(moteurDe(g, porte), alerter);
+    expect(alertes).toHaveLength(1);
+    expect(alertes[0]?.message).toContain('ADM-08');
+    expect(alertes[0]?.champs['echecs']).toBeGreaterThanOrEqual(1);
+    // L'alerte ne porte aucun détail de la panne (pas de fuite d'adresse ni de message d'erreur de la grappe).
+    expect(JSON.stringify(alertes[0]?.champs)).not.toContain('indisponible');
+    panne = false;
+    await tourSuspensions(moteurDe(g, porte), alerter);
+    expect(alertes).toHaveLength(1);
+    expect(await replicasDe(g, id)).toBe(0);
+  });
+
+  it('ADM-08 : un seul tour à la fois dans la plateforme — le verrou tenu par une autre instance fait sauter le tour', async () => {
+    const { org, apps } = await locataire(['EN_SERVICE']);
+    const id = apps[0]?.id ?? '';
+    const g = grappeEnregistreuse();
+    await suspendre(org);
+    const autre = await pool.connect();
+    try {
+      await autre.query('SELECT pg_advisory_lock($1)', [VERROU_SUSPENSIONS]);
+      expect(await tourSuspensions(moteurDe(g), () => undefined)).toBe(false);
+      expect(g.appels).toEqual([]);
+    } finally {
+      await autre.query('SELECT pg_advisory_unlock($1)', [VERROU_SUSPENSIONS]);
+      autre.release();
+    }
+    expect(await tourSuspensions(moteurDe(g), () => undefined)).toBe(true);
+    expect(await replicasDe(g, id)).toBe(0);
+  });
+
+  it('ADM-08 : la minuterie converge d’elle-même, puis l’arrêt attend le tour en cours et ne laisse plus rien tourner', async () => {
+    const { org, apps } = await locataire(['EN_SERVICE']);
+    const id = apps[0]?.id ?? '';
+    const g = grappeEnregistreuse();
+    await suspendre(org);
+    const arreter = demarrerSuspensions(moteurDe(g), () => undefined, 1000);
+    await attendre(() => g.appels.length > 0);
+    await arreter();
+    expect(await replicasDe(g, id)).toBe(0);
+    // Après l'arrêt, un nouveau locataire suspendu n'est plus rattrapé par cette minuterie.
+    const autre = await locataire(['EN_SERVICE']);
+    await suspendre(autre.org);
+    const avant = g.appels.length;
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(g.appels.length).toBe(avant);
+    expect(await replicasDe(g, autre.apps[0]?.id ?? '')).toBeUndefined();
+  });
+
+  it('ADM-08 : un intervalle hors bornes est refusé au démarrage (échec fermé)', () => {
+    const g = grappeEnregistreuse();
+    expect(() => demarrerSuspensions(moteurDe(g), () => undefined, 10)).toThrow(/intervalle invalide/);
+    expect(() => demarrerSuspensions(moteurDe(g), () => undefined, Number.NaN)).toThrow(/intervalle invalide/);
+    expect(() => demarrerSuspensions(moteurDe(g), () => undefined, 90_000_000)).toThrow(/intervalle invalide/);
+  });
+
+  it('ADM-08 : le rattrapage ne suspend pas une application dont la suspension a été close entre-temps (course avec la réactivation)', async () => {
+    const { org, apps } = await locataire(['EN_SERVICE']);
+    const a = apps[0];
+    if (a === undefined) throw new Error('application absente');
+    await transaction(pool, (c) => changerEtatApplication(c, ctx(), a.id, 'mettre_a_jour'));
+    await suspendre(org);
+    await transaction(pool, (c) => changerEtatApplication(c, ctx(), a.id, 'terminer'));
+    expect(await etatApp(a.id)).toBe('EN_SERVICE');
+    // La réactivation est en cours (non validée) : le rattrapage lit encore une suspension ouverte.
+    const c = await pool.connect();
+    const g = grappeEnregistreuse();
+    try {
+      await c.query('BEGIN');
+      await changerEtatOrganisation(c, ctx(), org, 'ACTIVE');
+      await reactiverApplications(c, ctx(), org);
+      const tour = reconcilierSuspensions(moteurDe(g), ctx(), org);
+      await new Promise((r) => setTimeout(r, 500));
+      await c.query('COMMIT');
+      expect(await tour).toMatchObject({ rattrapees: 0, arretees: 0 });
+    } finally {
+      c.release();
+    }
+    expect(await etatOrg(org)).toBe('ACTIVE');
+    expect(await etatApp(a.id)).toBe('EN_SERVICE');
+    expect(g.replicas.size).toBe(0);
   });
 });
