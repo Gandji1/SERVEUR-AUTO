@@ -404,14 +404,11 @@ export async function purgerReservationsAbandonnees(
 ): Promise<{ readonly reservation: string; readonly cle: string }[]> {
   const purgees = await registre.purgerExpirees(maintenant);
   for (const p of purgees) {
-    // Un objet resté en quarantaine ne sera jamais servi ; son effacement échoué se rattrape par la règle de cycle de vie.
-    await quarantaine(p)
-      .supprimer(cleQuarantaineDe(p.id))
-      .catch(() => undefined);
+    // Un objet resté en quarantaine ne sera jamais servi ; son effacement échoué (ou un dépôt introuvable : application
+    // non provisionnée) se rattrape par la règle de cycle de vie et ne bloque pas les autres réservations du tour.
+    await (async () => quarantaine(p).supprimer(cleQuarantaineDe(p.id)))().catch(() => undefined);
     // Publication laissée par une promotion interrompue avant sa confirmation : jamais servie, effacée aussi.
-    await servi?.(p)
-      .supprimer(clePublicationDe(p.id))
-      .catch(() => undefined);
+    if (servi !== undefined) await (async () => servi(p).supprimer(clePublicationDe(p.id)))().catch(() => undefined);
     journal?.({ evenement: 'ENVOI_ABANDONNE', reservation: p.id, cle: p.cle, motif: 'ECHEANCE' });
   }
   return purgees.map((p) => ({ reservation: p.id, cle: p.cle }));

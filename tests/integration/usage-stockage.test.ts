@@ -366,6 +366,26 @@ describe('DAT-11 et DAT-12 — promotion liée à la réservation, idempotente, 
     expect(await registre.lierUpload('00000000-0000-7000-8000-000000000000', 'u1')).toBeNull();
   });
 
+  it('DAT-12 : une application non provisionnée (dépôt introuvable) ne bloque pas le nettoyage des autres réservations du tour de purge', async () => {
+    const t = await locataire();
+    const q = depot();
+    const t0 = new Date('2026-12-14T10:00:00Z');
+    const a = await envoi(t, 'm/p1.png', 100, { maintenant: t0, echeanceMs: 1000, application: 'app-inconnue' });
+    const b = await envoi(t, 'm/p2.png', 100, { maintenant: t0, echeanceMs: 1000 });
+    q.m.set(b.cleQuarantaine, PNG(100));
+    const purgees = await purgerReservationsAbandonnees(
+      registre,
+      (r) => {
+        if (r.application === 'app-inconnue') throw new Error('stockage des médias non provisionné');
+        return q;
+      },
+      new Date(t0.getTime() + 5000),
+    );
+    expect(purgees.map((x) => x.reservation).sort()).toEqual([a.reservation, b.reservation].sort());
+    expect(q.m.size, 'la quarantaine de la seconde n’a pas été vidée').toBe(0);
+    expect(await usage(t)).toBe(0);
+  });
+
   it('DAT-12 : le tour de purge ne lève jamais — une panne du registre part en alerte, le tour suivant réessaie', async () => {
     const alertes: string[] = [];
     const casse = Object.create(registre, {
