@@ -56,10 +56,7 @@ export interface OutilsServeur {
     req: Requete,
     operation: string,
     corps: unknown,
-    travail: (
-      c: Client,
-      x: Contexte & { plateforme: PrincipalPlateforme },
-    ) => Promise<{ statut: number; reponse: T }>,
+    travail: (c: Client, x: Contexte & { plateforme: PrincipalPlateforme }) => Promise<{ statut: number; reponse: T }>,
   ) => Promise<{ statut: number; reponse: T; rejoue: boolean }>;
   readonly envoyer: (
     rep: FastifyReply,
@@ -70,14 +67,7 @@ export interface OutilsServeur {
 }
 
 export type EvenementChangement =
-  | 'ouvrir_essai'
-  | 'echouer_essai'
-  | 'approuver'
-  | 'refuser'
-  | 'declencher'
-  | 'terminer'
-  | 'revenir'
-  | 'annuler';
+  'ouvrir_essai' | 'echouer_essai' | 'approuver' | 'refuser' | 'declencher' | 'terminer' | 'revenir' | 'annuler';
 /** Événements dont le motif est obligatoire (une décision négative ou un retour se justifient). */
 export const MOTIF_REQUIS: readonly EvenementChangement[] = ['echouer_essai', 'refuser', 'revenir', 'annuler'];
 
@@ -139,7 +129,15 @@ export function creerControleurChangements(o: OutilsServeur): new (config: Confi
         etat: typeof d.filtre['etat'] === 'string' ? d.filtre['etat'] : null,
         limite: d.limite + 1,
       });
-      return construirePage(l, d, this.config.curseurs, principal, 'listerChangements:id', (v) => [v.id], vueChangement);
+      return construirePage(
+        l,
+        d,
+        this.config.curseurs,
+        principal,
+        'listerChangements:id',
+        (v) => [v.id],
+        vueChangement,
+      );
     }
 
     @Get('changes/:changementId')

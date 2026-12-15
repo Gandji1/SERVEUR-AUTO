@@ -46,6 +46,7 @@ champ `sessions` du manifeste ; délais de la charte JUR-01 ; constructeur Git d
 SEC-11 : le MOA a délégué le choix (retour à Kyverno), ratification attendue.
 DNS-18 (d), sous-domaines : tout sous-domaine `xn--` est refusé sous une extension alignée (homographes punycode), ce qui peut
 restreindre des IDN légitimes — à valider par le MOA ; la grammaire d'étiquette (2 à 63 car., ni `--`, une lettre) y est aussi appliquée.
+T2-14 (c5) : la session du compte de secours (SEC-07) est refusée sur les routes d'écriture des changements et pour l'approbation (pas de second facteur OIDC, ENG-10) — à confirmer par le MOA ; la preuve de pré-production reste saisie par l'appelant (voir docs/securite/changements.md).
 
 ## Procédure d'intégration
 EDMOND pousse `edmond/<ticket>` avec rapport en tête du dernier message de commit. Le PRINCIPAL fusionne, rejoue portes
