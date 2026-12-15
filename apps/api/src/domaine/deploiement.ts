@@ -82,7 +82,7 @@ export function objetsEspace(modele: string, id: string): ObjetKube[] {
 export interface OptionsCharge {
   /** Drapeau explicite : le banc n'a pas de nœud gVisor. Absent, le code est non vérifié et sous gVisor (APP-14). */
   readonly bancSansGvisor?: boolean;
-  readonly espaceBase?: Readonly<Record<string, { espace: string; port: number }>>;
+  readonly espaceBase?: Readonly<Record<string, BaseAccessible>>;
   /** Nombre d'instances voulu ; 0 pour une application arrêtée. Par défaut : celui de la classe (CLU-16). */
   readonly instances?: number;
   /** Délai de progression de Kubernetes (progressDeadlineSeconds) ; 120 s par défaut. */
@@ -90,9 +90,16 @@ export interface OptionsCharge {
   /** Horodatage d'un redémarrage demandé : change le gabarit du pod, donc relance les instances une à une. */
   readonly redemarrage?: string;
 }
-export const BASES_PAR_DEFAUT: Readonly<Record<string, { espace: string; port: number }>> = {
-  postgresql: { espace: 'donnees', port: 5432 },
-  mariadb: { espace: 'souverain-donnees', port: 3306 },
+/** Où une application joint sa base : espace, port, ET les pods qui l'exposent (APP-12 : jamais tout l'espace). */
+export interface BaseAccessible {
+  readonly espace: string;
+  readonly port: number;
+  /** Étiquettes des SEULS pods joignables : le mutualiseur de connexions, ou les membres de la grappe MariaDB. */
+  readonly pods: Readonly<Record<string, string>>;
+}
+export const BASES_PAR_DEFAUT: Readonly<Record<string, BaseAccessible>> = {
+  postgresql: { espace: 'donnees', port: 5432, pods: { 'cnpg.io/poolerName': 'pg-mutualisee-1-pooler-rw' } },
+  mariadb: { espace: 'souverain-donnees', port: 3306, pods: { 'app.kubernetes.io/instance': 'mariadb-mutualisee' } },
 };
 const DELAI_PROGRESSION_DEFAUT_S = 120;
 const DEBIT_PAR_DEFAUT_MBPS = 10;
@@ -213,7 +220,13 @@ export function objetsCharge(id: string, m: Manifeste, image: string, o: Options
         policyTypes: ['Egress'],
         egress: [
           {
-            to: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': base.espace } } }],
+            // Espace ET pods : sans podSelector, la règle ouvrirait le port à tout l'espace de données.
+            to: [
+              {
+                namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': base.espace } },
+                podSelector: { matchLabels: { ...base.pods } },
+              },
+            ],
             ports: [{ protocol: 'TCP', port: base.port }],
           },
         ],
