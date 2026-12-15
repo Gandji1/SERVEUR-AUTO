@@ -1,4 +1,5 @@
 import application from '../machines/application.json' with { type: 'json' };
+import changement from '../machines/changement.json' with { type: 'json' };
 import noeud from '../machines/noeud.json' with { type: 'json' };
 import nom from '../machines/nom.json' with { type: 'json' };
 import organisation from '../machines/organisation.json' with { type: 'json' };
@@ -30,14 +31,16 @@ export type Resultat =
   | { readonly ok: true; readonly etat: string; readonly transition: Transition }
   | { readonly ok: false; readonly code: 'ETAT_INCONNU' | 'TRANSITION_INTERDITE'; readonly detail: string };
 
-export const MACHINES: Readonly<Record<'nom' | 'application' | 'noeud' | 'organisation' | 'tache', DefinitionMachine>> =
-  {
-    nom,
-    application,
-    noeud,
-    organisation,
-    tache,
-  };
+export const MACHINES: Readonly<
+  Record<'nom' | 'application' | 'noeud' | 'organisation' | 'tache' | 'changement', DefinitionMachine>
+> = {
+  nom,
+  application,
+  noeud,
+  organisation,
+  tache,
+  changement,
+};
 
 export function appliquer(def: DefinitionMachine, etat: string, evenement: string): Resultat {
   if (!Object.hasOwn(def.etats, etat)) {

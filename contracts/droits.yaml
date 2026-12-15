@@ -204,6 +204,25 @@ actions:
     operateur: globale
   changement.approuver:
     super_administrateur: { portee: globale, conditions: [approbation_distincte] }
+  # EXP-06 : un changement urgent, ou à risque élevé ou critique, exige une approbation RENFORCÉE : deux
+  # super-administrateurs distincts l'un de l'autre et du demandeur (la base l'impose).
+  changement.approuver_renforce:
+    super_administrateur: { portee: globale, conditions: [double_approbation] }
+  # EXP-05, EXP-06 : demande et suivi ; passage en pré-production ; déclenchement et gel (décisions humaines, ENG-10).
+  changement.demander:
+    super_administrateur: globale
+    operateur: globale
+  changement.lire:
+    super_administrateur: globale
+    operateur: globale
+    auditeur: globale
+  changement.preproduction:
+    super_administrateur: globale
+    operateur: globale
+  changement.declencher:
+    super_administrateur: globale
+  gel.declarer:
+    super_administrateur: globale
   derogation.approuver:
     super_administrateur: { portee: globale, conditions: [approbation_distincte] }
 
