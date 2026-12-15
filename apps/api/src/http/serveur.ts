@@ -1898,19 +1898,18 @@ class ControleurMedias {
       };
     });
     const res = await m.registre.lire(r.reponse.reservation);
-    const ouverte = res?.etat === 'RESERVEE' && res.type !== null;
     void rep.code(r.statut);
     if (r.rejoue) void rep.header('idempotent-replayed', 'true');
-    if (!ouverte) return r.reponse;
+    if (res?.etat !== 'RESERVEE' || res.type === null) return r.reponse;
     const fractionne = r.reponse.fractionne;
     return {
       ...r.reponse,
-      ...(fractionne === undefined ? { url: urlEnvoiUnique(acces, res.id, res.type ?? '', res.octets) } : {}),
+      ...(fractionne === undefined ? { url: urlEnvoiUnique(acces, res.id, res.type, res.octets) } : {}),
       ...(fractionne !== undefined
         ? {
             fractionne: {
               ...fractionne,
-              ouverture: urlsFractionnees(acces, res.id, res.type ?? '', res.octets).ouverture,
+              ouverture: urlsFractionnees(acces, res.id, res.type, res.octets).ouverture,
             },
           }
         : {}),

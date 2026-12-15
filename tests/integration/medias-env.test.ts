@@ -60,7 +60,7 @@ describe('DAT-12 — configuration des médias lue de l’environnement (fail-cl
     const f = fichierCles(['app-a']);
     const complete = envMedias(f);
     for (const nom of Object.keys(complete).filter((k) => k !== 'SOUVERAIN_MEDIAS_S3_PUBLIQUE')) {
-      const { [nom]: _retiree, ...reste } = complete;
+      const reste = Object.fromEntries(Object.entries(complete).filter(([k]) => k !== nom));
       expect(() => mediasDeLEnvironnement(reste, base.pool), nom).toThrow(nom);
     }
     expect(() => mediasDeLEnvironnement(envMedias(f, { SOUVERAIN_MEDIAS_CLAMD: 'sans-port' }), base.pool)).toThrow(

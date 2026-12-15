@@ -410,7 +410,11 @@ paths:
                     type: object
                     required: [taillePartie, nombreParties]
                     properties:
-                      ouverture: { type: string, description: URL d'ouverture de l'envoi (absente si la réservation n'est plus ouverte). }
+                      ouverture:
+                        {
+                          type: string,
+                          description: URL d'ouverture de l'envoi (absente si la réservation n'est plus ouverte).,
+                        }
                       taillePartie: { type: integer }
                       nombreParties: { type: integer }
         '404': { $ref: '#/components/responses/Probleme' }

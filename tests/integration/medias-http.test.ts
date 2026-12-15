@@ -276,16 +276,28 @@ describe('DAT-10, DAT-11, DAT-12 — routes HTTP des médias (serveur réel)', (
     const a = await creerApplication(b, l);
     const route = `/api/v1/applications/${a.id}/media/uploads`;
     const corps = { cle: 'media/idem.png', type: 'image/png', taille: 3000 };
-    const premier = await requete(b.serveur, 'POST', route, { jeton: l.jeton, corps, cle: '0190a1b2-0000-7000-8000-000000000001' });
+    const premier = await requete(b.serveur, 'POST', route, {
+      jeton: l.jeton,
+      corps,
+      cle: '0190a1b2-0000-7000-8000-000000000001',
+    });
     expect(premier.statut, JSON.stringify(premier.corps)).toBe(201);
-    const rejeu = await requete(b.serveur, 'POST', route, { jeton: l.jeton, corps, cle: '0190a1b2-0000-7000-8000-000000000001' });
+    const rejeu = await requete(b.serveur, 'POST', route, {
+      jeton: l.jeton,
+      corps,
+      cle: '0190a1b2-0000-7000-8000-000000000001',
+    });
     expect(rejeu.statut, JSON.stringify(rejeu.corps)).toBe(201);
     expect(rejeu.entetes['idempotent-replayed']).toBe('true');
     expect(rejeu.corps['reservation']).toBe(premier.corps['reservation']);
     expect(String(rejeu.corps['url'])).toContain(`/q-${a.technique}/q/${String(premier.corps['reservation'])}`);
     expect(await usage(l.organisationId), 'le rejeu a doublé le quota').toBe(3000);
     // Une autre clé d'idempotence est bien une autre demande.
-    const autre = await requete(b.serveur, 'POST', route, { jeton: l.jeton, corps, cle: '0190a1b2-0000-7000-8000-000000000002' });
+    const autre = await requete(b.serveur, 'POST', route, {
+      jeton: l.jeton,
+      corps,
+      cle: '0190a1b2-0000-7000-8000-000000000002',
+    });
     expect(autre.corps['reservation']).not.toBe(premier.corps['reservation']);
     expect(await usage(l.organisationId)).toBe(6000);
   });

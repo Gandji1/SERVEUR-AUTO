@@ -385,7 +385,7 @@ async function publier(
   if (octets === null) return;
   const courante = await d.registre.lireConfirmee(res.locataire, res.application, res.cle);
   if (courante?.id === res.id && res.type !== null && TYPES.has(res.type))
-    await d.servi.deposer(res.cle, octets, res.type as TypeMedia);
+    await d.servi.deposer(res.cle, octets, res.type);
   await d.servi.supprimer(cleP);
 }
 
