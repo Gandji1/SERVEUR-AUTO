@@ -1,0 +1,14 @@
+# SEC-04 : alerte sur dépassement d'un délai de correctif (72 h exploitée critique, 7 j critique, 30 j élevée, mensuel).
+# Métriques produites par delais_correctifs.py (--metriques). Fichier hors du dossier de règles de T3-05 : à charger
+# par la supervision au déploiement (non vérifié : le déploiement réel n'est pas fait ici).
+groups:
+  - name: correctifs
+    rules:
+      - alert: CorrectifEnRetard
+        expr: souverain_correctif_depassement == 1
+        labels: { severity: haute }
+        annotations:
+          resume: 'Faille {{ $labels.id }} ({{ $labels.paquet }}) non corrigée dans le délai « {{ $labels.classe }} ».'
+          ressource: '{{ $labels.paquet }}'
+          cause_probable: 'Correctif non appliqué dans le délai du TDR (SEC-04) : correctif indisponible, fenêtre manquée ou analyse non traitée.'
+          procedure: 'Appliquer le correctif puis relancer l’analyse ; à défaut, dérogation datée et motivée dans osv-scanner.toml (SEC-05).'
