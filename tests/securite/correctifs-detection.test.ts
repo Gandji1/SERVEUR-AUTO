@@ -111,6 +111,15 @@ describe('SEC-04 — délais de correctifs mesurés sur les données réelles du
     expect(calculer(elevee, '2026-12-31T00:00:01Z').lignes[0]?.depassement).toBe(true);
   });
 
+  it('SEC-04 : bornes de score — 9,0 est critique, 8,9 élevée ; 7,0 est élevée, 6,9 mensuelle', () => {
+    const pub = '2026-12-01T00:00:00Z';
+    const classe = (s: string): unknown => calculer(osvSynthetique(s, pub), '2026-12-02T00:00:00Z').lignes[0]?.classe;
+    expect(classe('9.0')).toBe('7j');
+    expect(classe('8.9')).toBe('30j');
+    expect(classe('7.0')).toBe('30j');
+    expect(classe('6.9')).toBe('mensuel');
+  });
+
   it('SEC-04 : une faille corrigée à temps n’est pas en dépassement ; corrigée trop tard, elle l’est (délai mesuré à la date d’application)', () => {
     const f = osvSynthetique('9.8', '2026-12-01T00:00:00Z');
     const reg = (d: string): string => {
