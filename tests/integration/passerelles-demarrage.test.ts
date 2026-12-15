@@ -99,7 +99,7 @@ describe('SEC-10 / PKI-07 / DNS-18 — demarrer() lance le planificateur sur le 
         donnees: {},
         correlation: 'essai',
       });
-      for (const nom of ['nete', 'bni']) {
+      for (const nom of ['nete', 'orga', 'bni']) {
         const e = (
           await c.query<{ id: string }>('INSERT INTO extensions (nom, cree_par) VALUES ($1, $2) RETURNING id', [nom, u])
         ).rows[0]?.id as string;
@@ -116,6 +116,7 @@ describe('SEC-10 / PKI-07 / DNS-18 — demarrer() lance le planificateur sur le 
     for (const [nom, amont] of [
       ['boutique.bni', '10.42.0.7:8080'],
       ['paiement.nete', '10.42.0.8:8080'],
+      ['compte.orga', '10.42.0.9:8080'],
     ])
       await base.pool.query("INSERT INTO routes_passerelle (nom, region, amont) VALUES ($1, 'region-b', $2)", [
         nom,
@@ -153,6 +154,7 @@ describe('SEC-10 / PKI-07 / DNS-18 — demarrer() lance le planificateur sur le 
     );
     expect(recu).toContain('boutique.bni {');
     expect(recu).toContain('paiement.nete {');
+    expect(recu).toContain('compte.orga {');
     expect(recu).toContain(`dir ${CA}`);
   }, 90_000);
 
@@ -161,6 +163,7 @@ describe('SEC-10 / PKI-07 / DNS-18 — demarrer() lance le planificateur sur le 
     const recu = await lancer({ SOUVERAIN_PASSERELLES_CONFIG: c.SOUVERAIN_PASSERELLES_CONFIG }, c.sortie);
     expect(recu).toContain('boutique.bni {');
     expect(recu).not.toContain('paiement.nete');
+    expect(recu).not.toContain('compte.orga');
   }, 90_000);
 
   it('SEC-10 : sans configuration, en dev, aucune passerelle n’est pilotée (aucun tour)', async () => {
