@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { isIP } from 'node:net';
 /**
  * Point d'entrée du plan de contrôle. Configuration par variables d'environnement uniquement (aucun secret dans
@@ -207,6 +207,8 @@ export function consommationDeLEnvironnement(
     throw new Error('SOUVERAIN_CONSOMMATION_INTERVALLE_S : entier entre 5 et 86400');
   const avecJournal = journal !== undefined && journal !== '';
   const avecGrappe = hote !== undefined && hote !== '';
+  if (avecJournal && !statSync(journal, { throwIfNoEntry: false })?.isDirectory())
+    throw new Error('SOUVERAIN_CONSOMMATION_JOURNAL : dossier du journal d’accès introuvable');
   if (!avecJournal && !avecGrappe) return undefined;
   return {
     pool,
