@@ -44,6 +44,8 @@ Module `caddy-ratelimit` ; stockage de certificats partagé entre passerelles ; 
 PKI-03 (DNS-01 du TDR contre http-01 d'E-18) ; politique du cache partagé (instance dédiée ou `noeviction`) ;
 champ `sessions` du manifeste ; délais de la charte JUR-01 ; constructeur Git d'APP-03 ; valeur de péremption de la base de failles hors ligne.
 SEC-11 : le MOA a délégué le choix (retour à Kyverno), ratification attendue.
+DNS-18 (d), sous-domaines : tout sous-domaine `xn--` est refusé sous une extension alignée (homographes punycode), ce qui peut
+restreindre des IDN légitimes — à valider par le MOA ; la grammaire d'étiquette (2 à 63 car., ni `--`, une lettre) y est aussi appliquée.
 
 ## Procédure d'intégration
 EDMOND pousse `edmond/<ticket>` avec rapport en tête du dernier message de commit. Le PRINCIPAL fusionne, rejoue portes

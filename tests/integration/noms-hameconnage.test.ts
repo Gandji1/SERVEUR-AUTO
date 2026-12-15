@@ -162,6 +162,47 @@ describe('T2-03 — extensions alignées', () => {
     ).resolves.toBeTruthy();
   });
 
+  it('DNS-18 d : un sous-domaine sous une extension alignée suit la grammaire du second niveau (homographe punycode, a--b, x, 64 car.)', async () => {
+    const nom = await transaction(pool, (c) => reserver(c, ctx(), `gram${suffixe()}`, alignee));
+    await transaction(pool, (c) => attribuer(c, ctx(), nom.id, titulaireId));
+    const ajouter = (n: string, sousDomaine: string) =>
+      transaction(pool, (c) =>
+        ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n, sousDomaine, type: 'A', valeur: '41.79.1.2' }, PLAGES),
+      );
+    for (const sd of ['xn--pypal-4ve', 'www.xn--pypal-4ve', 'a--b', 'x', 'www.x', 'a'.repeat(64), '12'])
+      await expect(ajouter(nom.id, sd), sd).rejects.toMatchObject({ code: 'LABEL_INVALID', statut: 422 });
+    // Les mêmes valeurs au second niveau sont refusées de la même façon (cohérence).
+    for (const e of ['xn--pypal-4ve', 'a--b', 'x'])
+      await expect(
+        transaction(pool, (c) => reserver(c, ctx(), e, alignee)),
+        e,
+      ).rejects.toMatchObject({
+        code: 'LABEL_INVALID',
+      });
+    expect(
+      (await pool.query('SELECT 1 FROM enregistrements_dns WHERE nom_id = $1', [nom.id])).rowCount,
+      'aucun enregistrement refusé n’est écrit',
+    ).toBe(0);
+    // Témoins valides : 63 caractères, tiret simple, étiquette de service avec « _ ».
+    await expect(ajouter(nom.id, 'a'.repeat(63))).resolves.toBeTruthy();
+    await expect(ajouter(nom.id, 'boutique-ci')).resolves.toBeTruthy();
+    await expect(
+      transaction(pool, (c) =>
+        ajouterEnregistrement(
+          c,
+          ctx(),
+          titulaireId,
+          { nomId: nom.id, sousDomaine: '_dmarc', type: 'TXT', valeur: 'v=DMARC1; p=none' },
+          PLAGES,
+        ),
+      ),
+    ).resolves.toBeTruthy();
+    // Extension NON alignée : aucune régression, la grammaire de sous-domaine reste celle de la base.
+    const l = await transaction(pool, (c) => reserver(c, ctx(), `libre${suffixe()}`, libre));
+    await transaction(pool, (c) => attribuer(c, ctx(), l.id, titulaireId));
+    for (const sd of ['xn--pypal-4ve', 'a--b', 'x']) await expect(ajouter(l.id, sd), sd).resolves.toBeTruthy();
+  });
+
   it('DNS-18 a : une étiquette notoire, proche ou confusable est refusée (422) dans une extension alignée', async () => {
     for (const e of ['paypal', 'paypa1', 'rnicrosoft', 'gooogle', 'pay-pal']) {
       const err = await transaction(pool, (c) => reserver(c, ctx(), e, alignee)).catch((x: unknown) => x);

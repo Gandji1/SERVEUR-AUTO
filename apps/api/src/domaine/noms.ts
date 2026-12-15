@@ -706,8 +706,11 @@ async function controlerSousDomaineAligne(c: Client, n: Nom, sousDomaine: string
   if (sousDomaine === '' || !(await extensionAlignee(c, n.extension_id))) return [];
   const notoires = await listerNotoires(c);
   const contenus = new Set<string>();
-  for (const brute of sousDomaine.split('.')) {
-    const label = brute.replaceAll('_', '-').replace(/^-+/, '');
+  const etiquettes = sousDomaine.split('.').map((brute) => ({
+    brute,
+    label: brute.replaceAll('_', '-').replace(/^-+/, ''),
+  }));
+  for (const { brute, label } of etiquettes) {
     const t = controlerEtiquetteTrompeuse(label, notoires);
     if (t !== null)
       throw new ErreurMetier(
@@ -716,6 +719,16 @@ async function controlerSousDomaineAligne(c: Client, n: Nom, sousDomaine: string
         `sous-domaine refusé : ${brute} — ${MESSAGES_REFUS_TROMPEUR[t.refus]} (${t.notoire})`,
       );
     for (const k of nomsNotoiresContenus(label, notoires)) contenus.add(k);
+  }
+  // DNS-18 (d) : même grammaire qu'au second niveau (E-21 §1 : 2 à 63 caractères, ni « -- », une lettre au moins),
+  // sans quoi `xn--pypal-4ve`, `a--b` ou `x` passeraient en sous-domaine alors que le nom de second niveau est refusé.
+  // Homographes punycode : tout `xn--` est refusé (peut restreindre des IDN légitimes : à valider par le MOA,
+  // docs/suivi/coordination.md).
+  for (const { brute, label } of etiquettes) {
+    if (brute.toLowerCase().startsWith('xn--'))
+      throw new ErreurMetier('LABEL_INVALID', 422, `sous-domaine refusé : ${brute} — étiquette punycode (xn--)`);
+    const refus = controlerEtiquette(label);
+    if (refus !== null) throw new ErreurMetier('LABEL_INVALID', 422, `sous-domaine refusé : ${brute} — ${refus}`);
   }
   return [...contenus].sort();
 }

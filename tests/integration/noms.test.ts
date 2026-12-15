@@ -1323,6 +1323,45 @@ describe('T2-01 — corrections : transfert expiré ou refusé, région, verrous
     expect(apres.echeance?.getTime()).toBe(origine.getTime());
   });
 
+  it('DNS-07 : la base refuse un changement de titulaire sans génération ni transfert prouvé (sonde directe), et admet le transfert normal', async () => {
+    const x = await orgReceveuse();
+    const n = await nomActif();
+    const titulaireDe = async (id: string): Promise<string | undefined> =>
+      (await pool.query<{ titulaire_id: string }>('SELECT titulaire_id FROM noms WHERE id = $1', [id])).rows[0]
+        ?.titulaire_id;
+    // Sonde 1 : UPDATE direct du rôle applicatif, ni génération ni transfert.
+    await expect(pool.query('UPDATE noms SET titulaire_id = $2 WHERE id = $1', [n.id, x])).rejects.toThrow(
+      /sans génération incrémentée/,
+    );
+    // Sonde 2 : génération incrémentée mais aucun transfert correspondant.
+    await expect(
+      pool.query('UPDATE noms SET titulaire_id = $2, generation = generation + 1 WHERE id = $1', [n.id, x]),
+    ).rejects.toThrow(/sans transfert accepté ou acte d.office/);
+    // Sonde 3 : transfert DEMANDE (non accepté) ou à une autre partie : ne prouve rien.
+    const autre = await orgReceveuse();
+    const t = await transaction(pool, (c) => demanderTransfert(c, ctx(), n.id, titulaireId, x));
+    await expect(
+      pool.query('UPDATE noms SET titulaire_id = $2, generation = generation + 1 WHERE id = $1', [n.id, x]),
+    ).rejects.toThrow(/sans transfert accepté/);
+    expect(await titulaireDe(n.id)).toBe(titulaireId);
+    // Transfert normal (code applicatif) : accepté, génération incrémentée.
+    const apres = await transaction(pool, (c) => accepterTransfert(c, ctx(), t, x));
+    expect(apres.titulaire_id).toBe(x);
+    expect(apres.generation).toBe(2);
+    // Une preuve ANTÉRIEURE (transaction passée) ne sert pas à un nouveau déplacement vers `autre` ni vers `x`.
+    await expect(
+      pool.query('UPDATE noms SET titulaire_id = $2, generation = generation + 1 WHERE id = $1', [n.id, autre]),
+    ).rejects.toThrow(/sans transfert accepté/);
+    // Acte d'office normal : admis.
+    const d = await transaction(pool, (c) =>
+      transfererDOffice(c, ctx(), n.id, autre, 'décision de justice du 2026-12-02', 'super_administrateur'),
+    );
+    expect(d.titulaire_id).toBe(autre);
+    expect(d.generation).toBe(3);
+    // La probe ne change rien au reste : écriture sans changement de titulaire (version) toujours admise.
+    await expect(pool.query('UPDATE noms SET version = version + 1 WHERE id = $1', [n.id])).resolves.toBeTruthy();
+  });
+
   /** Tables du registre déduites du CATALOGUE : toutes celles qui portent le déclencheur de région. */
   const tablesRegion = async (): Promise<string[]> =>
     (
