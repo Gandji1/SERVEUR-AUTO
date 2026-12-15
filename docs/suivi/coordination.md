@@ -44,6 +44,9 @@ Module `caddy-ratelimit` ; stockage de certificats partagé entre passerelles ; 
 PKI-03 (DNS-01 du TDR contre http-01 d'E-18) ; politique du cache partagé (instance dédiée ou `noeviction`) ;
 champ `sessions` du manifeste ; délais de la charte JUR-01 ; constructeur Git d'APP-03 ; valeur de péremption de la base de failles hors ligne.
 SEC-11 : le MOA a délégué le choix (retour à Kyverno), ratification attendue.
+SEC-10 : plafond de durée des dérogations du pare-feu (`parametres_derogation.duree_max_secondes`, migration 0040) : aucune
+valeur par défaut, aucune source du TDR ni des errata ne la fixe ; tant que le MOA ne l'a pas posée (propriétaire des tables),
+toute approbation est refusée (échec fermé voulu). Voir infra/passerelle/README.md.
 DNS-18 (d), sous-domaines : tout sous-domaine `xn--` est refusé sous une extension alignée (homographes punycode), ce qui peut
 restreindre des IDN légitimes — à valider par le MOA ; la grammaire d'étiquette (2 à 63 car., ni `--`, une lettre) y est aussi appliquée.
 
