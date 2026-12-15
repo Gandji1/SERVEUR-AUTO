@@ -327,6 +327,43 @@ describe('SEC-10 — dérogations : approbation réelle, horodatage par la base'
     await proprietaire.query("DELETE FROM routes_passerelle WHERE nom = 'neuve.bni'");
   });
 
+  it('PKI-07 : le rôle applicatif insère toujours la route d’un site statique (hote_amont, statique) et celle d’une application (application_id), requêtes de applications.ts ; en_ligne_le et niveau_crs lui restent interdits', async () => {
+    // Même requête que le publieur de sites statiques (T2-13) : régression de 0040 corrigée par 0044.
+    const sql = `INSERT INTO routes_passerelle (nom, region, amont, hote_amont, statique, websocket, actif)
+           VALUES ($1, $2, $3, $4, true, false, true)
+         ON CONFLICT (nom) DO UPDATE SET amont = $3, hote_amont = $4, statique = true, actif = true, version = routes_passerelle.version + 1
+           WHERE NOT routes_passerelle.actif`;
+    await pool.query(sql, ['statique.bni', 'region-b', '10.0.0.8:3902', 'statique.web.garage']);
+    const l = (
+      await pool.query<{ statique: boolean; hote_amont: string; niveau_crs: number; en_ligne_le: Date }>(
+        "SELECT statique, hote_amont, niveau_crs, en_ligne_le FROM routes_passerelle WHERE nom = 'statique.bni'",
+      )
+    ).rows[0];
+    expect(l).toMatchObject({ statique: true, hote_amont: 'statique.web.garage', niveau_crs: 2 });
+    expect(Math.abs((l?.en_ligne_le.getTime() ?? 0) - Date.now())).toBeLessThan(60_000);
+    for (const colonne of ['application_id', 'hote_amont', 'statique'])
+      expect(
+        (
+          await pool.query<{ ok: boolean }>(
+            "SELECT has_column_privilege('souverain_app', 'routes_passerelle', $1, 'INSERT') AS ok",
+            [colonne],
+          )
+        ).rows[0]?.ok,
+        colonne,
+      ).toBe(true);
+    for (const colonne of ['en_ligne_le', 'niveau_crs', 'id', 'cree_le'])
+      expect(
+        (
+          await pool.query<{ ok: boolean }>(
+            "SELECT has_column_privilege('souverain_app', 'routes_passerelle', $1, 'INSERT') AS ok",
+            [colonne],
+          )
+        ).rows[0]?.ok,
+        colonne,
+      ).toBe(false);
+    await proprietaire.query("DELETE FROM routes_passerelle WHERE nom = 'statique.bni'");
+  });
+
   it('SEC-10 : l’application ne peut ni remettre en_ligne_le à zéro ni baisser niveau_crs (colonnes hors privilège) ; elle règle le reste', async () => {
     await expect(
       pool.query("UPDATE routes_passerelle SET en_ligne_le = now() WHERE nom = 'boutique.bni'"),

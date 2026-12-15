@@ -11,8 +11,10 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import type pg from 'pg';
 import {
+  demarrerPlanificateurPasserelles,
   genererConfiguration,
   lireRegistrePasserelle,
+  repertoiresAcmeInternesDepuisEnvironnement,
   type AutoriteAcme,
   type OptionsPasserelle,
   type PortePasserelle,
@@ -103,19 +105,30 @@ export interface RegionPasserelles {
 }
 
 /**
- * SOUVERAIN_PASSERELLES_CONFIG : fichier JSON `{ "regions": [{ "region", "cibles", "acme", "extensionsAlignees"?,
- * "socketAdmin"?, "dossierJournal"?, "dossierDonnees"? }] }`. Facultatif : sans lui, aucune passerelle n'est pilotée
- * par ce processus. Toute valeur invalide est refusée AU DÉMARRAGE (la génération à vide les contrôle).
+ * SOUVERAIN_PASSERELLES_CONFIG : fichier JSON `{ "regions": [{ "region", "cibles", "acme", "socketAdmin"?,
+ * "dossierJournal"?, "dossierDonnees"? }] }`. OBLIGATOIRE en production, comme SOUVERAIN_DNS_CONFIG : sans lui, aucune
+ * passerelle ne serait jamais régénérée (ni J+14 ni changement du registre), en silence. En dev, absent : aucune passerelle
+ * pilotée. Les répertoires ACME INTERNES viennent de PASSERELLE_ACME_INTERNES (DNS-18 : une autorité non déclarée interne
+ * est publique, et les noms des extensions alignées y sont alors écartés). Les extensions alignées viennent du registre,
+ * à chaque tour. Toute valeur invalide est refusée AU DÉMARRAGE (la génération à vide les contrôle).
  */
-export function passerellesDeLEnvironnement(env: Readonly<Record<string, string | undefined>>): RegionPasserelles[] {
+export function passerellesDeLEnvironnement(
+  env: Readonly<Record<string, string | undefined>>,
+  profil: 'dev' | 'prod' = 'dev',
+): RegionPasserelles[] {
   const fichier = env['SOUVERAIN_PASSERELLES_CONFIG'];
-  if (fichier === undefined || fichier === '') return [];
+  if (fichier === undefined || fichier === '') {
+    if (profil === 'prod')
+      throw new Error(
+        'profil prod refusé : SOUVERAIN_PASSERELLES_CONFIG requise (passerelles HTTPS par région, SEC-10 et PKI-07)',
+      );
+    return [];
+  }
   const brut = JSON.parse(readFileSync(fichier, 'utf8')) as {
     regions?: {
       region?: unknown;
       cibles?: unknown;
       acme?: AutoriteAcme;
-      extensionsAlignees?: unknown;
       socketAdmin?: string;
       dossierJournal?: string;
       dossierDonnees?: string;
@@ -123,6 +136,7 @@ export function passerellesDeLEnvironnement(env: Readonly<Record<string, string 
   };
   if (!Array.isArray(brut.regions) || brut.regions.length === 0)
     throw new Error('SOUVERAIN_PASSERELLES_CONFIG : « regions » non vide attendu');
+  const internes = repertoiresAcmeInternesDepuisEnvironnement(env);
   return brut.regions.map((r) => {
     if (typeof r.region !== 'string' || !/^[a-z][a-z0-9-]{1,30}$/.test(r.region))
       throw new Error('SOUVERAIN_PASSERELLES_CONFIG : région invalide');
@@ -131,10 +145,10 @@ export function passerellesDeLEnvironnement(env: Readonly<Record<string, string 
       dossierJournal: r.dossierJournal ?? '/var/log/passerelle',
       dossierDonnees: r.dossierDonnees ?? '/data',
       ...(r.acme !== undefined ? { acme: r.acme } : {}),
-      ...(Array.isArray(r.extensionsAlignees) ? { extensionsAlignees: new Set(r.extensionsAlignees as string[]) } : {}),
+      repertoiresAcmeInternes: internes,
     };
     try {
-      genererConfiguration([], [], { ...options, maintenant: new Date() });
+      genererConfiguration([], [], { ...options, maintenant: new Date(), extensionsAlignees: new Set() });
     } catch (e) {
       throw new Error(`SOUVERAIN_PASSERELLES_CONFIG (${r.region}) : ${e instanceof Error ? e.message : String(e)}`, {
         cause: e,
@@ -142,4 +156,30 @@ export function passerellesDeLEnvironnement(env: Readonly<Record<string, string 
     }
     return { region: r.region, cibles: controlerCibles(r.cibles), options };
   });
+}
+
+/**
+ * Démarre un planificateur par région configurée (SEC-10, PKI-07) et rend la fonction d'arrêt. Refus au démarrage si la
+ * configuration manque en production ; en dev sans configuration, aucun planificateur (et rien à arrêter).
+ */
+export function demarrerPasserelles(
+  env: Readonly<Record<string, string | undefined>>,
+  profil: 'dev' | 'prod',
+  pool: pg.Pool,
+  alerter: (message: string, champs: Record<string, unknown>) => void,
+  intervalleMs = 30_000,
+): () => Promise<void> {
+  const arrets = passerellesDeLEnvironnement(env, profil).map((r) =>
+    demarrerPlanificateurPasserelles(
+      portePasserelle({ pool, region: r.region, cibles: r.cibles }),
+      () => r.options,
+      (m, champs) => {
+        alerter(m, { region: r.region, ...champs });
+      },
+      intervalleMs,
+    ),
+  );
+  return async () => {
+    await Promise.all(arrets.map((a) => a()));
+  };
 }
