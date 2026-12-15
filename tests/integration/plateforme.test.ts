@@ -565,6 +565,21 @@ describe('ADM-01 — matrice rôles × routes de la plateforme, éprouvée contr
     'POST /api/v1/nodes/:noeudId/actions/vidanger': 'noeud.maintenance',
     'POST /api/v1/nodes/:noeudId/actions/annuler': 'noeud.maintenance',
     'POST /api/v1/nodes/:noeudId/actions/retirer': 'noeud.retirer',
+    'GET /api/v1/changes': 'changement.lire',
+    'GET /api/v1/changes/:changementId': 'changement.lire',
+    'POST /api/v1/changes': 'changement.demander',
+    'POST /api/v1/changes/:changementId/evaluation': 'changement.demander',
+    'POST /api/v1/changes/:changementId/preproduction-proof': 'changement.preproduction',
+    'POST /api/v1/changes/:changementId/enhanced-approval': 'changement.approuver_renforce',
+    'POST /api/v1/changes/:changementId/actions/ouvrir_essai': 'changement.preproduction',
+    'POST /api/v1/changes/:changementId/actions/echouer_essai': 'changement.preproduction',
+    'POST /api/v1/changes/:changementId/actions/approuver': 'changement.approuver',
+    'POST /api/v1/changes/:changementId/actions/refuser': 'changement.approuver',
+    'POST /api/v1/changes/:changementId/actions/declencher': 'changement.declencher',
+    'POST /api/v1/changes/:changementId/actions/terminer': 'changement.declencher',
+    'POST /api/v1/changes/:changementId/actions/revenir': 'changement.declencher',
+    'POST /api/v1/changes/:changementId/actions/annuler': 'changement.demander',
+    'POST /api/v1/freezes': 'gel.declarer',
   };
 
   it('ADM-01 : chaque route de plateforme est gardée par l’action attendue, et aucune route n’échappe à la liste', () => {

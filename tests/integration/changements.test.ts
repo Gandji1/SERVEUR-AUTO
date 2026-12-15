@@ -579,9 +579,9 @@ describe('EXP-05, EXP-06, ENG-10 — porte de la production sur la vraie base', 
     expect(await essai({ noeudsPrets: 2 })).toBe('CHANGE_PREPRODUCTION_INCOMPLETE');
     expect(await essai({ noeuds: 2, noeudsPrets: 2 })).toBe('preuves_preproduction_noeuds_check');
     // ENG-10 : jamais la grappe d'essai partagée ni une grappe qui ne soit pas de pré-production.
-    expect(await essai({ grappe: 'souverain-grappe-essai' })).toBe('preuves_preproduction_grappe_check');
-    expect(await essai({ grappe: 'production' })).toBe('preuves_preproduction_grappe_check');
-    expect(await essai({ grappe: 'prod-1' })).toBe('preuves_preproduction_grappe_check');
+    expect(await essai({ grappe: 'souverain-grappe-essai' })).toBe('CHANGE_PREPRODUCTION_CLUSTER_INVALID');
+    expect(await essai({ grappe: 'production' })).toBe('CHANGE_PREPRODUCTION_CLUSTER_INVALID');
+    expect(await essai({ grappe: 'prod-1' })).toBe('CHANGE_PREPRODUCTION_CLUSTER_INVALID');
   });
 
   it('EXP-05 : un essai échoué ramène le changement à l’évaluation, sans preuve ni production', async () => {

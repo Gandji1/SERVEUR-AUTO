@@ -120,6 +120,7 @@ describe('API-02 à API-04 — règles transverses', () => {
       ['/domains/{domaineId}/actions/{evenement}', 'nom'],
       ['/applications/{applicationId}/actions/{evenement}', 'application'],
       ['/nodes/{noeudId}/actions/{evenement}', 'noeud'],
+      ['/changes/{changementId}/actions/{evenement}', 'changement'],
     ];
     for (const [chemin, machine] of couples) {
       const connus = new Set(MACHINES[machine].transitions.map((t) => t.evenement));

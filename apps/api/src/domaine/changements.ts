@@ -147,6 +147,11 @@ const CONTRAINTES: Readonly<Record<string, readonly [string, number, string]>> =
   changements_approbation: ['CHANGE_APPROVAL_REQUIRED', 409, 'approbation humaine insuffisante (EXP-06, ENG-10)'],
   changements_fenetre: ['CHANGE_OUTSIDE_WINDOW', 409, 'hors de la fenêtre du changement (EXP-06)'],
   changements_gel: ['CHANGE_FREEZE', 409, 'période de gel : aucun changement non urgent (EXP-06)'],
+  preuves_preproduction_grappe_check: [
+    'CHANGE_PREPRODUCTION_CLUSTER_INVALID',
+    422,
+    'la preuve doit venir d’une grappe de pré-production, jamais de la grappe d’essai partagée ni d’une production (ENG-10)',
+  ],
   preuves_preproduction_empreinte: ['CHANGE_PROOF_MISMATCH', 409, 'la preuve porte sur un autre contenu (EXP-05)'],
   preuves_preproduction_retour_identique: [
     'CHANGE_ROLLBACK_NOT_IDENTICAL',

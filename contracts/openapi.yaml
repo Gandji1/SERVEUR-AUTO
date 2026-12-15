@@ -27,6 +27,7 @@ tags:
   - name: infrastructure
   - name: audit
   - name: identite
+  - name: changements
 paths:
   /organizations:
     get:
@@ -1201,6 +1202,172 @@ paths:
                     properties:
                       elements: { type: array, items: { $ref: '#/components/schemas/EntreeAudit' } }
         default: { $ref: '#/components/responses/Probleme' }
+  /changes:
+    get:
+      tags: [changements]
+      operationId: listerChangements
+      description: EXP-06 — changements, par identifiant croissant ; droit `changement.lire`.
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Limite'
+        - name: etat
+          in: query
+          schema: { $ref: '#/components/schemas/EtatChangement' }
+      responses:
+        '200':
+          description: Page de changements
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    required: [elements]
+                    properties:
+                      elements: { type: array, items: { $ref: '#/components/schemas/Changement' } }
+        default: { $ref: '#/components/responses/Probleme' }
+    post:
+      tags: [changements]
+      operationId: demanderChangement
+      description: EXP-06 — demande de changement. Le demandeur est le compte authentifié, jamais un champ du corps.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NouveauChangement' }
+      responses:
+        '201':
+          description: Changement demandé
+          headers: { Location: { $ref: '#/components/headers/Location' } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Changement' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /changes/{changementId}:
+    parameters: [{ $ref: '#/components/parameters/ChangementId' }]
+    get:
+      tags: [changements]
+      operationId: lireChangement
+      parameters: []
+      responses:
+        '200':
+          description: Changement, ses approbations et ses preuves de pré-production
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChangementDetaille' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /changes/{changementId}/evaluation:
+    parameters: [{ $ref: '#/components/parameters/ChangementId' }]
+    post:
+      tags: [changements]
+      operationId: evaluerChangement
+      description: EXP-06 — risque, plan de retour arrière obligatoire et fenêtre ; refus d'une fenêtre dans un gel.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EvaluationChangement' }
+      responses:
+        '200':
+          description: Changement évalué
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Changement' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /changes/{changementId}/preproduction-proof:
+    parameters: [{ $ref: '#/components/parameters/ChangementId' }]
+    post:
+      tags: [changements]
+      operationId: enregistrerPreuvePreproduction
+      description: >-
+        EXP-05, TST-39 — enregistre la preuve de passage en pré-production. LIMITE : les empreintes sont FOURNIES par
+        l'appelant (la base refuse une preuve incohérente, elle ne peut pas la mesurer) ; la mesure réelle est
+        tests/grappe/preproduction.test.ts.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PreuvePreproduction' }
+      responses:
+        '201':
+          description: Preuve enregistrée, essai clos
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [preuveId, etat]
+                properties:
+                  preuveId: { $ref: '#/components/schemas/Uuid' }
+                  etat: { $ref: '#/components/schemas/EtatChangement' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /changes/{changementId}/enhanced-approval:
+    parameters: [{ $ref: '#/components/parameters/ChangementId' }]
+    post:
+      tags: [changements]
+      operationId: approuverChangementRenforce
+      description: >-
+        EXP-06 — approbation renforcée (droit `changement.approuver_renforce`, condition `double_approbation`) : seule
+        voie d'un changement urgent ou à risque élevé ou critique, qui exige deux approbateurs distincts l'un de
+        l'autre et du demandeur. Le compte et son rôle super_administrateur sont relus en base.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Motif' }
+      responses:
+        '200': { $ref: '#/components/responses/ApprobationChangement' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /changes/{changementId}/actions/{evenement}:
+    parameters:
+      - $ref: '#/components/parameters/ChangementId'
+      - name: evenement
+        in: path
+        required: true
+        schema:
+          enum: [ouvrir_essai, echouer_essai, approuver, refuser, declencher, terminer, revenir, annuler]
+    post:
+      tags: [changements]
+      operationId: agirSurChangement
+      description: >-
+        EXP-06 — transitions de la machine `changement`. Droit par événement : ouvrir_essai et echouer_essai
+        `changement.preproduction` ; approuver et refuser `changement.approuver` (approbation distincte) ; declencher,
+        terminer et revenir `changement.declencher` ; annuler `changement.demander`. `motif` est obligatoire pour
+        echouer_essai, refuser, revenir et annuler. Aucune de ces routes n'applique quoi que ce soit en production.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Motif' }
+      responses:
+        '200': { $ref: '#/components/responses/ApprobationChangement' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /freezes:
+    post:
+      tags: [changements]
+      operationId: declarerGel
+      description: EXP-06 — gel des changements ; il ne se lève pas, il s'achève. Le déclarant est le compte authentifié.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NouveauGel' }
+      responses:
+        '201':
+          description: Gel déclaré
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: { $ref: '#/components/schemas/Uuid' }
+        default: { $ref: '#/components/responses/Probleme' }
 components:
   securitySchemes:
     identiteNoeud:
@@ -1262,7 +1429,23 @@ components:
       in: path
       required: true
       schema: { $ref: '#/components/schemas/Uuid' }
+    ChangementId:
+      name: changementId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Uuid' }
   responses:
+    ApprobationChangement:
+      description: État du changement après la transition ; pour une approbation, le décompte des approbations.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [etat]
+            properties:
+              etat: { $ref: '#/components/schemas/EtatChangement' }
+              approbations: { type: integer, minimum: 0 }
+              requises: { type: integer, minimum: 1, maximum: 2 }
     Probleme:
       description: Erreur au format Problem Details (RFC 9457, API-02)
       headers: { X-Correlation-Id: { $ref: '#/components/headers/Correlation' } }
@@ -1555,3 +1738,120 @@ components:
           description: DNS-18 a — extensions publiques à une lettre près, à examiner pour la charte.
           type: array
           items: { type: string }
+    EtatChangement:
+      enum:
+        [
+          DEMANDEE,
+          EVALUEE,
+          ESSAI_PREPROD,
+          PREPROD_REUSSIE,
+          APPROUVEE,
+          EN_PRODUCTION,
+          APPLIQUEE,
+          RETOURNEE,
+          REFUSEE,
+          ANNULEE,
+        ]
+    Empreinte:
+      type: string
+      pattern: '^sha256:[0-9a-f]{64}$'
+    NouveauChangement:
+      type: object
+      additionalProperties: false
+      required: [titre, description, cible, empreinte]
+      properties:
+        titre: { type: string, minLength: 3, maxLength: 200 }
+        description: { type: string, minLength: 3, maxLength: 4000 }
+        cible: { enum: [application, parametre, manifeste, infrastructure] }
+        empreinte: { $ref: '#/components/schemas/Empreinte' }
+        urgent: { type: boolean }
+        justificationUrgence: { type: string, minLength: 20, maxLength: 2000 }
+    Changement:
+      type: object
+      required: [id, titre, cible, empreinte, demandeur, urgent, etat, creeLe]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        titre: { type: string }
+        description: { type: string }
+        cible: { enum: [application, parametre, manifeste, infrastructure] }
+        empreinte: { $ref: '#/components/schemas/Empreinte' }
+        demandeur: { type: string }
+        urgent: { type: boolean }
+        risque: { enum: [faible, moyen, eleve, critique, null] }
+        evaluation: { type: [string, 'null'] }
+        planRetourArriere: { type: [string, 'null'] }
+        fenetre:
+          type: [object, 'null']
+          properties:
+            debut: { $ref: '#/components/schemas/Horodatage' }
+            fin: { $ref: '#/components/schemas/Horodatage' }
+        etat: { $ref: '#/components/schemas/EtatChangement' }
+        declenchePar: { type: [string, 'null'] }
+        creeLe: { $ref: '#/components/schemas/Horodatage' }
+        majLe: { $ref: '#/components/schemas/Horodatage' }
+    ChangementDetaille:
+      allOf:
+        - $ref: '#/components/schemas/Changement'
+        - type: object
+          properties:
+            approbations:
+              type: array
+              items:
+                type: object
+                properties:
+                  approuvePar: { type: string }
+                  approuveeLe: { $ref: '#/components/schemas/Horodatage' }
+            preuves:
+              type: array
+              items:
+                type: object
+                properties:
+                  grappe: { type: string }
+                  empreinteChangement: { $ref: '#/components/schemas/Empreinte' }
+                  mesureeLe: { $ref: '#/components/schemas/Horodatage' }
+    EvaluationChangement:
+      type: object
+      additionalProperties: false
+      required: [risque, evaluation, planRetourArriere, fenetre]
+      properties:
+        risque: { enum: [faible, moyen, eleve, critique] }
+        evaluation: { type: string, minLength: 3, maxLength: 4000 }
+        planRetourArriere: { type: string, minLength: 10, maxLength: 4000 }
+        fenetre:
+          type: object
+          additionalProperties: false
+          required: [debut, fin]
+          properties:
+            debut: { $ref: '#/components/schemas/Horodatage' }
+            fin: { $ref: '#/components/schemas/Horodatage' }
+    PreuvePreproduction:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          grappe,
+          noeuds,
+          noeudsPrets,
+          versionsProduction,
+          versionsPreprod,
+          etatInitial,
+          etatApresChangement,
+          etatApresRetour,
+        ]
+      properties:
+        grappe: { type: string, pattern: '^[a-z0-9][a-z0-9-]{0,40}$' }
+        noeuds: { type: integer, minimum: 3, maximum: 100 }
+        noeudsPrets: { type: integer, minimum: 0, maximum: 100 }
+        versionsProduction: { $ref: '#/components/schemas/Empreinte' }
+        versionsPreprod: { $ref: '#/components/schemas/Empreinte' }
+        etatInitial: { $ref: '#/components/schemas/Empreinte' }
+        etatApresChangement: { $ref: '#/components/schemas/Empreinte' }
+        etatApresRetour: { $ref: '#/components/schemas/Empreinte' }
+    NouveauGel:
+      type: object
+      additionalProperties: false
+      required: [debut, fin, motif]
+      properties:
+        debut: { $ref: '#/components/schemas/Horodatage' }
+        fin: { $ref: '#/components/schemas/Horodatage' }
+        motif: { type: string, minLength: 3, maxLength: 500 }

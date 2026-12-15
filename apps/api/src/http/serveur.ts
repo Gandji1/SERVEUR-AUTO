@@ -102,6 +102,7 @@ import {
   controlerTrousseau,
 } from './pagination.js';
 import { correlationDe, enProbleme, TYPE_PROBLEME } from './problemes.js';
+import { creerControleurChangements } from './routes-changements.js';
 import { PLATEFORME as FLUX_PLATEFORME, RelaisTempsReel } from './temps-reel.js';
 import { validerCorps } from './validation.js';
 import { entetesVersion } from './versions.js';
@@ -177,7 +178,7 @@ export function controlerConfig(c: ConfigApi): void {
   if (refus.length > 0) throw new Error(`profil prod refusé : ${refus.join(' ; ')}`);
 }
 
-interface Requete extends FastifyRequest {
+export interface Requete extends FastifyRequest {
   souverain?: { correlation: string; principal?: PrincipalJeton; plateforme?: PrincipalPlateforme };
 }
 
@@ -2021,6 +2022,16 @@ class ControleurMedias {
   }
 }
 
+/** EXP-05, EXP-06 : routes des changements (fichier à part : routes-changements.ts). */
+const ControleurChangements = creerControleurChangements({
+  CONFIG,
+  Plateforme,
+  contextePlateforme,
+  idempotentPlateforme,
+  envoyer,
+  identifiant,
+});
+
 const CONTROLEURS = [
   ControleurAudit,
   ControleurSecours,
@@ -2033,6 +2044,7 @@ const CONTROLEURS = [
   ControleurNoeuds,
   ControleurApplications,
   ControleurMedias,
+  ControleurChangements,
 ] as const;
 
 export interface RoutePlateforme {
