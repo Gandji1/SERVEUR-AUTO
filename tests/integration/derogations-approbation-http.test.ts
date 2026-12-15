@@ -125,7 +125,7 @@ describe('SEC-10 — approbation HTTP d’une dérogation', () => {
     await b.viderDebit();
     const r = await approuver(d, sujets.approbateur);
     expect([r.statut, r.corps['code']]).toEqual([409, 'DEROGATION_REFUSED']);
-    expect(String(r.corps['detail'] ?? r.corps['message'] ?? JSON.stringify(r.corps))).toContain('plafond');
+    expect(JSON.stringify(r.corps)).toContain('plafond');
     const inconnue = await approuver('0190a0b0-0000-7000-8000-0000000000ff', sujets.approbateur);
     expect([inconnue.statut, inconnue.corps['code']]).toEqual([404, 'DEROGATION_REQUEST_NOT_FOUND']);
     expect((await approuver('pas-un-id', sujets.approbateur)).statut).toBe(404);

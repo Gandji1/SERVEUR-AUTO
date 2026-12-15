@@ -105,7 +105,7 @@ describe('PKI-08 — zones de limitation et borne de corps', () => {
 
   /** Statuts des requêtes du journal d'accès de la passerelle (JSON de Caddy) pour un nom et une méthode. */
   const statutsJournal = (hote: string, methode: string): number[] => {
-    let brut = '';
+    let brut: string;
     try {
       brut = readFileSync(join(dossier, 'gw', 'journal', 'acces.log'), 'utf8');
     } catch {

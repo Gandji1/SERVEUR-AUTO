@@ -41,7 +41,12 @@ export interface OutilsRoutes {
 
 const CODES_PG_REFUS = new Set(['23514', '23505']);
 
-export function creerControleurDerogations(o: OutilsRoutes) {
+export interface ControleurApprobation {
+  readonly config: ConfigApi;
+  approuver(req: Requete, rep: FastifyReply, demandeId: string, corps: unknown): Promise<unknown>;
+}
+
+export function creerControleurDerogations(o: OutilsRoutes): new (config: ConfigApi) => ControleurApprobation {
   @Controller('api/v1')
   class ControleurDerogations {
     constructor(@Inject(o.CONFIG) readonly config: ConfigApi) {}
