@@ -31,6 +31,7 @@ import {
 import { ErreurMetier } from '../../apps/api/src/domaine/erreurs.js';
 import { transaction } from '../../apps/api/src/donnees/base.js';
 import { baseDeTest } from './base.js';
+import { INCONNU, provisionnerCompte } from './comptes-plateforme.js';
 
 const H = (c: string): string => `sha256:${c.repeat(64)}`;
 const ctx = (auteur: string) => ({ auteur, correlation: randomBytes(8).toString('hex') });
@@ -63,6 +64,37 @@ async function code(p: Promise<unknown>): Promise<string> {
 }
 
 type Banc = Awaited<ReturnType<typeof baseDeTest>>;
+
+/** Comptes super-administrateurs réels (alice, bob) : l'approbation désigne un compte, la base lit son rôle (0046). */
+const COMPTES = new Map<string, string>();
+async function provisionnerApprobateurs(b: Banc): Promise<void> {
+  const sa = ['super_administrateur'];
+  for (const [s, roles] of [
+    ['alice', sa],
+    ['bob', sa],
+    ['demandeur-1', sa],
+    ['retire-1', sa],
+    ['operateur-1', ['operateur']],
+  ] as const)
+    COMPTES.set(`${b.nom}:${s}`, await provisionnerCompte(b.pool, s, roles));
+  // Comptes qui ne peuvent pas approuver : autre realm, suspendu, compte de secours (SEC-07).
+  for (const [s, realm, etat] of [
+    ['locataire-1', 'locataires', 'ACTIF'],
+    ['suspendu-1', 'plateforme', 'SUSPENDU'],
+    ['secours', 'plateforme', 'ACTIF'],
+  ] as const) {
+    const sujet = s === 'secours' ? 'secours:compte-de-secours' : s;
+    const id = await provisionnerCompte(b.pool, sujet, realm === 'plateforme' ? ['super_administrateur'] : [], {
+      realm,
+      etat,
+    });
+    COMPTES.set(`${b.nom}:${s}`, id);
+  }
+}
+const approbateur = (b: Banc, auteur: string, renforcee = false) => ({
+  approbateurId: COMPTES.get(`${b.nom}:${auteur.replace(/^oidc:/i, '').toLowerCase()}`) ?? INCONNU,
+  renforcee,
+});
 
 interface Options {
   readonly urgent?: boolean;
@@ -102,9 +134,16 @@ async function preparer(b: Banc, o: Options = {}): Promise<string> {
   if (o.jusqua === 'essai') return id;
   await transaction(b.pool, (c) => enregistrerPassagePreproduction(c, ctx(AGENT), id, PASSAGE));
   if (o.jusqua === 'preprod') return id;
-  await transaction(b.pool, (c) => approuverChangement(c, ctx(ALICE), id));
+  await transaction(b.pool, (c) =>
+    approuverChangement(
+      c,
+      ctx(ALICE),
+      id,
+      approbateur(b, ALICE, approbationsRequises(o.urgent === true, o.risque ?? 'faible') === 2),
+    ),
+  );
   if (approbationsRequises(o.urgent === true, o.risque ?? 'faible') === 2)
-    await transaction(b.pool, (c) => approuverChangement(c, ctx(BOB), id));
+    await transaction(b.pool, (c) => approuverChangement(c, ctx(BOB), id, approbateur(b, BOB, true)));
   return id;
 }
 
@@ -210,6 +249,7 @@ describe('EXP-05, EXP-06, ENG-10 — porte de la production sur la vraie base', 
   let b: Banc;
   beforeAll(async () => {
     b = await baseDeTest();
+    await provisionnerApprobateurs(b);
   });
   afterAll(async () => {
     await b.fermer();
@@ -308,28 +348,70 @@ describe('EXP-05, EXP-06, ENG-10 — porte de la production sur la vraie base', 
 
   it('ENG-10 : l’auto-approbation est refusée par le code et par la base ; ni jeton, ni agent n’approuve', async () => {
     const id = await preparer(b, { jusqua: 'preprod' });
-    expect(await code(transaction(b.pool, (c) => approuverChangement(c, ctx(DEMANDEUR), id)))).toBe(
-      'CHANGE_SELF_APPROVAL',
-    );
     expect(
-      await code(transaction(b.pool, (c) => approuverChangement(c, ctx(' OIDC:Demandeur-1'.trim().toLowerCase()), id))),
+      await code(
+        transaction(b.pool, (c) => approuverChangement(c, ctx(DEMANDEUR), id, approbateur(b, DEMANDEUR, false))),
+      ),
     ).toBe('CHANGE_SELF_APPROVAL');
-    expect(await code(transaction(b.pool, (c) => approuverChangement(c, ctx(AGENT), id)))).toBe(
-      'CHANGE_APPROVER_NOT_HUMAN',
-    );
-    expect(await code(transaction(b.pool, (c) => approuverChangement(c, ctx('agent:claude'), id)))).toBe(
-      'CHANGE_APPROVER_NOT_HUMAN',
-    );
-    // Écritures SQL directes, journal compris : la base refuse le demandeur (casse, espaces) et toute identité non humaine.
-    const inserer = (par: string) =>
-      b.pool.query(
-        "INSERT INTO approbations_changement (changement_id, approuve_par, role_approbateur) VALUES ($1, $2, 'super_administrateur')",
-        [id, par],
+    expect(
+      await code(
+        transaction(b.pool, (c) =>
+          approuverChangement(
+            c,
+            ctx(' OIDC:Demandeur-1'.trim().toLowerCase()),
+            id,
+            approbateur(b, ' OIDC:Demandeur-1'.trim().toLowerCase(), false),
+          ),
+        ),
+      ),
+    ).toBe('CHANGE_SELF_APPROVAL');
+    expect(
+      await code(transaction(b.pool, (c) => approuverChangement(c, ctx(AGENT), id, approbateur(b, AGENT, false)))),
+    ).toBe('CHANGE_APPROVER_NOT_HUMAN');
+    expect(
+      await code(
+        transaction(b.pool, (c) =>
+          approuverChangement(c, ctx('agent:claude'), id, approbateur(b, 'agent:claude', false)),
+        ),
+      ),
+    ).toBe('CHANGE_APPROVER_NOT_HUMAN');
+    // Écritures SQL directes : l'appelant ne fournit que le compte ; la base lit le sujet et le rôle ACTUEL (0046).
+    const inserer = (compte: string) =>
+      b.pool.query('INSERT INTO approbations_changement (changement_id, approbateur_id) VALUES ($1, $2)', [
+        id,
+        COMPTES.get(`${b.nom}:${compte}`) ?? INCONNU,
+      ]);
+    // Le demandeur, super-administrateur réel, ne s'approuve pas : l'identité est celle lue en base, pas un texte.
+    expect(await code(inserer('demandeur-1'))).toBe('approbations_changement_distincte');
+    // Rôle insuffisant, compte d'un autre realm, compte suspendu, compte de secours, compte inconnu : refusés.
+    expect(await code(inserer('operateur-1'))).toBe('approbations_changement_role');
+    expect(await code(inserer('locataire-1'))).toBe('approbations_changement_compte');
+    expect(await code(inserer('suspendu-1'))).toBe('approbations_changement_compte');
+    expect(await code(inserer('secours'))).toBe('approbations_changement_compte');
+    expect(await code(inserer('inconnu'))).toBe('approbations_changement_compte');
+    // Un rôle retiré ensuite ne vaut plus : le rôle est relu à chaque approbation.
+    const admin = await b.proprietaire.connect();
+    try {
+      await admin.query('SET session_replication_role = replica'); // l'administrateur retire le rôle (hors ADM-13)
+      await admin.query(
+        "UPDATE appartenances SET supprime_le = now() WHERE utilisateur_id = $1 AND role = 'super_administrateur'",
+        [COMPTES.get(`${b.nom}:retire-1`)],
       );
-    expect(await code(inserer(DEMANDEUR))).toBe('approbations_changement_distincte');
-    expect(await code(inserer('oidc:DEMANDEUR-1'))).toBe('approbations_changement_distincte');
-    expect(await code(inserer(AGENT))).toBe('approbations_changement_approuve_par_check');
-    expect(await code(inserer('oidc:'))).toBe('approbations_changement_approuve_par_check');
+    } finally {
+      await admin.query('SET session_replication_role = origin');
+      admin.release();
+    }
+    expect(await code(inserer('retire-1'))).toBe('approbations_changement_role');
+    // Le texte « oidc:<sujet> » et le rôle ne se fournissent plus : privilège refusé au rôle applicatif.
+    for (const col of ['approuve_par', 'role_approbateur'])
+      expect(
+        await code(
+          b.pool.query(
+            `INSERT INTO approbations_changement (changement_id, approbateur_id, ${col}) VALUES ($1, $2, $3)`,
+            [id, COMPTES.get(`${b.nom}:alice`), col === 'approuve_par' ? 'oidc:alice' : 'super_administrateur'],
+          ),
+        ),
+      ).toMatch(/permission denied/);
     expect((await b.pool.query('SELECT 1 FROM approbations_changement WHERE changement_id = $1', [id])).rowCount).toBe(
       0,
     );
@@ -343,22 +425,26 @@ describe('EXP-05, EXP-06, ENG-10 — porte de la production sur la vraie base', 
   it('EXP-06 : approbation renforcée — l’urgence et les risques élevé ou critique exigent deux approbateurs distincts', async () => {
     for (const o of [{ urgent: true }, { risque: 'eleve' as const }, { risque: 'critique' as const }]) {
       const id = await preparer(b, { ...o, jusqua: 'preprod' });
-      const r1 = await transaction(b.pool, (c) => approuverChangement(c, ctx(ALICE), id));
+      const r1 = await transaction(b.pool, (c) => approuverChangement(c, ctx(ALICE), id, approbateur(b, ALICE, true)));
       expect(r1).toMatchObject({ approbations: 1, requises: 2, etat: 'PREPROD_REUSSIE' });
-      expect(await code(transaction(b.pool, (c) => approuverChangement(c, ctx(ALICE), id)))).toBe(
-        'CHANGE_ALREADY_APPROVED',
-      );
-      expect(await code(transaction(b.pool, (c) => approuverChangement(c, ctx('oidc:ALICE'), id)))).toBe(
-        'CHANGE_ALREADY_APPROVED',
-      );
+      expect(
+        await code(transaction(b.pool, (c) => approuverChangement(c, ctx(ALICE), id, approbateur(b, ALICE, true)))),
+      ).toBe('CHANGE_ALREADY_APPROVED');
+      expect(
+        await code(
+          transaction(b.pool, (c) => approuverChangement(c, ctx('oidc:ALICE'), id, approbateur(b, 'oidc:ALICE', true))),
+        ),
+      ).toBe('CHANGE_ALREADY_APPROVED');
       expect(await code(b.pool.query("UPDATE changements SET etat = 'APPROUVEE' WHERE id = $1", [id]))).toBe(
         'changements_approbation',
       );
-      const r2 = await transaction(b.pool, (c) => approuverChangement(c, ctx(BOB), id));
+      const r2 = await transaction(b.pool, (c) => approuverChangement(c, ctx(BOB), id, approbateur(b, BOB, true)));
       expect(r2).toMatchObject({ approbations: 2, requises: 2, etat: 'APPROUVEE' });
     }
     const simple = await preparer(b, { risque: 'moyen', jusqua: 'preprod' });
-    expect(await transaction(b.pool, (c) => approuverChangement(c, ctx(ALICE), simple))).toMatchObject({
+    expect(
+      await transaction(b.pool, (c) => approuverChangement(c, ctx(ALICE), simple, approbateur(b, ALICE, false))),
+    ).toMatchObject({
       requises: 1,
       etat: 'APPROUVEE',
     });
@@ -409,9 +495,9 @@ describe('EXP-05, EXP-06, ENG-10 — porte de la production sur la vraie base', 
   it('EXP-05 : sans preuve de passage en pré-production liée à l’empreinte, la production est refusée (code et base)', async () => {
     // Chemin normal : l'essai n'a pas abouti, le changement ne peut ni être approuvé ni déclenché.
     const enEssai = await preparer(b, { jusqua: 'essai' });
-    expect(await code(transaction(b.pool, (c) => approuverChangement(c, ctx(ALICE), enEssai)))).toBe(
-      'CHANGE_TRANSITION_FORBIDDEN',
-    );
+    expect(
+      await code(transaction(b.pool, (c) => approuverChangement(c, ctx(ALICE), enEssai, approbateur(b, ALICE, false)))),
+    ).toBe('CHANGE_TRANSITION_FORBIDDEN');
     expect(await code(transaction(b.pool, (c) => declencherChangement(c, ctx(BOB), enEssai)))).toBe(
       'CHANGE_PREPRODUCTION_REQUIRED',
     );
@@ -462,7 +548,9 @@ describe('EXP-05, EXP-06, ENG-10 — porte de la production sur la vraie base', 
       await b.proprietaire.query('ALTER TABLE changements ENABLE TRIGGER changements_garde');
       await b.proprietaire.query('ALTER TABLE changements ENABLE TRIGGER changements_etat_journalise');
     }
-    expect(await transaction(b.pool, (c) => approuverChangement(c, ctx(ALICE), forge))).toMatchObject({
+    expect(
+      await transaction(b.pool, (c) => approuverChangement(c, ctx(ALICE), forge, approbateur(b, ALICE, false))),
+    ).toMatchObject({
       etat: 'APPROUVEE',
     });
     expect(await code(transaction(b.pool, (c) => declencherChangement(c, ctx(BOB), forge)))).toBe(
@@ -501,9 +589,9 @@ describe('EXP-05, EXP-06, ENG-10 — porte de la production sur la vraie base', 
     expect(
       await transaction(b.pool, (c) => echouerEssaiPreproduction(c, ctx(AGENT), id, 'retour arrière non identique')),
     ).toBe('EVALUEE');
-    expect(await code(transaction(b.pool, (c) => approuverChangement(c, ctx(ALICE), id)))).toBe(
-      'CHANGE_TRANSITION_FORBIDDEN',
-    );
+    expect(
+      await code(transaction(b.pool, (c) => approuverChangement(c, ctx(ALICE), id, approbateur(b, ALICE, false)))),
+    ).toBe('CHANGE_TRANSITION_FORBIDDEN');
     expect(await transaction(b.pool, (c) => annulerChangement(c, ctx(DEMANDEUR), id, 'abandon'))).toBe('ANNULEE');
     expect(await code(transaction(b.pool, (c) => ouvrirEssaiPreproduction(c, ctx(AGENT), id)))).toBe(
       'CHANGE_TRANSITION_FORBIDDEN',
@@ -665,6 +753,7 @@ describe('EXP-06 — période de gel', () => {
   let b: Banc;
   beforeAll(async () => {
     b = await baseDeTest();
+    await provisionnerApprobateurs(b);
   });
   afterAll(async () => {
     await b.fermer();
@@ -776,7 +865,7 @@ describe('EXP-06 — période de gel', () => {
     expect(j.rows[0]?.details.urgent_pendant_gel).toBe(true);
     // Urgent mais une seule approbation : refusé même en gel.
     const mono = await preparer(b, { urgent: true, jusqua: 'preprod' });
-    await transaction(b.pool, (c) => approuverChangement(c, ctx(ALICE), mono));
+    await transaction(b.pool, (c) => approuverChangement(c, ctx(ALICE), mono, approbateur(b, ALICE, true)));
     expect(await code(transaction(b.pool, (c) => declencherChangement(c, ctx(BOB), mono)))).toBe(
       'CHANGE_APPROVAL_REQUIRED',
     );
@@ -796,5 +885,95 @@ describe('EXP-06 — période de gel', () => {
       ),
     ).toBe('gels_changements_periode');
     expect(await verifierJournalChangements(b.pool)).toBeNull();
+  });
+});
+
+describe('EXP-06 — approbation par un compte réel, voie renforcée, ancre du journal', () => {
+  let b: Banc;
+  beforeAll(async () => {
+    b = await baseDeTest();
+    await provisionnerApprobateurs(b);
+  });
+  afterAll(async () => {
+    await b.fermer();
+  });
+
+  it('EXP-06 : un changement à deux approbateurs refuse la voie simple (aucune approbation enregistrée) ; le compte doit être celui de la session', async () => {
+    const id = await preparer(b, { urgent: true, jusqua: 'preprod' });
+    expect(
+      await code(transaction(b.pool, (c) => approuverChangement(c, ctx(ALICE), id, approbateur(b, ALICE, false)))),
+    ).toBe('CHANGE_ENHANCED_APPROVAL_REQUIRED');
+    // Le compte désigné n'est pas celui de l'auteur de la requête : refusé (et annulé avec la transaction).
+    expect(
+      await code(transaction(b.pool, (c) => approuverChangement(c, ctx(ALICE), id, approbateur(b, BOB, true)))),
+    ).toBe('CHANGE_APPROVER_MISMATCH');
+    expect(
+      await code(transaction(b.pool, (c) => approuverChangement(c, ctx(ALICE), id, approbateur(b, 'inconnu', true)))),
+    ).toBe('CHANGE_APPROVER_NOT_HUMAN');
+    expect((await b.pool.query('SELECT 1 FROM approbations_changement WHERE changement_id = $1', [id])).rowCount).toBe(
+      0,
+    );
+    // L'approbation enregistrée porte le sujet lu en base, pas un texte de l'appelant.
+    await transaction(b.pool, (c) => approuverChangement(c, ctx(ALICE), id, approbateur(b, ALICE, true)));
+    const l = await b.pool.query<{ approuve_par: string; role_approbateur: string }>(
+      'SELECT approuve_par, role_approbateur FROM approbations_changement WHERE changement_id = $1',
+      [id],
+    );
+    expect(l.rows).toEqual([{ approuve_par: ALICE, role_approbateur: 'super_administrateur' }]);
+  });
+
+  it('EXP-06 : la suppression de la dernière ligne du journal des changements est vue par l’ancre du journal d’audit', async () => {
+    const id = await preparer(b, { jusqua: 'evaluee' });
+    expect(await verifierJournalChangements(b.pool)).toBeNull();
+    const dernier = (
+      await b.pool.query<{ rang: string; action: string }>(
+        'SELECT rang, action FROM journal_changements WHERE changement_id = $1 ORDER BY rang DESC LIMIT 1',
+        [id],
+      )
+    ).rows[0];
+    expect(dernier?.action).toBe('evaluer');
+    // Le propriétaire de la base, déclencheurs levés, retire la dernière ligne : aucune entrée suivante ne la
+    // référence, la chaîne seule reste valide.
+    const admin = await b.proprietaire.connect();
+    try {
+      await admin.query('SET session_replication_role = replica');
+      await admin.query('DELETE FROM journal_changements WHERE rang = $1', [dernier?.rang]);
+    } finally {
+      await admin.query('SET session_replication_role = origin');
+      admin.release();
+    }
+    // « chaine » ou « contenu » signaleraient une rupture de la chaîne : seule l'ancre voit la troncature.
+    expect(await verifierJournalChangements(b.pool)).toEqual({ rang: Number(dernier?.rang), motif: 'ancre' });
+  });
+
+  it('EXP-06 : une ligne remplacée au même rang (chaîne recalculée) est vue par l’ancre', async () => {
+    const b2 = await baseDeTest();
+    try {
+      await provisionnerApprobateurs(b2);
+      const id = await preparer(b2, { jusqua: 'evaluee' });
+      const admin = await b2.proprietaire.connect();
+      try {
+        await admin.query('SET session_replication_role = replica');
+        const d = await admin.query<{ rang: string; contenu_scelle: string; empreinte_precedente: Buffer }>(
+          'SELECT rang, contenu_scelle, empreinte_precedente FROM journal_changements WHERE changement_id = $1 ORDER BY rang DESC LIMIT 1',
+          [id],
+        );
+        const l = d.rows[0];
+        const contenu = JSON.stringify({ ...JSON.parse(l?.contenu_scelle ?? '{}'), auteur: 'oidc:intrus' });
+        // Réécriture complète et cohérente de la dernière ligne : contenu, colonnes et empreinte recalculés.
+        await admin.query(
+          `UPDATE journal_changements SET auteur = 'oidc:intrus', contenu_scelle = $2,
+                  empreinte = sha256(empreinte_precedente || convert_to($2, 'UTF8')) WHERE rang = $1`,
+          [l?.rang, contenu],
+        );
+      } finally {
+        await admin.query('SET session_replication_role = origin');
+        admin.release();
+      }
+      // La chaîne est valide (dernière ligne) ; l'ancre contredit l'empreinte consignée à l'audit.
+      expect(await verifierJournalChangements(b2.pool)).toMatchObject({ motif: 'ancre' });
+    } finally {
+      await b2.fermer();
+    }
   });
 });
