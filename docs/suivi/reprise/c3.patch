@@ -1,0 +1,639 @@
+diff --git a/apps/api/src/domaine/applications.ts b/apps/api/src/domaine/applications.ts
+index 2f395bf..f570418 100644
+--- a/apps/api/src/domaine/applications.ts
++++ b/apps/api/src/domaine/applications.ts
+@@ -416,6 +416,13 @@ export async function demanderAction(
+   // Une seule opération en vol : l'état n'est changé qu'à la fin de la tâche, donc une seconde demande validée sur
+   // le même état serait jouée sur la grappe avant d'être refusée (constat : désactiver puis arrêter → 0 instance).
+   await exigerAucuneOperationEnCours(c, app.id);
++  // ADM-08 : un locataire suspendu ne relance rien (reprendre une application en échec la remettrait en service) ;
++  // seule la suppression, qui suit APP-02, reste permise.
++  if (action !== 'supprimer') {
++    const org = await c.query<{ etat: string }>('SELECT etat FROM organisations WHERE id = $1', [app.organisation_id]);
++    if (org.rows[0]?.etat !== 'ACTIVE')
++      throw new ErreurMetier('ORGANIZATION_SUSPENDED', 403, 'ADM-08 : organisation suspendue, action refusée');
++  }
+   if (action === 'supprimer' && nomSaisi !== app.nom)
+     throw new ErreurMetier(
+       'NAME_CONFIRMATION_REQUIRED',
+diff --git a/apps/api/src/domaine/consommation-fond.ts b/apps/api/src/domaine/consommation-fond.ts
+new file mode 100644
+index 0000000..b2b9a65
+--- /dev/null
++++ b/apps/api/src/domaine/consommation-fond.ts
+@@ -0,0 +1,174 @@
++import { randomBytes } from 'node:crypto';
++import type pg from 'pg';
++import {
++  collecterMemoireProcesseur,
++  collecterStockage,
++  collecterTrafic,
++  derniereFinTrafic,
++  lignesDuJournal,
++  type PorteMetriques,
++} from './consommation.js';
++import type { Contexte } from './organisations.js';
++import { reconcilierSuspensions, type MoteurSuspension } from './suspension-locataire.js';
++
++/**
++ * ADM-08 et ADM-09 — tâches de fond du plan de contrôle : convergence des suspensions vers la grappe, et collecte
++ * de la consommation. Même forme que `demarrerPurgeReservations` (DAT-12) :
++ *  - un tour à la fois dans ce processus (un tour qui dure plus que l'intervalle fait sauter le suivant) ;
++ *  - un tour à la fois dans la plateforme : verrou consultatif de la base, pris SANS attendre — une autre instance
++ *    qui tient le verrou fait sauter le tour (les mesures ne sont donc jamais écrites deux fois) ;
++ *  - une panne d'une source ou de la grappe est ALERTÉE et réessayée au tour suivant, jamais masquée ni remplacée
++ *    par une valeur (aucun zéro inventé) ;
++ *  - arrêt propre : la minuterie est coupée et le tour en cours est attendu.
++ */
++
++const INTERVALLE_MIN_MS = 1000;
++const INTERVALLE_MAX_MS = 86_400_000;
++
++/** Clés des verrous consultatifs (entiers 32 bits stables, propres à ces deux tâches). */
++const VERROU_SUSPENSIONS = 150_801;
++const VERROU_CONSOMMATION = 150_902;
++
++export type Alerter = (message: string, champs: Record<string, unknown>) => void;
++
++const nomErreur = (e: unknown): string => (e instanceof Error ? e.name : '');
++
++function verifierIntervalle(ms: number): void {
++  if (!Number.isFinite(ms) || ms < INTERVALLE_MIN_MS || ms > INTERVALLE_MAX_MS)
++    throw new Error(`intervalle invalide : ${String(ms)} ms (entre 1 s et 24 h)`);
++}
++
++/** Exécute `travail` si le verrou consultatif est libre ; rend `false` sans rien faire s'il est tenu ailleurs. */
++export async function exclusif(pool: pg.Pool, verrou: number, travail: () => Promise<void>): Promise<boolean> {
++  const c = await pool.connect();
++  try {
++    const r = await c.query<{ ok: boolean }>('SELECT pg_try_advisory_lock($1) AS ok', [verrou]);
++    if (r.rows[0]?.ok !== true) return false;
++    try {
++      await travail();
++    } finally {
++      await c.query('SELECT pg_advisory_unlock($1)', [verrou]);
++    }
++    return true;
++  } finally {
++    c.release();
++  }
++}
++
++/** Minuterie bornée : un tour à la fois, arrêt propre. Rend la fonction d'arrêt. */
++function demarrerBornee(tour: () => Promise<void>, intervalleMs: number): () => Promise<void> {
++  verifierIntervalle(intervalleMs);
++  let enCours: Promise<void> | undefined;
++  let arrete = false;
++  const minuterie = setInterval(() => {
++    if (arrete || enCours !== undefined) return;
++    enCours = tour().finally(() => {
++      enCours = undefined;
++    });
++  }, intervalleMs);
++  minuterie.unref();
++  return async () => {
++    arrete = true;
++    clearInterval(minuterie);
++    await enCours;
++  };
++}
++
++/** ADM-08 : un tour de convergence ; toute application non convergée est alertée (et reprise au tour suivant). */
++export async function tourSuspensions(m: MoteurSuspension, alerter: Alerter): Promise<boolean> {
++  return exclusif(m.pool, VERROU_SUSPENSIONS, async () => {
++    const x: Contexte = { auteur: 'systeme:suspension', correlation: randomBytes(16).toString('hex') };
++    try {
++      await reconcilierSuspensions(m, x);
++    } catch (e) {
++      alerter('suspension des locataires : application non convergée (ADM-08)', {
++        nom: nomErreur(e),
++        echecs: e instanceof AggregateError ? e.errors.length : 1,
++      });
++    }
++  }).catch((e: unknown) => {
++    alerter('suspension des locataires : tour en échec (ADM-08)', { nom: nomErreur(e) });
++    return false;
++  });
++}
++
++/** ADM-08 : convergence périodique des instances vers le registre des suspensions. */
++export function demarrerSuspensions(m: MoteurSuspension, alerter: Alerter, intervalleMs = 15_000): () => Promise<void> {
++  return demarrerBornee(async () => {
++    await tourSuspensions(m, alerter);
++  }, intervalleMs);
++}
++
++export interface ConfigConsommation {
++  readonly pool: pg.Pool;
++  /** Source mémoire et processeur (metrics.k8s.io) ; absente : ces deux grandeurs ne sont PAS mesurées. */
++  readonly metriques?: PorteMetriques;
++  /** Dossier du journal d'accès des passerelles ; absent : le trafic n'est PAS mesuré. */
++  readonly dossierJournal?: string;
++  readonly intervalleMs: number;
++  /**
++   * Délai de grâce de la fin de fenêtre de trafic : une ligne est écrite après la fin de sa requête ; la fenêtre
++   * s'arrête donc un peu avant « maintenant » pour ne pas manquer une ligne encore en écriture (défaut : 5 s).
++   */
++  readonly graceMs?: number;
++  readonly horloge?: () => Date;
++}
++
++export interface BilanTour {
++  /** Sources lues ce tour-ci, par grandeur ; une source en panne n'y figure pas (elle est alertée). */
++  readonly ecrites: Readonly<Record<'memoire_processeur' | 'stockage' | 'trafic', number | null>>;
++}
++
++/**
++ * ADM-09 : un tour de collecte. Chaque source est indépendante : la panne de l'une n'arrête pas les autres.
++ * Trafic : la fenêtre COMMENCE à la fin de la dernière fenêtre mesurée (aucun octet ignoré, aucun compté deux
++ * fois) et s'arrête à `maintenant − grâce`. Sans fenêtre précédente, la première ne remonte que d'un intervalle :
++ * le trafic antérieur au premier tour n'est pas mesuré (non vérifiable : on ne sait pas depuis quand le journal
++ * court sans avoir été mesuré).
++ */
++export async function tourConsommation(c: ConfigConsommation, alerter: Alerter): Promise<BilanTour | null> {
++  const horloge = c.horloge ?? ((): Date => new Date());
++  let bilan: BilanTour | undefined;
++  const pris = await exclusif(c.pool, VERROU_CONSOMMATION, async () => {
++    const ecrites: Record<'memoire_processeur' | 'stockage' | 'trafic', number | null> = {
++      memoire_processeur: null,
++      stockage: null,
++      trafic: null,
++    };
++    const essayer = async (nom: keyof typeof ecrites, source: string, f: () => Promise<number>): Promise<void> => {
++      try {
++        ecrites[nom] = await f();
++      } catch (e) {
++        alerter(`consommation : collecte « ${source} » en échec (ADM-09)`, { nom: nomErreur(e) });
++      }
++    };
++    if (c.metriques !== undefined) {
++      const metriques = c.metriques;
++      await essayer('memoire_processeur', 'metrics.k8s.io', () =>
++        collecterMemoireProcesseur(c.pool, metriques, horloge),
++      );
++    }
++    await essayer('stockage', 'registre-usage', () => collecterStockage(c.pool, horloge));
++    if (c.dossierJournal !== undefined) {
++      const dossier = c.dossierJournal;
++      await essayer('trafic', 'journal-passerelle', async () => {
++        const fin = new Date(horloge().getTime() - (c.graceMs ?? 5000));
++        const debut = (await derniereFinTrafic(c.pool)) ?? new Date(fin.getTime() - c.intervalleMs);
++        if (!(debut.getTime() < fin.getTime())) return 0;
++        const b = await collecterTrafic(c.pool, lignesDuJournal(dossier), debut, fin);
++        return b.ecrites;
++      });
++    }
++    bilan = { ecrites };
++  });
++  return pris ? (bilan ?? null) : null;
++}
++
++/** ADM-09 : collecte périodique de la consommation (mémoire, processeur, stockage, trafic). */
++export function demarrerConsommation(c: ConfigConsommation, alerter: Alerter): () => Promise<void> {
++  return demarrerBornee(async () => {
++    await tourConsommation(c, alerter).catch((e: unknown) => {
++      alerter('consommation : tour en échec (ADM-09)', { nom: nomErreur(e) });
++    });
++  }, c.intervalleMs);
++}
+diff --git a/apps/api/src/domaine/consommation.ts b/apps/api/src/domaine/consommation.ts
+index b777255..d1d5982 100644
+--- a/apps/api/src/domaine/consommation.ts
++++ b/apps/api/src/domaine/consommation.ts
+@@ -21,6 +21,12 @@ import { espaceDe } from './deploiement.js';
+  *    réponse (`size`) de chaque requête de la fenêtre, attribués par nom de site. Les en-têtes, le handshake TLS et
+  *    les requêtes dont l'hôte n'est celui d'aucune application ne sont pas comptés (ces dernières sont dénombrées
+  *    dans `detail.non_attribuees`).
++ * Rattachement à un intervalle (lecture, export, relevé) : une mesure appartient à ]début, fin] par la FIN de sa
++ * période (`periode_fin`) : une fenêtre de trafic [d, f) se lit donc avec la même borne f, et une mesure qui
++ * s'achève exactement à `début` appartient à l'intervalle précédent. Des intervalles contigus se partagent donc les mesures sans en compter une deux fois ;
++ * `lireMesures` et `releveConsommation` appliquent la même règle (`DANS_INTERVALLE`).
++ * Trafic : les fenêtres lues dans le journal ne se chevauchent JAMAIS (une fenêtre qui en recoupe une autre déjà
++ * mesurée est refusée : les mêmes lignes seraient comptées deux fois) ; seul le rejeu EXACT d'une fenêtre est admis.
+  * NON MESURÉ (non vérifié) : volumes persistants (kubelet), stockage des bases de données, sortie réseau des pods
+  * (vue de la passerelle seulement : le trafic d'un site ne passant pas par une passerelle n'est pas vu).
+  */
+@@ -207,6 +213,16 @@ export async function collecterTrafic(
+   debut: Date,
+   fin: Date,
+ ): Promise<BilanTrafic> {
++  if (!(debut.getTime() < fin.getTime())) throw new Error('fenêtre de trafic vide ou inversée');
++  // Aucune ligne du journal ne doit être comptée deux fois : refuse une fenêtre qui en recoupe une autre.
++  const recoupe = await pool.query(
++    `SELECT 1 FROM mesures_consommation
++      WHERE grandeur = 'trafic' AND source = $1 AND periode_debut < $3 AND periode_fin > $2
++        AND NOT (periode_debut = $2 AND periode_fin = $3) LIMIT 1`,
++    [SOURCE_TRAFIC, debut, fin],
++  );
++  if ((recoupe.rowCount ?? 0) > 0)
++    throw new Error('fenêtre de trafic : recoupe une fenêtre déjà mesurée (double comptage refusé)');
+   const routes = await pool.query<{ nom_complet: string; organisation_id: string; nom: string }>(
+     `SELECT ra.nom_complet, a.organisation_id, a.nom FROM routes_application ra JOIN applications a ON a.id = ra.application_id`,
+   );
+@@ -267,8 +283,29 @@ export interface Mesure {
+   readonly detail: Readonly<Record<string, unknown>>;
+ }
+ 
+-/** Mesures d'UN locataire dont la période recoupe [debut, fin] : jamais celles d'un autre. */
+-export async function lireMesures(pool: pg.Pool, organisationId: string, debut: Date, fin: Date): Promise<Mesure[]> {
++/** Règle unique d'appartenance à l'intervalle ]$2, $3] : la FIN de la période de la mesure. */
++const DANS_INTERVALLE = 'periode_fin > $2 AND periode_fin <= $3';
++
++/** Fin de la dernière fenêtre de trafic mesurée (toutes organisations : le journal est commun), ou `null`. */
++export async function derniereFinTrafic(pool: pg.Pool): Promise<Date | null> {
++  const r = await pool.query<{ fin: Date | null }>(
++    "SELECT max(periode_fin) AS fin FROM mesures_consommation WHERE grandeur = 'trafic' AND source = $1",
++    [SOURCE_TRAFIC],
++  );
++  return r.rows[0]?.fin ?? null;
++}
++
++/**
++ * Mesures d'UN locataire de l'intervalle ]debut, fin] (règle `DANS_INTERVALLE`) : jamais celles d'un autre.
++ * `limite` : nombre maximal de lignes ; au-delà, rend `limite + 1` lignes pour que l'appelant le détecte.
++ */
++export async function lireMesures(
++  pool: pg.Pool,
++  organisationId: string,
++  debut: Date,
++  fin: Date,
++  limite?: number,
++): Promise<Mesure[]> {
+   const r = await pool.query<{
+     application: string;
+     grandeur: Grandeur;
+@@ -281,9 +318,9 @@ export async function lireMesures(pool: pg.Pool, organisationId: string, debut:
+   }>(
+     `SELECT application, grandeur, unite, valeur::text, periode_debut, periode_fin, source, detail
+        FROM mesures_consommation
+-      WHERE organisation_id = $1 AND periode_fin >= $2 AND periode_debut <= $3
+-      ORDER BY periode_fin, application, grandeur, source`,
+-    [organisationId, debut, fin],
++      WHERE organisation_id = $1 AND ${DANS_INTERVALLE}
++      ORDER BY periode_fin, application, grandeur, source${limite === undefined ? '' : ' LIMIT $4'}`,
++    limite === undefined ? [organisationId, debut, fin] : [organisationId, debut, fin, limite + 1],
+   );
+   return r.rows.map((l) => ({
+     application: l.application,
+@@ -369,7 +406,7 @@ export async function releveConsommation(
+     `SELECT application, grandeur, unite, count(*)::text AS n, sum(valeur)::text AS somme,
+             round(avg(valeur))::text AS moyenne, max(valeur)::text AS maximum
+        FROM mesures_consommation
+-      WHERE organisation_id = $1 AND periode_fin >= $2 AND periode_fin < $3
++      WHERE organisation_id = $1 AND ${DANS_INTERVALLE}
+       GROUP BY application, grandeur, unite ORDER BY application, grandeur`,
+     [organisationId, debut, fin],
+   );
+diff --git a/apps/api/src/domaine/jetons-api.ts b/apps/api/src/domaine/jetons-api.ts
+index fe455db..eebd105 100644
+--- a/apps/api/src/domaine/jetons-api.ts
++++ b/apps/api/src/domaine/jetons-api.ts
+@@ -23,6 +23,7 @@ export const PORTEES = [
+   'evenements:lire',
+   'crochets:gerer',
+   'jetons:gerer',
++  'consommation:lire',
+ ] as const;
+ export type Portee = (typeof PORTEES)[number];
+ 
+@@ -46,6 +47,7 @@ export const ACTION_DE_PORTEE: Readonly<Record<Portee, string>> = {
+   'evenements:lire': 'evenement.suivre',
+   'crochets:gerer': 'crochet.gerer',
+   'jetons:gerer': 'jeton_api.gerer',
++  'consommation:lire': 'facturation.lire',
+ };
+ 
+ export function porteesDuRole(attributions: readonly Attribution[], organisationId: string): Set<Portee> {
+diff --git a/apps/api/src/domaine/suspension-locataire.ts b/apps/api/src/domaine/suspension-locataire.ts
+index 5884ffc..3b92bae 100644
+--- a/apps/api/src/domaine/suspension-locataire.ts
++++ b/apps/api/src/domaine/suspension-locataire.ts
+@@ -20,6 +20,16 @@ import { analyserSource } from './source-deploiement.js';
+  *
+  * Réactivation : chaque application SUSPENDUE reprend EXACTEMENT son état d'avant (ARRETEE reste ARRETEE,
+  * DESACTIVEE reste DESACTIVEE) ; ses instances ne sont relancées que si elle tournait.
++ *
++ * Applications en cours d'opération au moment de la suspension (limite connue, éprouvée par les tests) :
++ *  - PROVISIONNEMENT, MISE_A_JOUR, RETOUR_ARRIERE : la machine ne les suspend pas. L'ACCÈS est coupé tout de suite
++ *    (la page d'information dépend de l'état de l'ORGANISATION, pas de celui de l'application). L'opération en vol
++ *    s'achève (EN_SERVICE) ; ses instances tournent alors jusqu'au prochain tour de `reconcilierSuspensions` (15 s
++ *    par défaut dans principal.ts), qui suspend l'application (rattrapage) et met ses réplicas à 0.
++ *  - ECHEC : non suspendue, rien n'est à arrêter par ce chemin. `demanderAction` refuse de la reprendre tant que
++ *    l'organisation est suspendue (403 ORGANIZATION_SUSPENDED) ; seule la suppression (APP-02) reste permise.
++ *  - Réactivation : une application jamais suspendue (opération en vol) n'est pas touchée, et la suspension close
++ *    n'est plus rattrapée.
+  */
+ 
+ /** États que la machine « application » sait suspendre. */
+diff --git a/apps/api/src/http/serveur.ts b/apps/api/src/http/serveur.ts
+index ad88e08..5d1f9bd 100644
+--- a/apps/api/src/http/serveur.ts
++++ b/apps/api/src/http/serveur.ts
+@@ -84,6 +84,7 @@ import {
+   validerSession,
+   type ConfigConnexion,
+ } from '../domaine/sessions.js';
++import { exporterCsv, exporterJson, lireMesures, releveConsommation } from '../domaine/consommation.js';
+ import { reactiverApplications, suspendreApplications } from '../domaine/suspension-locataire.js';
+ import { changerEtatOrganisation, creerOrganisation, type Contexte } from '../domaine/organisations.js';
+ import { autoriser, type Attribution, type Condition, type Role } from '@souverainnet/contracts';
+@@ -537,6 +538,9 @@ function envoyer(
+   return r.reponse;
+ }
+ 
++/** ADM-09 : nombre maximal de mesures d'un export (au-delà : 413, l'appelant réduit la fenêtre). */
++const LIGNES_EXPORT_MAX = 20_000;
++
+ const memeOrganisation = (x: { principal: PrincipalJeton }, organisationId: string): void => {
+   // Cloisonnement : une autre organisation est introuvable, pas interdite (aucune fuite d'existence).
+   identifiant(organisationId);
+@@ -573,6 +577,51 @@ class ControleurOrganisations {
+     };
+   }
+ 
++  /**
++   * ADM-09 : consommation mesurée de l'organisation du jeton, sur ]depuis, jusqua] (rattachement par la fin de la
++   * période). Cloisonnée : l'organisation du chemin doit être celle du jeton, sinon 404. Droit `facturation.lire`.
++   */
++  @Get('organizations/:organisationId/consumption')
++  @Exige('consommation:lire')
++  async consommation(
++    @Req() req: Requete,
++    @Res({ passthrough: true }) rep: FastifyReply,
++    @Param('organisationId') id: string,
++    @Query() q: Record<string, unknown>,
++  ): Promise<unknown> {
++    memeOrganisation(contexteDe(req), id);
++    for (const nom of Object.keys(q))
++      if (!['depuis', 'jusqua', 'format'].includes(nom))
++        throw new ErreurMetier('FILTER_UNKNOWN', 400, `paramètre non pris en charge : ${nom.slice(0, 64)}`);
++    const date = (nom: 'depuis' | 'jusqua'): Date => {
++      const v = q[nom];
++      const d = typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.]+(Z|[+-]\d{2}:\d{2})$/.test(v) ? new Date(v) : null;
++      if (d === null || Number.isNaN(d.getTime()))
++        throw new ErreurMetier('VALIDATION_FAILED', 400, `${nom} : horodatage ISO 8601 obligatoire`);
++      return d;
++    };
++    const [depuis, jusqua] = [date('depuis'), date('jusqua')];
++    if (!(depuis.getTime() < jusqua.getTime()))
++      throw new ErreurMetier('VALIDATION_FAILED', 400, 'depuis doit précéder jusqua');
++    if (jusqua.getTime() - depuis.getTime() > 366 * 86_400_000)
++      throw new ErreurMetier('VALIDATION_FAILED', 400, 'fenêtre de 366 jours au plus');
++    const format = q['format'] ?? 'json';
++    if (format !== 'json' && format !== 'csv' && format !== 'releve')
++      throw new ErreurMetier('VALIDATION_FAILED', 400, 'format : json, csv ou releve');
++    if (format === 'releve')
++      return { organisation: id, lignes: await releveConsommation(this.config.pool, id, depuis, jusqua) };
++    const mesures = await lireMesures(this.config.pool, id, depuis, jusqua, LIGNES_EXPORT_MAX);
++    if (mesures.length > LIGNES_EXPORT_MAX)
++      throw new ErreurMetier('EXPORT_TOO_LARGE', 413, 'trop de mesures : réduire la fenêtre');
++    if (format === 'csv') {
++      void rep.header('content-type', 'text/csv; charset=utf-8');
++      void rep.header('content-disposition', 'attachment; filename="consommation.csv"');
++      return exporterCsv(mesures);
++    }
++    void rep.header('content-type', 'application/json; charset=utf-8');
++    return exporterJson(id, mesures);
++  }
++
+   @Get('organizations/:organisationId/api-tokens')
+   @Exige('jetons:gerer')
+   async listerJetons(
+diff --git a/apps/api/src/principal.ts b/apps/api/src/principal.ts
+index ad98bbd..75354a5 100644
+--- a/apps/api/src/principal.ts
++++ b/apps/api/src/principal.ts
+@@ -41,6 +41,11 @@ import { isIP } from 'node:net';
+  *   SOUVERAIN_BANC_SANS_GVISOR « oui » : nœuds sans gVisor (dev seulement)
+  *   L'API Kubernetes est celle de la grappe (compte de service du pod) ; aucun service de données (PorteDonnees) ni
+  *   magasin d'archives n'est branché : suppression et migration restent refusées, l'archive ZIP reste fermée.
++ *   Consommation par locataire (ADM-09) et convergence des suspensions (ADM-08) :
++ *   SOUVERAIN_CONSOMMATION_JOURNAL  dossier du journal d'accès des passerelles (lu par ce processus) : mesure du
++ *                              trafic ; obligatoire en prod (échec fermé : sans lui, le trafic ne serait pas mesuré)
++ *   SOUVERAIN_CONSOMMATION_INTERVALLE_S  période de la collecte (300 s par défaut ; 5 s à 24 h)
++ *                              Mémoire et processeur : API metrics.k8s.io de la grappe (compte de service du pod).
+  *   SOUVERAIN_PASSERELLES_CONFIG  fichier JSON des passerelles HTTPS par région (cibles d'exécution, autorité ACME) :
+  *                              active le planificateur SEC-10/PKI-07 (régénération et application sans action humaine)
+  */
+@@ -83,6 +88,8 @@ import { lireModeleEspace } from './domaine/deploiement.js';
+ import { powerDns } from './infra/powerdns.js';
+ import { passerellesDeLEnvironnement, portePasserelle } from './infra/passerelle-porte.js';
+ import { demarrerPlanificateurPasserelles } from './domaine/passerelles.js';
++import { demarrerConsommation, demarrerSuspensions, type ConfigConsommation } from './domaine/consommation-fond.js';
++import { metriquesKubernetes } from './infra/metriques-k8s.js';
+ import {
+   demarrerReconciliationDns,
+   surveillerSeries,
+@@ -175,6 +182,48 @@ export function moteurDeLEnvironnement(
+   };
+ }
+ 
++/**
++ * ADM-09 : sources de la consommation, depuis l'environnement. Échec fermé : en production, une source absente
++ * (journal des passerelles, API de la grappe) refuse le démarrage plutôt que de laisser une grandeur sans mesure.
++ * En dev, ce qui n'est pas configuré n'est pas mesuré ; rien configuré : aucune collecte. Aucune valeur inventée.
++ */
++export function consommationDeLEnvironnement(
++  env: Env,
++  profil: Profil,
++  pool: ConfigConsommation['pool'],
++  dossierServiceAccount = '/var/run/secrets/kubernetes.io/serviceaccount',
++): ConfigConsommation | undefined {
++  const journal = env['SOUVERAIN_CONSOMMATION_JOURNAL'];
++  const hote = env['KUBERNETES_SERVICE_HOST'];
++  if (profil === 'prod') {
++    if (journal === undefined || journal === '')
++      throw new Error('profil prod refusé : SOUVERAIN_CONSOMMATION_JOURNAL requise (trafic par locataire, ADM-09)');
++    if (hote === undefined || hote === '')
++      throw new Error('profil prod refusé : KUBERNETES_SERVICE_HOST absent (mémoire et processeur, ADM-09)');
++  }
++  const brut = env['SOUVERAIN_CONSOMMATION_INTERVALLE_S'];
++  const secondes = brut === undefined || brut === '' ? 300 : Number(brut);
++  if (!Number.isInteger(secondes) || secondes < 5 || secondes > 86_400)
++    throw new Error('SOUVERAIN_CONSOMMATION_INTERVALLE_S : entier entre 5 et 86400');
++  const avecJournal = journal !== undefined && journal !== '';
++  const avecGrappe = hote !== undefined && hote !== '';
++  if (!avecJournal && !avecGrappe) return undefined;
++  return {
++    pool,
++    intervalleMs: secondes * 1000,
++    ...(avecJournal ? { dossierJournal: journal } : {}),
++    ...(avecGrappe
++      ? {
++          metriques: metriquesKubernetes({
++            serveur: `https://${hote.includes(':') ? `[${hote}]` : hote}:${env['KUBERNETES_SERVICE_PORT'] ?? '443'}`,
++            ca: readFileSync(`${dossierServiceAccount}/ca.crt`),
++            jeton: () => readFileSync(`${dossierServiceAccount}/token`, 'utf8').trim(),
++          }),
++        }
++      : {}),
++  };
++}
++
+ /**
+  * T2-02 : zones du service de résolution (paramètres SOA/NS, régions et passerelles, zone d'amorçage), lues
+  * dans le fichier SOUVERAIN_DNS_CONFIG. Obligatoire en production : sans lui, aucune zone n'est jamais créée.
+@@ -680,6 +729,16 @@ export async function demarrer(
+   const arreterExecutant = demarrerExecutant(pool, executants, (e: unknown) => {
+     config.journal?.('alerte', 'exécutant des tâches en échec', { nom: e instanceof Error ? e.name : '' });
+   });
++  // ADM-08 : les instances suivent le registre des suspensions (arrêt sans suppression, remise en service).
++  const alerterFond: Parameters<typeof demarrerSuspensions>[1] = (m, champs) => config.journal?.('alerte', m, champs);
++  const arreterSuspensions =
++    moteur === undefined ? (): Promise<void> => Promise.resolve() : demarrerSuspensions(moteur, alerterFond);
++  // ADM-09 : collecte de la consommation (mémoire, processeur, stockage, trafic), un tour à la fois.
++  const consommation = consommationDeLEnvironnement(env, profil, pool);
++  const arreterConsommation =
++    consommation === undefined
++      ? (): Promise<void> => Promise.resolve()
++      : demarrerConsommation(consommation, alerterFond);
+   const arreterPublieur = demarrerPublieur(
+     pool,
+     valkey,
+@@ -721,6 +780,8 @@ export async function demarrer(
+       clearInterval(alertesSecours);
+       clearInterval(collecteConnexions);
+       await arreterExecutant();
++      await arreterSuspensions();
++      await arreterConsommation();
+       await arreterPublieur();
+       await arreterDns();
+       await Promise.all(arretsPasserelles.map((a) => a()));
+diff --git a/contracts/openapi.yaml b/contracts/openapi.yaml
+index 4d2f876..b7b8c8a 100644
+--- a/contracts/openapi.yaml
++++ b/contracts/openapi.yaml
+@@ -771,6 +771,37 @@ paths:
+                     properties:
+                       elements: { type: array, items: { $ref: '#/components/schemas/Tache' } }
+         default: { $ref: '#/components/responses/Probleme' }
++  /organizations/{organisationId}/consumption:
++    parameters: [{ $ref: '#/components/parameters/OrganisationId' }]
++    get:
++      tags: [organisations]
++      operationId: exporterConsommation
++      description: |
++        ADM-09 — consommation mesurée de l'organisation (mémoire, processeur, stockage, trafic) : une ligne par
++        mesure du registre (période, source, valeur, unité), jamais celles d'une autre organisation. Une mesure
++        appartient à l'intervalle ]depuis, jusqua] par la FIN de sa période. Portée consommation:lire (droit
++        facturation.lire). Formats : json (défaut), csv (RFC 4180) ou releve (agrégat par application pour FIN-02).
++      parameters:
++        - name: depuis
++          in: query
++          required: true
++          schema: { $ref: '#/components/schemas/Horodatage' }
++        - name: jusqua
++          in: query
++          required: true
++          schema: { $ref: '#/components/schemas/Horodatage' }
++        - name: format
++          in: query
++          schema: { enum: [json, csv, releve], default: json }
++      responses:
++        '200':
++          description: Mesures de la fenêtre
++          content:
++            application/json:
++              schema: { type: object }
++            text/csv:
++              schema: { type: string }
++        default: { $ref: '#/components/responses/Probleme' }
+   /organizations/{organisationId}/api-tokens:
+     parameters: [{ $ref: '#/components/parameters/OrganisationId' }]
+     get:
+@@ -1486,6 +1517,7 @@ components:
+         - evenements:lire
+         - crochets:gerer
+         - jetons:gerer
++        - consommation:lire
+     NouveauJetonApi:
+       type: object
+       additionalProperties: false
+diff --git a/tests/integration/suspension-locataire.test.ts b/tests/integration/suspension-locataire.test.ts
+index b10d8bc..7287e6d 100644
+--- a/tests/integration/suspension-locataire.test.ts
++++ b/tests/integration/suspension-locataire.test.ts
+@@ -433,6 +433,83 @@ describe('ADM-08 — convergence de la grappe vers le registre', () => {
+     expect([...g.replicas.values()].every((n) => n === 0)).toBe(true);
+   });
+ 
++  it('ADM-08 : une application en MISE_A_JOUR est déjà hors d’accès (page d’information), puis arrêtée dès la fin de l’opération', async () => {
++    const { org, apps } = await locataire(['EN_SERVICE']);
++    const a = apps[0];
++    if (a === undefined) throw new Error('application absente');
++    const nom =
++      (await pool.query<{ domaine: string }>('SELECT domaine FROM applications WHERE id = $1', [a.id])).rows[0]
++        ?.domaine ?? '';
++    const region = `r${sfx()}`;
++    await pool.query("INSERT INTO routes_passerelle (nom, region, amont) VALUES ($1, $2, '10.42.0.9:8080')", [
++      nom,
++      region,
++    ]);
++    const suspendu = async (): Promise<boolean | undefined> =>
++      (await lireRegistrePasserelle(pool, region)).routes.find((r) => r.nom === nom)?.suspendu;
++    expect(await suspendu()).toBeFalsy();
++    await transaction(pool, (c) => changerEtatApplication(c, ctx(), a.id, 'mettre_a_jour'));
++    await suspendre(org);
++    expect(await etatApp(a.id)).toBe('MISE_A_JOUR');
++    // L'accès est coupé AVANT que l'opération s'achève : la page dépend de l'état de l'organisation.
++    expect(await suspendu()).toBe(true);
++    // L'opération s'achève pendant la suspension : l'application tourne jusqu'au tour suivant, qui l'arrête.
++    await transaction(pool, (c) => changerEtatApplication(c, ctx(), a.id, 'terminer'));
++    const g = grappeEnregistreuse();
++    const m = { pool, grappe: g.porte, registreInterne: REG, options: { bancSansGvisor: true }, delaiPretMs: 2000 };
++    expect(await reconcilierSuspensions(m, ctx(), org)).toMatchObject({ rattrapees: 1, arretees: 1 });
++    expect([...g.replicas.values()]).toEqual([0]);
++    // Après réactivation, rien n'est rattrapé : la suspension est close.
++    await reactiver(org);
++    expect(await suspendu()).toBeFalsy();
++    expect(await reconcilierSuspensions(m, ctx(), org)).toMatchObject({ rattrapees: 0, arretees: 0 });
++  });
++
++  it('ADM-08 : PROVISIONNEMENT et ECHEC ne sont pas suspendus ; une application en échec ne peut être reprise tant que le locataire est suspendu', async () => {
++    const ident = `org-c3-${sfx()}`;
++    const org = await transaction(pool, (c) => creerOrganisation(c, ctx(), ident, 'org c3'));
++    const creer = async (echouer: boolean): Promise<string> => {
++      const nom = `c3a${sfx()}`;
++      return transaction(pool, async (c) => {
++        const d = await demanderCreation(c, ctx(), { quotas, registreInterne: REG }, org, manifeste(nom, ident));
++        if (echouer) await changerEtatApplication(c, ctx(), d.applicationId, 'echouer');
++        return d.applicationId;
++      });
++    };
++    const enCours = await creer(false);
++    const enEchec = await creer(true);
++    const aSupprimer = await creer(true);
++    expect([await etatApp(enCours), await etatApp(enEchec)]).toEqual(['PROVISIONNEMENT', 'ECHEC']);
++    await suspendre(org);
++    expect([await etatApp(enCours), await etatApp(enEchec)]).toEqual(['PROVISIONNEMENT', 'ECHEC']);
++    expect(
++      (
++        await pool.query(
++          'SELECT 1 FROM suspensions_application sa JOIN suspensions_locataire s ON s.id = sa.suspension_id WHERE s.organisation_id = $1',
++          [org],
++        )
++      ).rowCount,
++    ).toBe(0);
++    // La reprise d’une application en échec remettrait le locataire suspendu en service : refusée.
++    await expect(transaction(pool, (c) => demanderAction(c, ctx(), enEchec, 'reprendre'))).rejects.toMatchObject({
++      code: 'ORGANIZATION_SUSPENDED',
++      statut: 403,
++    });
++    // La suppression (APP-02, nom saisi) reste permise.
++    const nomEchec =
++      (await pool.query<{ nom: string }>('SELECT nom FROM applications WHERE id = $1', [aSupprimer])).rows[0]?.nom ??
++      '';
++    await expect(
++      transaction(pool, (c) => demanderAction(c, ctx(), aSupprimer, 'supprimer', nomEchec)),
++    ).resolves.toHaveProperty('tacheId');
++    // Réactivation : les applications jamais suspendues ne sont pas touchées ; la reprise redevient possible.
++    await reactiver(org);
++    expect(await etatApp(enCours)).toBe('PROVISIONNEMENT');
++    await expect(transaction(pool, (c) => demanderAction(c, ctx(), enEchec, 'reprendre'))).resolves.toHaveProperty(
++      'tacheId',
++    );
++  });
++
+   it('ADM-08 : seuls les états que la machine suspend sont consignés comme « état d’avant »', () => {
+     expect([...ETATS_SUSPENDABLES]).toEqual(['EN_SERVICE', 'DEGRADEE', 'ARRETEE', 'DESACTIVEE']);
+   });

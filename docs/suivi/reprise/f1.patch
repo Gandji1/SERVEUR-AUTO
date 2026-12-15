@@ -1,0 +1,435 @@
+diff --git a/apps/api/migrations/0044_routes_passerelle_insertion_application.sql b/apps/api/migrations/0044_routes_passerelle_insertion_application.sql
+new file mode 100644
+index 0000000..c78def9
+--- /dev/null
++++ b/apps/api/migrations/0044_routes_passerelle_insertion_application.sql
+@@ -0,0 +1,8 @@
++-- 0044 — correction de 0040 (T2-05, régression relevée à la troisième vérification). 0040 a retiré au rôle applicatif
++-- l'INSERT table entière sur routes_passerelle (pour qu'il ne pose ni en_ligne_le ni niveau_crs) et ne l'a rendu que
++-- pour les colonnes connues alors. Les colonnes ajoutées entre-temps par le moteur de déploiement et par le service
++-- statique mutualisé — hote_amont et statique (0035, T2-13), application_id (0039, T2-11) — sont insérées par
++-- l'application : sans ce droit, publier un site statique ou poser la route d'une application échouait
++-- (« permission denied for table routes_passerelle »). 0040 reste intacte (ENG-09).
++-- en_ligne_le, niveau_crs, id et cree_le restent hors du droit : la base les pose.
++GRANT INSERT (hote_amont, statique, application_id) ON routes_passerelle TO souverain_app;
+diff --git a/apps/api/src/infra/passerelle-porte.ts b/apps/api/src/infra/passerelle-porte.ts
+index 59161cd..e7b869d 100644
+--- a/apps/api/src/infra/passerelle-porte.ts
++++ b/apps/api/src/infra/passerelle-porte.ts
+@@ -11,8 +11,10 @@ import { spawn } from 'node:child_process';
+ import { readFileSync } from 'node:fs';
+ import type pg from 'pg';
+ import {
++  demarrerPlanificateurPasserelles,
+   genererConfiguration,
+   lireRegistrePasserelle,
++  repertoiresAcmeInternesDepuisEnvironnement,
+   type AutoriteAcme,
+   type OptionsPasserelle,
+   type PortePasserelle,
+@@ -103,19 +105,30 @@ export interface RegionPasserelles {
+ }
+ 
+ /**
+- * SOUVERAIN_PASSERELLES_CONFIG : fichier JSON `{ "regions": [{ "region", "cibles", "acme", "extensionsAlignees"?,
+- * "socketAdmin"?, "dossierJournal"?, "dossierDonnees"? }] }`. Facultatif : sans lui, aucune passerelle n'est pilotée
+- * par ce processus. Toute valeur invalide est refusée AU DÉMARRAGE (la génération à vide les contrôle).
++ * SOUVERAIN_PASSERELLES_CONFIG : fichier JSON `{ "regions": [{ "region", "cibles", "acme", "socketAdmin"?,
++ * "dossierJournal"?, "dossierDonnees"? }] }`. OBLIGATOIRE en production, comme SOUVERAIN_DNS_CONFIG : sans lui, aucune
++ * passerelle ne serait jamais régénérée (ni J+14 ni changement du registre), en silence. En dev, absent : aucune passerelle
++ * pilotée. Les répertoires ACME INTERNES viennent de PASSERELLE_ACME_INTERNES (DNS-18 : une autorité non déclarée interne
++ * est publique, et les noms des extensions alignées y sont alors écartés). Les extensions alignées viennent du registre,
++ * à chaque tour. Toute valeur invalide est refusée AU DÉMARRAGE (la génération à vide les contrôle).
+  */
+-export function passerellesDeLEnvironnement(env: Readonly<Record<string, string | undefined>>): RegionPasserelles[] {
++export function passerellesDeLEnvironnement(
++  env: Readonly<Record<string, string | undefined>>,
++  profil: 'dev' | 'prod' = 'dev',
++): RegionPasserelles[] {
+   const fichier = env['SOUVERAIN_PASSERELLES_CONFIG'];
+-  if (fichier === undefined || fichier === '') return [];
++  if (fichier === undefined || fichier === '') {
++    if (profil === 'prod')
++      throw new Error(
++        'profil prod refusé : SOUVERAIN_PASSERELLES_CONFIG requise (passerelles HTTPS par région, SEC-10 et PKI-07)',
++      );
++    return [];
++  }
+   const brut = JSON.parse(readFileSync(fichier, 'utf8')) as {
+     regions?: {
+       region?: unknown;
+       cibles?: unknown;
+       acme?: AutoriteAcme;
+-      extensionsAlignees?: unknown;
+       socketAdmin?: string;
+       dossierJournal?: string;
+       dossierDonnees?: string;
+@@ -123,6 +136,7 @@ export function passerellesDeLEnvironnement(env: Readonly<Record<string, string
+   };
+   if (!Array.isArray(brut.regions) || brut.regions.length === 0)
+     throw new Error('SOUVERAIN_PASSERELLES_CONFIG : « regions » non vide attendu');
++  const internes = repertoiresAcmeInternesDepuisEnvironnement(env);
+   return brut.regions.map((r) => {
+     if (typeof r.region !== 'string' || !/^[a-z][a-z0-9-]{1,30}$/.test(r.region))
+       throw new Error('SOUVERAIN_PASSERELLES_CONFIG : région invalide');
+@@ -131,10 +145,10 @@ export function passerellesDeLEnvironnement(env: Readonly<Record<string, string
+       dossierJournal: r.dossierJournal ?? '/var/log/passerelle',
+       dossierDonnees: r.dossierDonnees ?? '/data',
+       ...(r.acme !== undefined ? { acme: r.acme } : {}),
+-      ...(Array.isArray(r.extensionsAlignees) ? { extensionsAlignees: new Set(r.extensionsAlignees as string[]) } : {}),
++
+     };
+     try {
+-      genererConfiguration([], [], { ...options, maintenant: new Date() });
++      genererConfiguration([], [], { ...options, maintenant: new Date(), extensionsAlignees: new Set() });
+     } catch (e) {
+       throw new Error(`SOUVERAIN_PASSERELLES_CONFIG (${r.region}) : ${e instanceof Error ? e.message : String(e)}`, {
+         cause: e,
+@@ -143,3 +157,29 @@ export function passerellesDeLEnvironnement(env: Readonly<Record<string, string
+     return { region: r.region, cibles: controlerCibles(r.cibles), options };
+   });
+ }
++
++/**
++ * Démarre un planificateur par région configurée (SEC-10, PKI-07) et rend la fonction d'arrêt. Refus au démarrage si la
++ * configuration manque en production ; en dev sans configuration, aucun planificateur (et rien à arrêter).
++ */
++export function demarrerPasserelles(
++  env: Readonly<Record<string, string | undefined>>,
++  profil: 'dev' | 'prod',
++  pool: pg.Pool,
++  alerter: (message: string, champs: Record<string, unknown>) => void,
++  intervalleMs = 30_000,
++): () => Promise<void> {
++  const arrets = passerellesDeLEnvironnement(env, profil).map((r) =>
++    demarrerPlanificateurPasserelles(
++      portePasserelle({ pool, region: r.region, cibles: r.cibles }),
++      () => r.options,
++      (m, champs) => {
++        alerter(m, { region: r.region, ...champs });
++      },
++      intervalleMs,
++    ),
++  );
++  return async () => {
++    await Promise.all(arrets.map((a) => a()));
++  };
++}
+diff --git a/apps/api/src/principal.ts b/apps/api/src/principal.ts
+index ad98bbd..e547caa 100644
+--- a/apps/api/src/principal.ts
++++ b/apps/api/src/principal.ts
+@@ -42,7 +42,8 @@ import { isIP } from 'node:net';
+  *   L'API Kubernetes est celle de la grappe (compte de service du pod) ; aucun service de données (PorteDonnees) ni
+  *   magasin d'archives n'est branché : suppression et migration restent refusées, l'archive ZIP reste fermée.
+  *   SOUVERAIN_PASSERELLES_CONFIG  fichier JSON des passerelles HTTPS par région (cibles d'exécution, autorité ACME) :
+- *                              active le planificateur SEC-10/PKI-07 (régénération et application sans action humaine)
++ *                              active le planificateur SEC-10/PKI-07 (régénération et application sans action humaine) ;
++ *                              obligatoire en prod. PASSERELLE_ACME_INTERNES : répertoires ACME internes (DNS-18)
+  */
+ import { randomBytes, type KeyObject } from 'node:crypto';
+ import { fileURLToPath } from 'node:url';
+@@ -81,8 +82,7 @@ import { executantsApplications, nomsHebergesParApplication, type Moteur } from
+ import { analyseOsvHorsLigne, sbomSyft } from './domaine/construction.js';
+ import { lireModeleEspace } from './domaine/deploiement.js';
+ import { powerDns } from './infra/powerdns.js';
+-import { passerellesDeLEnvironnement, portePasserelle } from './infra/passerelle-porte.js';
+-import { demarrerPlanificateurPasserelles } from './domaine/passerelles.js';
++import { demarrerPasserelles } from './infra/passerelle-porte.js';
+ import {
+   demarrerReconciliationDns,
+   surveillerSeries,
+@@ -501,6 +501,8 @@ export interface Intervalles {
+   readonly alertesMs: number;
+   /** DNS-15 : relevé des numéros de série (30 s par défaut). */
+   readonly seriesMs?: number;
++  /** SEC-10, PKI-07 : tour du planificateur des passerelles (30 s par défaut). */
++  readonly passerellesMs?: number;
+ }
+ 
+ export async function demarrer(
+@@ -666,12 +668,12 @@ export async function demarrer(
+       : demarrerReconciliationDns(pool, dns, zonesDns, (m, champs) => config.journal?.('alerte', m, champs));
+   // SEC-10, PKI-07 : le planificateur des passerelles relit le registre toutes les 30 s ; un changement du registre
+   // (route, site désactivé, dérogation) ou l'échéance J+14 régénère et applique la configuration, sans action humaine.
+-  const arretsPasserelles = passerellesDeLEnvironnement(env).map((r) =>
+-    demarrerPlanificateurPasserelles(
+-      portePasserelle({ pool, region: r.region, cibles: r.cibles }),
+-      () => r.options,
+-      (m, champs) => config.journal?.('alerte', m, { region: r.region, ...champs }),
+-    ),
++  const arreterPasserelles = demarrerPasserelles(
++    env,
++    profil,
++    pool,
++    (m, champs) => config.journal?.('alerte', m, champs),
++    intervalles.passerellesMs ?? 30_000,
+   );
+   const executants = {
+     ...(grappe === undefined ? EXECUTANTS : { ...EXECUTANTS, ...executantsNoeuds() }),
+@@ -723,7 +725,7 @@ export async function demarrer(
+       await arreterExecutant();
+       await arreterPublieur();
+       await arreterDns();
+-      await Promise.all(arretsPasserelles.map((a) => a()));
++      await arreterPasserelles();
+       await serveur.fermer();
+       valkey?.disconnect();
+       abonne?.disconnect();
+diff --git a/tests/grappe/locataire-suspension.test.ts b/tests/grappe/locataire-suspension.test.ts
+index 7f6d505..643cf55 100644
+--- a/tests/grappe/locataire-suspension.test.ts
++++ b/tests/grappe/locataire-suspension.test.ts
+@@ -124,6 +124,7 @@ const attendre = async (quoi: string, ms: number, cond: () => boolean | Promise<
+ };
+ 
+ let pool: pg.Pool;
++let proprietaire: pg.Pool;
+ let fermerBase: () => Promise<void>;
+ let zot: ZotEssai;
+ let acces: AccesApi;
+@@ -344,6 +345,7 @@ beforeAll(async () => {
+   });
+   const b = await baseDeTest();
+   pool = b.pool;
++  proprietaire = b.proprietaire;
+   fermerBase = b.fermer;
+   org = await transaction(pool, (c) => creerOrganisation(c, ctx(), IDENT_ORG, 'org c3'));
+   extension = `c3x${sfx}`;
+@@ -661,8 +663,9 @@ describe('ADM-08 — suspension d’un locataire réel sans destruction', () =>
+     });
+     await new Promise<void>((ok) => amont.listen(0, '0.0.0.0', ok));
+     amontAdresse = `${passerelleReseau}:${String((amont.address() as { port: number }).port)}`;
+-    await pool.query(
+-      "INSERT INTO routes_passerelle (nom, region, amont, en_ligne_le, niveau_crs) VALUES ($1, $2, $3, now() - interval '30 days', 1)",
++    // Le rôle applicatif ne date pas la mise en ligne (0040) : un site ancien est installé par le propriétaire des tables.
++    await proprietaire.query(
++      "INSERT INTO routes_passerelle (nom, region, amont, en_ligne_le) VALUES ($1, $2, $3, now() - interval '30 days')",
+       [domaine, REGION, amontAdresse],
+     );
+     const r0 = await lireRegistrePasserelle(pool, REGION);
+diff --git a/tests/integration/passerelles-demarrage.test.ts b/tests/integration/passerelles-demarrage.test.ts
+new file mode 100644
+index 0000000..f5d30d3
+--- /dev/null
++++ b/tests/integration/passerelles-demarrage.test.ts
+@@ -0,0 +1,171 @@
++/**
++ * T2-05 — câblage du planificateur des passerelles dans le plan de contrôle (SEC-10, PKI-07, DNS-18) : la configuration
++ * d'environnement est exigée en production, ses valeurs sont contrôlées au démarrage, les répertoires ACME internes
++ * (PASSERELLE_ACME_INTERNES) en font partie, et `demarrer()` exécute réellement un tour du planificateur sur le registre
++ * (la « passerelle » du banc est une commande qui enregistre la configuration reçue sur son entrée standard).
++ */
++import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { afterAll, beforeAll, describe, expect, it } from 'vitest';
++import { transaction } from '../../apps/api/src/donnees/base.js';
++import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
++import { passerellesDeLEnvironnement } from '../../apps/api/src/infra/passerelle-porte.js';
++import { demarrer } from '../../apps/api/src/principal.js';
++import { baseDeTest } from './base.js';
++
++const CA = 'https://ca.region-b.bni:9000/acme/acme/directory';
++let dossier = '';
++let base: Awaited<ReturnType<typeof baseDeTest>>;
++
++/** Écrit le fichier de configuration ; la « passerelle » enregistre ce qu'elle reçoit (entrée standard). */
++const configuration = (o: { regions?: unknown } = {}): { SOUVERAIN_PASSERELLES_CONFIG: string; sortie: string } => {
++  const sortie = join(dossier, `recu-${String(Math.random()).slice(2, 8)}.caddyfile`);
++  const f = join(dossier, `passerelles-${String(Math.random()).slice(2, 8)}.json`);
++  writeFileSync(
++    f,
++    JSON.stringify({
++      regions: o.regions ?? [
++        {
++          region: 'region-b',
++          cibles: [['sh', '-c', 'cat > "$0"', sortie]],
++          acme: { repertoire: CA, racine: '/conf/racine.pem', eab: false },
++        },
++      ],
++    }),
++  );
++  return { SOUVERAIN_PASSERELLES_CONFIG: f, sortie };
++};
++
++beforeAll(async () => {
++  dossier = mkdtempSync(join(tmpdir(), 'passerelles-demarrage-'));
++  base = await baseDeTest();
++}, 120_000);
++afterAll(async () => {
++  await base.fermer();
++  rmSync(dossier, { recursive: true, force: true });
++});
++
++describe('PKI-07 / SEC-10 — configuration des passerelles lue dans l’environnement', () => {
++  it('PKI-07 : exigée en production (comme SOUVERAIN_DNS_CONFIG), facultative en dev où rien n’est piloté', () => {
++    expect(() => passerellesDeLEnvironnement({}, 'prod')).toThrow(/SOUVERAIN_PASSERELLES_CONFIG requise/);
++    expect(() => passerellesDeLEnvironnement({ SOUVERAIN_PASSERELLES_CONFIG: '' }, 'prod')).toThrow(/requise/);
++    expect(passerellesDeLEnvironnement({}, 'dev')).toEqual([]);
++  });
++
++  it('PKI-07 : une valeur invalide est refusée au démarrage (régions vides, région mal formée, cibles vides ou mal formées, autorité ACME invalide)', () => {
++    const lire = (regions: unknown) => () => passerellesDeLEnvironnement(configuration({ regions }), 'dev');
++    const cibles = [['sh', '-c', 'cat']];
++    const acme = { repertoire: CA, racine: '/conf/racine.pem', eab: false };
++    expect(lire([])).toThrow(/regions/);
++    expect(lire([{ region: 'R B', cibles, acme }])).toThrow(/région invalide/);
++    expect(lire([{ region: 'region-b', cibles: [], acme }])).toThrow(/au moins une passerelle/);
++    expect(lire([{ region: 'region-b', cibles: [[]], acme }])).toThrow(/cible de passerelle invalide/);
++    expect(lire([{ region: 'region-b', cibles, acme: { ...acme, repertoire: 'http://ca/x' } }])).toThrow(
++      /autorité ACME invalide/,
++    );
++    expect(lire([{ region: 'region-b', cibles }])).toThrow(/aucune autorité de certificats/);
++  });
++
++  it('DNS-18 : les répertoires ACME internes viennent de PASSERELLE_ACME_INTERNES ; une valeur invalide est refusée ; sans eux l’autorité est publique', () => {
++    const c = configuration();
++    const [r] = passerellesDeLEnvironnement({ ...c, PASSERELLE_ACME_INTERNES: CA }, 'dev');
++    expect(r?.region).toBe('region-b');
++    expect([...(r?.options.repertoiresAcmeInternes ?? [])]).toEqual([CA]);
++    const [sans] = passerellesDeLEnvironnement(c, 'dev');
++    expect(sans?.options.repertoiresAcmeInternes?.size).toBe(0);
++    expect(() => passerellesDeLEnvironnement({ ...c, PASSERELLE_ACME_INTERNES: 'ca.interne:9000' }, 'dev')).toThrow(
++      /PASSERELLE_ACME_INTERNES/,
++    );
++  });
++});
++
++describe('SEC-10 / PKI-07 / DNS-18 — demarrer() lance le planificateur sur le registre', () => {
++  let amorce = false;
++  const registre = async (): Promise<void> => {
++    if (amorce) return;
++    amorce = true;
++    await transaction(base.proprietaire, async (c) => {
++      const u = (
++        await c.query<{ id: string }>(
++          "INSERT INTO utilisateurs (sujet_oidc, realm) VALUES ('essai-demarrage', 'plateforme') RETURNING id",
++        )
++      ).rows[0]?.id as string;
++      await enregistrerEvenement(c, {
++        agregatType: 'utilisateur',
++        agregatId: u,
++        version: 1,
++        type: 'utilisateur.cree',
++        donnees: {},
++        correlation: 'essai',
++      });
++      for (const nom of ['nete', 'bni']) {
++        const e = (
++          await c.query<{ id: string }>('INSERT INTO extensions (nom, cree_par) VALUES ($1, $2) RETURNING id', [nom, u])
++        ).rows[0]?.id as string;
++        await enregistrerEvenement(c, {
++          agregatType: 'extension',
++          agregatId: e,
++          version: 1,
++          type: 'extension.creee',
++          donnees: {},
++          correlation: nom,
++        });
++      }
++    });
++    for (const [nom, amont] of [
++      ['boutique.bni', '10.42.0.7:8080'],
++      ['paiement.nete', '10.42.0.8:8080'],
++    ])
++      await base.pool.query("INSERT INTO routes_passerelle (nom, region, amont) VALUES ($1, 'region-b', $2)", [
++        nom,
++        amont,
++      ]);
++  };
++
++  const lancer = async (extra: Record<string, string>, sortie: string): Promise<string> => {
++    await registre();
++    const s = await demarrer(
++      {
++        SOUVERAIN_PROFIL: 'dev',
++        SOUVERAIN_PG_MIGRATION: base.url,
++        SOUVERAIN_PG_APP: base.urlApp,
++        SOUVERAIN_ECOUTE: '127.0.0.1:0',
++        ...extra,
++      },
++      { surveillanceMs: 60_000, alertesMs: 60_000, passerellesMs: 200 },
++    );
++    try {
++      const fin = Date.now() + 30_000;
++      while (!(existsSync(sortie) && readFileSync(sortie, 'utf8').includes('boutique.bni {')) && Date.now() < fin)
++        await new Promise((ok) => setTimeout(ok, 100));
++    } finally {
++      await s.fermer();
++    }
++    return existsSync(sortie) ? readFileSync(sortie, 'utf8') : '';
++  };
++
++  it('SEC-10 : une configuration valide : un tour s’exécute et la configuration générée du registre arrive à la passerelle ; la CA déclarée interne sert aussi les noms d’extension alignée (.nete)', async () => {
++    const c = configuration();
++    const recu = await lancer(
++      { SOUVERAIN_PASSERELLES_CONFIG: c.SOUVERAIN_PASSERELLES_CONFIG, PASSERELLE_ACME_INTERNES: CA },
++      c.sortie,
++    );
++    expect(recu).toContain('boutique.bni {');
++    expect(recu).toContain('paiement.nete {');
++    expect(recu).toContain(`dir ${CA}`);
++  }, 90_000);
++
++  it('DNS-18 : sans PASSERELLE_ACME_INTERNES, l’autorité est publique : le nom d’extension alignée est écarté, les autres servis', async () => {
++    const c = configuration();
++    const recu = await lancer({ SOUVERAIN_PASSERELLES_CONFIG: c.SOUVERAIN_PASSERELLES_CONFIG }, c.sortie);
++    expect(recu).toContain('boutique.bni {');
++    expect(recu).not.toContain('paiement.nete');
++  }, 90_000);
++
++  it('SEC-10 : sans configuration, en dev, aucune passerelle n’est pilotée (aucun tour)', async () => {
++    const c = configuration();
++    const recu = await lancer({}, c.sortie);
++    expect(recu).toBe('');
++  }, 90_000);
++});
+diff --git a/tests/integration/passerelles-registre.test.ts b/tests/integration/passerelles-registre.test.ts
+index 61f43e7..3d6dcd0 100644
+--- a/tests/integration/passerelles-registre.test.ts
++++ b/tests/integration/passerelles-registre.test.ts
+@@ -327,6 +327,43 @@ describe('SEC-10 — dérogations : approbation réelle, horodatage par la base'
+     await proprietaire.query("DELETE FROM routes_passerelle WHERE nom = 'neuve.bni'");
+   });
+ 
++  it('PKI-07 : le rôle applicatif insère toujours la route d’un site statique (hote_amont, statique) et celle d’une application (application_id), requêtes de applications.ts ; en_ligne_le et niveau_crs lui restent interdits', async () => {
++    // Même requête que le publieur de sites statiques (T2-13) : régression de 0040 corrigée par 0044.
++    const sql = `INSERT INTO routes_passerelle (nom, region, amont, hote_amont, statique, websocket, actif)
++           VALUES ($1, $2, $3, $4, true, false, true)
++         ON CONFLICT (nom) DO UPDATE SET amont = $3, hote_amont = $4, statique = true, actif = true, version = routes_passerelle.version + 1
++           WHERE NOT routes_passerelle.actif`;
++    await pool.query(sql, ['statique.bni', 'region-b', '10.0.0.8:3902', 'statique.web.garage']);
++    const l = (
++      await pool.query<{ statique: boolean; hote_amont: string; niveau_crs: number; en_ligne_le: Date }>(
++        "SELECT statique, hote_amont, niveau_crs, en_ligne_le FROM routes_passerelle WHERE nom = 'statique.bni'",
++      )
++    ).rows[0];
++    expect(l).toMatchObject({ statique: true, hote_amont: 'statique.web.garage', niveau_crs: 2 });
++    expect(Math.abs((l?.en_ligne_le.getTime() ?? 0) - Date.now())).toBeLessThan(60_000);
++    for (const colonne of ['application_id', 'hote_amont', 'statique'])
++      expect(
++        (
++          await pool.query<{ ok: boolean }>(
++            "SELECT has_column_privilege('souverain_app', 'routes_passerelle', $1, 'INSERT') AS ok",
++            [colonne],
++          )
++        ).rows[0]?.ok,
++        colonne,
++      ).toBe(true);
++    for (const colonne of ['en_ligne_le', 'niveau_crs', 'id', 'cree_le'])
++      expect(
++        (
++          await pool.query<{ ok: boolean }>(
++            "SELECT has_column_privilege('souverain_app', 'routes_passerelle', $1, 'INSERT') AS ok",
++            [colonne],
++          )
++        ).rows[0]?.ok,
++        colonne,
++      ).toBe(false);
++    await proprietaire.query("DELETE FROM routes_passerelle WHERE nom = 'statique.bni'");
++  });
++
+   it('SEC-10 : l’application ne peut ni remettre en_ligne_le à zéro ni baisser niveau_crs (colonnes hors privilège) ; elle règle le reste', async () => {
+     await expect(
+       pool.query("UPDATE routes_passerelle SET en_ligne_le = now() WHERE nom = 'boutique.bni'"),

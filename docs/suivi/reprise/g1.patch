@@ -1,0 +1,708 @@
+diff --git a/apps/api/migrations/0042_reservations_envoi_fractionne.sql b/apps/api/migrations/0042_reservations_envoi_fractionne.sql
+new file mode 100644
+index 0000000..4b2f9ba
+--- /dev/null
++++ b/apps/api/migrations/0042_reservations_envoi_fractionne.sql
+@@ -0,0 +1,11 @@
++-- 0042 — un seul envoi fractionné par réservation (T2-08 : DAT-12, corrections après 3e vérification).
++-- Colonne ajoutée seulement (ENG-09) ; 0030 et 0041 ne sont pas modifiées.
++--  - upload_id : identifiant du SEUL envoi fractionné autorisé pour la réservation. Il est lié au premier appel qui
++--    demande l'URL d'une partie ; toute partie ou achèvement d'un autre identifiant est refusé. Sans cela, N
++--    identifiants ouverts permettent N fois la taille réservée (3 × 5 Mio pour 6 Mio réservés).
++
++ALTER TABLE reservations_stockage
++  ADD COLUMN upload_id text
++    CHECK (upload_id ~ '^[A-Za-z0-9._~-]{1,512}$' AND sans_secret(to_jsonb(upload_id)));
++
++GRANT UPDATE (upload_id) ON reservations_stockage TO souverain_app;
+diff --git a/apps/api/src/domaine/depot-medias.ts b/apps/api/src/domaine/depot-medias.ts
+index e9d8339..fd99833 100644
+--- a/apps/api/src/domaine/depot-medias.ts
++++ b/apps/api/src/domaine/depot-medias.ts
+@@ -32,9 +32,16 @@ export interface DemandeDepot {
+   readonly cleChiffrement?: Uint8Array;
+ }
+ 
+-export async function deposerMedia(
+-  d: DemandeDepot,
+-): Promise<{ readonly type: TypeMedia; readonly chiffre: boolean } | { readonly refus: RefusDepot }> {
++/**
++ * Contrôles puis préparation, SANS écriture : rend les octets à écrire (chiffrés si sensible) et le type retenu.
++ * Le chiffrement lie les octets à la clé d'objet `cle` (données authentifiées) : ils ne se déchiffrent qu'à cette clé.
++ * Séparée de l'écriture pour que `promouvoir` n'écrive la clé servie qu'après confirmation du quota.
++ */
++export async function preparerDepot(
++  d: Omit<DemandeDepot, 'depot'>,
++): Promise<
++  { readonly type: TypeMedia; readonly chiffre: boolean; readonly aEcrire: Uint8Array } | { readonly refus: RefusDepot }
++> {
+   const c = controlerEnvoi(d.octets, d.typeDeclare, d.limites);
+   if ('refus' in c) return c;
+   const a = await analyserOuRefuser(d.analyseur, d.octets);
+@@ -42,8 +49,17 @@ export async function deposerMedia(
+   if (a.etat === 'indisponible') return { refus: { code: 'ANALYSE_INDISPONIBLE', raison: a.raison } };
+   const chiffre = d.cleChiffrement !== undefined;
+   const aEcrire = d.cleChiffrement ? chiffrerObjet(d.octets, d.cleChiffrement, d.cle) : d.octets;
+-  await d.depot.deposer(d.cle, aEcrire, c.type);
+-  return { type: c.type, chiffre };
++  return { type: c.type, chiffre, aEcrire };
++}
++
++export async function deposerMedia(
++  d: DemandeDepot,
++): Promise<{ readonly type: TypeMedia; readonly chiffre: boolean } | { readonly refus: RefusDepot }> {
++  const { depot, ...reste } = d;
++  const p = await preparerDepot(reste);
++  if ('refus' in p) return p;
++  await depot.deposer(d.cle, p.aEcrire, p.type);
++  return { type: p.type, chiffre: p.chiffre };
+ }
+ 
+ /** Relecture d'un objet ; déchiffré si une clé de données est fournie. `null` si l'objet n'existe pas. */
+diff --git a/apps/api/src/domaine/envoi-presigne.ts b/apps/api/src/domaine/envoi-presigne.ts
+index b90cda3..9d82206 100644
+--- a/apps/api/src/domaine/envoi-presigne.ts
++++ b/apps/api/src/domaine/envoi-presigne.ts
+@@ -23,7 +23,7 @@
+  * `purgerReservationsAbandonnees` la libère et vide sa quarantaine (tour périodique `demarrerPurgeReservations`).
+  */
+ import { type AnalyseurAntivirus } from './antivirus.js';
+-import { deposerMedia, type DepotObjets, type RefusDepot } from './depot-medias.js';
++import { preparerDepot, type DepotObjets, type RefusDepot } from './depot-medias.js';
+ import { type Limites, type RefusEnvoi, type TypeMedia } from './medias.js';
+ import { urlPresignee, type CleS3 } from './urls-presignees.js';
+ import { ECHEANCE_RESERVATION_MS, type Plafonds, type RegistreUsage } from '../donnees/usage-stockage.js';
+@@ -32,6 +32,15 @@ export const PREFIXE_QUARANTAINE = 'q/';
+ /** Clé de quarantaine d'une réservation : dérivée de la réservation seule, jamais fournie par un appelant. */
+ export const cleQuarantaineDe = (reservation: string): string => `${PREFIXE_QUARANTAINE}${reservation}`;
+ 
++/**
++ * Préfixe de PUBLICATION, dans la zone servie : l'objet contrôlé y est écrit AVANT la confirmation du quota, puis
++ * copié à sa clé servie APRÈS elle. La clé servie n'est ainsi jamais écrasée (ni, a fortiori, supprimée) par une
++ * promotion qui perd la course contre une purge ou une promotion concurrente. Aucune clé d'objet de l'application
++ * ne peut commencer par ce préfixe (`cleObjetValide`) : il n'est jamais servi.
++ */
++export const PREFIXE_PUBLICATION = '_publication/';
++export const clePublicationDe = (reservation: string): string => `${PREFIXE_PUBLICATION}${reservation}`;
++
+ /** Plus petite partie d'un envoi fractionné (S3) : toutes sauf la dernière. */
+ export const TAILLE_PARTIE_MIN = 5 * 1024 * 1024;
+ /** Nombre maximal de parties d'un envoi fractionné (S3). */
+@@ -119,7 +128,9 @@ export type RefusDemande =
+  */
+ export function cleObjetValide(cle: string): boolean {
+   return (
+-    /^[A-Za-z0-9._~/-]{1,1000}$/.test(cle) && cle.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..')
++    !cle.startsWith(PREFIXE_PUBLICATION) &&
++    /^[A-Za-z0-9._~/-]{1,1000}$/.test(cle) &&
++    cle.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..')
+   );
+ }
+ 
+@@ -216,19 +227,24 @@ export async function demanderEnvoi(d: DemandeEnvoi): Promise<EnvoiAutorise | {
+     reservation: r.reservation,
+     cleQuarantaine: cleQ,
+     typeDeclare: type,
+-    url: urlPresignee({
+-      base: a.base,
+-      compartiment: a.compartimentQuarantaine,
+-      cle: cleQ,
+-      region: a.region,
+-      acces: a.cleQuarantaine,
+-      ...(a.expireS ? { expireS: a.expireS } : {}),
+-      methode: 'PUT',
+-      entetes: { 'content-type': type, 'content-length': String(d.taille) },
+-    }),
++    url: urlEnvoiUnique(a, r.reservation, type, d.taille),
+   };
+ }
+ 
++/** URL PUT de l'envoi en une fois d'une réservation (content-type et content-length signés) : rejouable depuis la réservation. */
++export function urlEnvoiUnique(acces: AccesPresigne, reservation: string, type: string, taille: number): string {
++  return urlPresignee({
++    base: acces.base,
++    compartiment: acces.compartimentQuarantaine,
++    cle: cleQuarantaineDe(reservation),
++    region: acces.region,
++    acces: acces.cleQuarantaine,
++    ...(acces.expireS ? { expireS: acces.expireS } : {}),
++    methode: 'PUT',
++    entetes: { 'content-type': type, 'content-length': String(taille) },
++  });
++}
++
+ export interface DemandePromotion {
+   readonly registre: RegistreUsage;
+   readonly quarantaine: DepotQuarantaine;
+@@ -275,13 +291,16 @@ export async function promouvoir(d: DemandePromotion): Promise<ResultatPromotion
+       ? { type: type as TypeMedia, chiffre: res.chiffre }
+       : { refus: { code: 'TYPE_INCONNU' } };
+   // Réservation déjà confirmée : rien à refaire. Un dépôt rejoué en quarantaine (URL PUT encore valable) est
+-  // ignoré et effacé ; l'objet servi et le quota ne sont jamais touchés.
++  // ignoré et effacé ; le quota n'est jamais touché. Seule une publication restée en attente (arrêt entre la
++  // confirmation et l'écriture de la clé servie) s'achève ici, depuis l'objet déjà contrôlé.
+   if (res.etat === 'CONFIRMEE') {
+     await d.quarantaine.supprimer(cleQ);
++    await publier(d, res);
+     return dejaConfirmee();
+   }
+   if (res.etat === 'LIBEREE') {
+     await d.quarantaine.supprimer(cleQ);
++    await d.servi.supprimer(clePublicationDe(res.id)).catch(() => undefined);
+     return { refus: { code: 'RESERVATION_CLOSE' } };
+   }
+   const echec = async (
+@@ -319,8 +338,7 @@ export async function promouvoir(d: DemandePromotion): Promise<ResultatPromotion
+     if (!d.cleDonnees) return echec({ code: 'CLE_ABSENTE' }); // jamais de sensible écrit en clair
+     cleChiffrement = await d.cleDonnees(res.locataire);
+   }
+-  const r = await deposerMedia({
+-    depot: d.servi,
++  const r = await preparerDepot({
+     analyseur: d.analyseur,
+     cle,
+     octets,
+@@ -329,20 +347,50 @@ export async function promouvoir(d: DemandePromotion): Promise<ResultatPromotion
+     ...(cleChiffrement ? { cleChiffrement } : {}),
+   });
+   if ('refus' in r) return echec(r.refus);
++  // 1. L'objet contrôlé est écrit en PUBLICATION (clé non servie) : la clé servie n'est pas encore touchée.
++  const cleP = clePublicationDe(res.id);
++  await d.servi.deposer(cleP, r.aEcrire, r.type);
++  // 2. Confirmation du quota (libère, dans la même transaction, l'objet précédent de cette clé).
+   if (!(await d.registre.confirmer(res.id, octets.length, r.chiffre))) {
+-    // Perdue : la réservation a été confirmée entre-temps (promotion concurrente) ou close (purge). Dans le
+-    // premier cas l'objet servi est celui de la réservation confirmée : il n'est JAMAIS supprimé.
++    // Perdue : la réservation a été confirmée entre-temps (promotion concurrente) ou close (purge). Dans tous
++    // les cas la clé servie n'est JAMAIS supprimée : elle porte peut-être un objet confirmé (celui d'une autre
++    // réservation). Seuls la quarantaine et la publication de CETTE réservation sont effacés.
+     const apres = await d.registre.lire(res.id);
+     await d.quarantaine.supprimer(cleQ);
+-    if (apres?.etat === 'CONFIRMEE') return { type: r.type, chiffre: apres.chiffre };
+-    await d.servi.supprimer(cle);
++    if (apres?.etat === 'CONFIRMEE') {
++      await publier(d, apres); // la promotion concurrente a peut-être été interrompue : on achève sa publication
++      return { type: r.type, chiffre: apres.chiffre };
++    }
++    await d.servi.supprimer(cleP);
+     return { refus: { code: 'RESERVATION_CLOSE' } };
+   }
++  // 3. Publication : la clé servie reçoit l'objet confirmé, puis la publication est effacée.
++  await publier(d, res);
+   await d.quarantaine.supprimer(cleQ);
+   trace({ evenement: 'ENVOI_PROMU', reservation: res.id, cle });
+-  return r;
++  return { type: r.type, chiffre: r.chiffre };
++}
++
++/**
++ * Copie l'objet contrôlé (zone de publication) vers sa clé servie, puis efface la publication. Idempotent : sans
++ * publication en attente, rien à faire. N'écrit que si la réservation est encore la dernière confirmée de la clé
++ * (une confirmation plus récente a remplacé cet objet : sa publication est périmée et simplement effacée).
++ */
++async function publier(
++  d: Pick<DemandePromotion, 'registre' | 'servi'>,
++  res: { id: string; locataire: string; application: string; cle: string; type: string | null },
++): Promise<void> {
++  const cleP = clePublicationDe(res.id);
++  const octets = await d.servi.lire(cleP);
++  if (octets === null) return;
++  const courante = await d.registre.lireConfirmee(res.locataire, res.application, res.cle);
++  if (courante?.id === res.id && res.type !== null && TYPES.has(res.type))
++    await d.servi.deposer(res.cle, octets, res.type as TypeMedia);
++  await d.servi.supprimer(cleP);
+ }
+ 
++type DepotsParApplication = (r: { locataire: string; application: string }) => DepotQuarantaine;
++
+ /**
+  * Purge des réservations ABANDONNÉES (jamais promues, échéance passée) : le quota est rendu et la quarantaine
+  * vidée. L'horloge est fournie par l'appelant. Rend les réservations purgées.
+@@ -352,6 +400,7 @@ export async function purgerReservationsAbandonnees(
+   quarantaine: (r: { locataire: string; application: string }) => DepotQuarantaine,
+   maintenant: Date,
+   journal?: (e: Evenement) => void,
++  servi?: DepotsParApplication,
+ ): Promise<{ readonly reservation: string; readonly cle: string }[]> {
+   const purgees = await registre.purgerExpirees(maintenant);
+   for (const p of purgees) {
+@@ -359,6 +408,10 @@ export async function purgerReservationsAbandonnees(
+     await quarantaine(p)
+       .supprimer(cleQuarantaineDe(p.id))
+       .catch(() => undefined);
++    // Publication laissée par une promotion interrompue avant sa confirmation : jamais servie, effacée aussi.
++    await servi?.(p)
++      .supprimer(clePublicationDe(p.id))
++      .catch(() => undefined);
+     journal?.({ evenement: 'ENVOI_ABANDONNE', reservation: p.id, cle: p.cle, motif: 'ECHEANCE' });
+   }
+   return purgees.map((p) => ({ reservation: p.id, cle: p.cle }));
+@@ -373,9 +426,10 @@ export async function tourPurgeReservations(
+   quarantaine: (r: { locataire: string; application: string }) => DepotQuarantaine,
+   horloge: () => Date,
+   alerter: (message: string, champs: Record<string, unknown>) => void,
++  servi?: DepotsParApplication,
+ ): Promise<number | null> {
+   try {
+-    const n = (await purgerReservationsAbandonnees(registre, quarantaine, horloge())).length;
++    const n = (await purgerReservationsAbandonnees(registre, quarantaine, horloge(), undefined, servi)).length;
+     if (n > 0) alerter('stockage : réservations abandonnées purgées', { nombre: n });
+     return n;
+   } catch (e) {
+@@ -391,10 +445,11 @@ export function demarrerPurgeReservations(
+   alerter: (message: string, champs: Record<string, unknown>) => void,
+   horloge: () => Date = () => new Date(),
+   intervalleMs = 60_000,
++  servi?: DepotsParApplication,
+ ): () => Promise<void> {
+   let enCours: Promise<unknown> = Promise.resolve();
+   const minuterie = setInterval(() => {
+-    enCours = enCours.then(() => tourPurgeReservations(registre, quarantaine, horloge, alerter));
++    enCours = enCours.then(() => tourPurgeReservations(registre, quarantaine, horloge, alerter, servi));
+   }, intervalleMs);
+   minuterie.unref();
+   return async () => {
+diff --git a/apps/api/src/domaine/medias.ts b/apps/api/src/domaine/medias.ts
+index aac28e7..09bcc76 100644
+--- a/apps/api/src/domaine/medias.ts
++++ b/apps/api/src/domaine/medias.ts
+@@ -37,7 +37,6 @@ const SIGNATURES: readonly {
+ /** Exécutables et scripts : refusés quel que soit le type déclaré (DAT-11). */
+ const EXECUTABLES: readonly { readonly nom: string; readonly octets: readonly number[] }[] = [
+   { nom: 'ELF', octets: [0x7f, 0x45, 0x4c, 0x46] },
+-  { nom: 'PE', octets: [0x4d, 0x5a] },
+   { nom: 'Mach-O', octets: [0xcf, 0xfa, 0xed, 0xfe] },
+   { nom: 'script', octets: [0x23, 0x21] }, // « #! »
+   { nom: 'archive Java', octets: [0x50, 0x4b, 0x03, 0x04] },
+@@ -55,8 +54,19 @@ export function typeReel(octets: Uint8Array): TypeMedia | null {
+   return null;
+ }
+ 
++/**
++ * Exécutable Windows (PE) : « MZ » ne suffit pas (un texte « MZ-100 manuel » n'est pas un exécutable). L'en-tête DOS
++ * porte à l'offset 0x3C (e_lfanew, entier 32 bits petit-boutiste) la position de la signature « PE\0\0 ».
++ */
++function estPe(o: Uint8Array): boolean {
++  if (!commence(o, [0x4d, 0x5a]) || o.length < 0x40) return false;
++  const pe = (o[0x3c] ?? 0) + (o[0x3d] ?? 0) * 0x100 + (o[0x3e] ?? 0) * 0x10000 + (o[0x3f] ?? 0) * 0x1000000;
++  return commence(o, [0x50, 0x45, 0x00, 0x00], pe);
++}
++
+ /** Nom d'un format exécutable reconnu dans les octets, `null` sinon. */
+ export function executable(octets: Uint8Array): string | null {
++  if (estPe(octets)) return 'PE';
+   for (const e of EXECUTABLES) if (commence(octets, e.octets)) return e.nom;
+   return null;
+ }
+diff --git a/apps/api/src/donnees/usage-stockage.ts b/apps/api/src/donnees/usage-stockage.ts
+index bc3ac9c..d0918c6 100644
+--- a/apps/api/src/donnees/usage-stockage.ts
++++ b/apps/api/src/donnees/usage-stockage.ts
+@@ -37,6 +37,8 @@ export interface Reservation {
+   readonly type: string | null;
+   readonly etat: EtatReservation;
+   readonly chiffre: boolean;
++  /** Identifiant du seul envoi fractionné autorisé pour cette réservation (`null` : aucun lié). */
++  readonly uploadId: string | null;
+ }
+ 
+ export interface ReservationPurgee {
+@@ -59,8 +61,18 @@ export interface RegistreUsage {
+   lire(reservation: string): Promise<Reservation | null>;
+   /** Dernière réservation CONFIRMEE (objet servi) de cette clé pour ce locataire et cette application. */
+   lireConfirmee(locataire: string, application: string, cle: string): Promise<Reservation | null>;
+-  /** Remplace la réservation par la taille réelle (<= réservée). `false` si elle n'est plus ouverte. */
++  /**
++   * Remplace la réservation par la taille réelle (<= réservée). `false` si elle n'est plus ouverte. Dans la MÊME
++   * transaction, les réservations CONFIRMEE précédentes de la même clé (même locataire, même application) sont
++   * libérées et leurs octets rendus : l'objet qu'elles comptaient est remplacé par celui-ci, l'usage compté reste
++   * égal aux octets servis (jamais deux fois la même clé).
++   */
+   confirmer(reservation: string, octetsReels: number, chiffre?: boolean): Promise<boolean>;
++  /**
++   * Lie l'identifiant d'envoi fractionné de la réservation (RESERVEE seulement) : le PREMIER appel le fixe, les
++   * suivants rendent l'identifiant déjà lié. `null` si la réservation n'est pas ouverte.
++   */
++  lierUpload(reservation: string, uploadId: string): Promise<string | null>;
+   /**
+    * Rend les octets d'une réservation ABANDONNÉE (état RESERVEE). Une réservation CONFIRMEE désigne un objet servi :
+    * son quota n'est rendu que si `objetSupprime` atteste que l'objet a réellement été supprimé. Idempotent.
+@@ -154,8 +166,9 @@ export class RegistreUsagePg implements RegistreUsage {
+       type_declare: string | null;
+       etat: EtatReservation;
+       chiffre: boolean;
++      upload_id: string | null;
+     }>(
+-      `SELECT id, organisation_id, application, cle, octets, type_declare, etat, chiffre
++      `SELECT id, organisation_id, application, cle, octets, type_declare, etat, chiffre, upload_id
+        FROM reservations_stockage ${filtre}`,
+       valeurs,
+     );
+@@ -170,17 +183,40 @@ export class RegistreUsagePg implements RegistreUsage {
+       type: l.type_declare,
+       etat: l.etat,
+       chiffre: l.chiffre,
++      uploadId: l.upload_id,
+     };
+   }
+ 
++  async lierUpload(reservation: string, uploadId: string): Promise<string | null> {
++    if (!UUID.test(reservation)) return null;
++    const r = await this.pool.query<{ upload_id: string }>(
++      `UPDATE reservations_stockage SET upload_id = COALESCE(upload_id, $2)
++       WHERE id = $1 AND etat = 'RESERVEE' RETURNING upload_id`,
++      [reservation, uploadId],
++    );
++    return r.rows[0]?.upload_id ?? null;
++  }
++
+   confirmer(reservation: string, octetsReels: number, chiffre = false): Promise<boolean> {
+     return transaction(this.pool, async (c) => {
+-      const r = await c.query(
++      const r = await c.query<{ organisation_id: string; application: string; cle: string }>(
+         `UPDATE reservations_stockage SET etat = 'CONFIRMEE', octets = $2, chiffre = $3
+-         WHERE id = $1 AND etat = 'RESERVEE' AND $2 > 0 AND $2 <= octets`,
++         WHERE id = $1 AND etat = 'RESERVEE' AND $2 > 0 AND $2 <= octets
++         RETURNING organisation_id, application, cle`,
+         [reservation, octetsReels, chiffre],
+       );
+-      return r.rowCount === 1;
++      const n = r.rows[0];
++      if (!n) return false;
++      // L'objet confirmé REMPLACE celui des réservations CONFIRMEE précédentes de la même clé : leurs octets sont
++      // rendus dans cette transaction (sinon 1000 octets servis se compteraient 2000).
++      const anciennes = await c.query<{ organisation_id: string; application: string; octets: string }>(
++        `UPDATE reservations_stockage SET etat = 'LIBEREE'
++         WHERE organisation_id = $1 AND application = $2 AND cle = $3 AND etat = 'CONFIRMEE' AND id <> $4
++         RETURNING organisation_id, application, octets`,
++        [n.organisation_id, n.application, n.cle, reservation],
++      );
++      for (const a of anciennes.rows) await this.rendre(c, a);
++      return true;
+     });
+   }
+ 
+diff --git a/apps/api/src/http/serveur.ts b/apps/api/src/http/serveur.ts
+index ad88e08..2b0b6f7 100644
+--- a/apps/api/src/http/serveur.ts
++++ b/apps/api/src/http/serveur.ts
+@@ -53,6 +53,7 @@ import {
+   demanderEnvoi,
+   demarrerPurgeReservations,
+   promouvoir,
++  urlEnvoiUnique,
+   urlsFractionnees,
+   type ConfigMedias,
+ } from '../domaine/envoi-presigne.js';
+@@ -1810,7 +1811,7 @@ class ControleurNoeuds {
+  * URL présignée (corps hors API), l'API réserve le quota, contrôle et promeut l'objet, puis le sert. Droits : portées
+  * `applications:ecrire` (envoi, promotion) et `applications:lire` (service) ; mêmes limites de débit et même
+  * cloisonnement par organisation que les autres routes. Une demande d'envoi rejouée avec la même Idempotency-Key
+- * crée une nouvelle réservation (l'URL présignée n'est pas conservée) ; les réservations abandonnées sont purgées.
++ * rend la même réservation (URL re-signées, jamais conservées) ; les réservations abandonnées sont purgées.
+  */
+ @Controller('api/v1')
+ class ControleurMedias {
+@@ -1854,43 +1855,62 @@ class ControleurMedias {
+     const a = await this.application(req, id);
+     const maintenant = (this.config.horloge ?? (() => new Date()))();
+     const echeanceMs = m.echeanceMs ?? 3_600_000;
+-    const e = await demanderEnvoi({
+-      registre: m.registre,
+-      acces: m.portes(a).acces,
+-      ...a,
+-      cle: n.cle,
+-      typeDeclare: n.type,
+-      taille: n.taille,
+-      fichierOctets: m.fichierOctets,
+-      plafonds: m.plafonds,
+-      ...(n.fractionne === true ? { fractionne: true } : {}),
+-      maintenant,
+-      echeanceMs,
++    const acces = m.portes(a).acces;
++    // Idempotency-Key honorée : un rejeu rend la MÊME réservation (le quota n'est pas compté deux fois). La réponse
++    // conservée (24 h) ne contient AUCUNE URL présignée (elle serait masquée, ADM-12) : les URL sont re-signées
++    // depuis la réservation, tant qu'elle est ouverte.
++    const r = await idempotent(this.config, req, 'demanderEnvoiMedia', corps, async () => {
++      const e = await demanderEnvoi({
++        registre: m.registre,
++        acces,
++        ...a,
++        cle: n.cle,
++        typeDeclare: n.type,
++        taille: n.taille,
++        fichierOctets: m.fichierOctets,
++        plafonds: m.plafonds,
++        ...(n.fractionne === true ? { fractionne: true } : {}),
++        maintenant,
++        echeanceMs,
++      });
++      if ('refus' in e) {
++        const c = e.refus.code;
++        const statut =
++          c === 'FICHIER_TROP_GRAND' ? 413 : c === 'QUOTA_APPLICATION' || c === 'QUOTA_LOCATAIRE' ? 507 : 422;
++        throw new ErreurMetier(
++          c === 'QUOTA_APPLICATION' || c === 'QUOTA_LOCATAIRE' ? 'STORAGE_QUOTA_EXCEEDED' : 'MEDIA_REFUSED',
++          statut,
++          'envoi refusé',
++          [{ chemin: '/', code: c }],
++        );
++      }
++      return {
++        statut: 201,
++        reponse: {
++          reservation: e.reservation,
++          type: e.typeDeclare,
++          taille: n.taille,
++          expireLe: horodatage(new Date(maintenant.getTime() + echeanceMs)),
++          ...(e.fractionne !== undefined
++            ? { fractionne: { taillePartie: e.fractionne.plan.taillePartie, nombreParties: e.fractionne.plan.nombre } }
++            : {}),
++        },
++      };
+     });
+-    if ('refus' in e) {
+-      const c = e.refus.code;
+-      const statut =
+-        c === 'FICHIER_TROP_GRAND' ? 413 : c === 'QUOTA_APPLICATION' || c === 'QUOTA_LOCATAIRE' ? 507 : 422;
+-      throw new ErreurMetier(
+-        c === 'QUOTA_APPLICATION' || c === 'QUOTA_LOCATAIRE' ? 'STORAGE_QUOTA_EXCEEDED' : 'MEDIA_REFUSED',
+-        statut,
+-        'envoi refusé',
+-        [{ chemin: '/', code: c }],
+-      );
+-    }
+-    void rep.code(201);
++    const res = await m.registre.lire(r.reponse.reservation);
++    const ouverte = res?.etat === 'RESERVEE' && res.type !== null;
++    void rep.code(r.statut);
++    if (r.rejoue) void rep.header('idempotent-replayed', 'true');
++    if (!ouverte) return r.reponse;
++    const fractionne = r.reponse.fractionne;
+     return {
+-      reservation: e.reservation,
+-      type: e.typeDeclare,
+-      taille: n.taille,
+-      expireLe: horodatage(new Date(maintenant.getTime() + echeanceMs)),
+-      ...(e.url !== undefined ? { url: e.url } : {}),
+-      ...(e.fractionne !== undefined
++      ...r.reponse,
++      ...(fractionne === undefined ? { url: urlEnvoiUnique(acces, res.id, res.type ?? '', res.octets) } : {}),
++      ...(fractionne !== undefined
+         ? {
+             fractionne: {
+-              ouverture: e.fractionne.ouverture,
+-              taillePartie: e.fractionne.plan.taillePartie,
+-              nombreParties: e.fractionne.plan.nombre,
++              ...fractionne,
++              ouverture: urlsFractionnees(acces, res.id, res.type ?? '', res.octets).ouverture,
+             },
+           }
+         : {}),
+@@ -1917,6 +1937,10 @@ class ControleurMedias {
+       res.type === null
+     )
+       throw new ErreurMetier('NOT_FOUND', 404, 'ressource introuvable');
++    // DAT-12 : UN SEUL envoi fractionné par réservation. Le premier identifiant présenté lui est lié ; tout autre
++    // est refusé, sinon N envois ouverts multiplient la taille réservée par N.
++    if ((await m.registre.lierUpload(res.id, n.identifiant)) !== n.identifiant)
++      throw new ErreurMetier('PART_REFUSED', 422, 'un seul envoi fractionné par réservation');
+     try {
+       return {
+         url: urlsFractionnees(m.portes(a).acces, res.id, res.type, res.octets).partie(
+@@ -1952,6 +1976,8 @@ class ControleurMedias {
+       res.type === null
+     )
+       throw new ErreurMetier('NOT_FOUND', 404, 'ressource introuvable');
++    if (res.uploadId !== n.identifiant)
++      throw new ErreurMetier('PART_REFUSED', 422, 'cet envoi fractionné n’est pas celui de la réservation');
+     return { url: urlsFractionnees(m.portes(a).acces, res.id, res.type, res.octets).achevement(n.identifiant) };
+   }
+ 
+@@ -2161,6 +2187,7 @@ export async function creerServeur(config: ConfigApi): Promise<Serveur> {
+           (message, champs) => config.journal?.('alerte', message, champs),
+           horloge,
+           medias.purgeMs,
++          (r) => medias.portes(r).servi,
+         );
+   return {
+     app,
+diff --git a/contracts/openapi.yaml b/contracts/openapi.yaml
+index 4d2f876..4007c2a 100644
+--- a/contracts/openapi.yaml
++++ b/contracts/openapi.yaml
+@@ -376,7 +376,8 @@ paths:
+       description: >-
+         DAT-10, DAT-11, DAT-12 — réserve le quota (usage tenu par le serveur) et délivre une URL présignée de
+         courte durée vers la QUARANTAINE ; le client dépose directement sur le stockage, puis demande la promotion.
+-        La clé, le type et la taille sont liés à la réservation.
++        La clé, le type et la taille sont liés à la réservation. Rejouée avec la même Idempotency-Key, la demande rend
++        la MÊME réservation (le quota n'est pas compté deux fois) et signe de nouveau les URL tant qu'elle est ouverte.
+       parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+       requestBody:
+         required: true
+@@ -407,9 +408,9 @@ paths:
+                   url: { type: string, description: PUT unique (absent si fractionné). }
+                   fractionne:
+                     type: object
+-                    required: [ouverture, taillePartie, nombreParties]
++                    required: [taillePartie, nombreParties]
+                     properties:
+-                      ouverture: { type: string }
++                      ouverture: { type: string, description: URL d'ouverture de l'envoi (absente si la réservation n'est plus ouverte). }
+                       taillePartie: { type: integer }
+                       nombreParties: { type: integer }
+         '404': { $ref: '#/components/responses/Probleme' }
+@@ -430,7 +431,9 @@ paths:
+       operationId: signerPartieMedia
+       description: >-
+         DAT-10, DAT-12 — URL de la partie `numero`, de la taille EXACTE imposée par le découpage de la réservation ;
+-        hors bornes, aucune URL n'est signée.
++        hors bornes, aucune URL n'est signée. Une réservation n'admet QU'UN envoi fractionné : le premier identifiant
++        présenté lui est lié, tout autre identifiant est refusé (422 PART_REFUSED) ; N envois ouverts ne multiplient
++        donc pas la taille réservée.
+       parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+       requestBody:
+         required: true
+@@ -441,7 +444,7 @@ paths:
+               additionalProperties: false
+               required: [identifiant, numero, taille]
+               properties:
+-                identifiant: { type: string, minLength: 1, maxLength: 512 }
++                identifiant: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9._~-]+$' }
+                 numero: { type: integer, minimum: 1, maximum: 10000 }
+                 taille: { type: integer, minimum: 1 }
+       responses:
+@@ -478,7 +481,7 @@ paths:
+               additionalProperties: false
+               required: [identifiant]
+               properties:
+-                identifiant: { type: string, minLength: 1, maxLength: 512 }
++                identifiant: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9._~-]+$' }
+       responses:
+         '200':
+           description: URL d'achèvement
+diff --git a/tests/contracts/medias.test.ts b/tests/contracts/medias.test.ts
+index 1597c62..6ef0cdd 100644
+--- a/tests/contracts/medias.test.ts
++++ b/tests/contracts/medias.test.ts
+@@ -29,6 +29,15 @@ const limites = (p: Partial<Limites> = {}): Limites => ({
+ const JPEG = [0xff, 0xd8, 0xff, 0xe0];
+ const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+ 
++/** En-tête PE minimal réel : « MZ », e_lfanew (0x3C) = 0x80, signature « PE\0\0 » à cet offset. */
++const vraiPe = (): Uint8Array => {
++  const u = new Uint8Array(0x100);
++  u.set([0x4d, 0x5a, 0x90, 0x00]);
++  u[0x3c] = 0x80;
++  u.set([0x50, 0x45, 0x00, 0x00], 0x80);
++  return u;
++};
++
+ describe('DAT-11 — type réel, jamais le type déclaré', () => {
+   it('DAT-11 : le type est lu dans les octets ; les types admis sont reconnus', () => {
+     expect(typeReel(o(...JPEG))).toBe('image/jpeg');
+@@ -44,7 +53,7 @@ describe('DAT-11 — type réel, jamais le type déclaré', () => {
+   it('DAT-11 : un exécutable est refusé quel que soit le type qu’il déclare', () => {
+     const cas: [string, number[]][] = [
+       ['ELF', [0x7f, 0x45, 0x4c, 0x46, 0x02]],
+-      ['PE', [0x4d, 0x5a, 0x90, 0x00]],
++      ['PE', Array.from(vraiPe())],
+       ['Mach-O', [0xcf, 0xfa, 0xed, 0xfe]],
+       ['script', [0x23, 0x21, 0x2f, 0x62, 0x69, 0x6e]],
+       ['archive Java', [0x50, 0x4b, 0x03, 0x04]],
+@@ -57,6 +66,22 @@ describe('DAT-11 — type réel, jamais le type déclaré', () => {
+     }
+   });
+ 
++  it('DAT-11 : « MZ » seul n’est pas un exécutable (texte « MZ-100 manuel »), un vrai PE l’est', () => {
++    const texte = new TextEncoder().encode('MZ-100 manuel de l’utilisateur');
++    expect(executable(texte)).toBeNull();
++    expect(typeReel(texte)).toBe('text/plain');
++    expect(controlerEnvoi(texte, 'text/plain', limites())).toEqual({ type: 'text/plain' });
++    // « MZ » suivi d'un e_lfanew qui ne désigne pas « PE\0\0 » : pas un PE.
++    const faux = vraiPe();
++    faux.fill(0, 0x80, 0x84);
++    expect(executable(faux)).toBeNull();
++    // e_lfanew hors du tampon : pas un PE, et pas d'erreur.
++    const dehors = vraiPe();
++    dehors[0x3f] = 0xff;
++    expect(executable(dehors)).toBeNull();
++    expect(executable(vraiPe())).toBe('PE');
++  });
++
+   it('DAT-11 : un type déclaré qui ne correspond pas au type réel est refusé', () => {
+     expect(controlerEnvoi(o(...JPEG), 'image/png', limites())).toEqual({
+       refus: { code: 'TYPE_DECLARE_FAUX', declare: 'image/png', reel: 'image/jpeg' },
+diff --git a/tests/contracts/registre-memoire.ts b/tests/contracts/registre-memoire.ts
+index 2b1295e..d121d59 100644
+--- a/tests/contracts/registre-memoire.ts
++++ b/tests/contracts/registre-memoire.ts
+@@ -50,6 +50,7 @@ export function registreMemoire(plafondLocataire = Number.MAX_SAFE_INTEGER): Reg
+         type: o.type ?? null,
+         etat: 'RESERVEE',
+         chiffre: false,
++        uploadId: null,
+         echeance: o.echeance ?? new Date(Date.now() + 3_600_000),
+       });
+       return Promise.resolve({ reservation: id });
+@@ -67,9 +68,26 @@ export function registreMemoire(plafondLocataire = Number.MAX_SAFE_INTEGER): Reg
+     confirmer(id: string, octets: number, chiffre = false): Promise<boolean> {
+       const l = lignes.get(id);
+       if (l?.etat !== 'RESERVEE' || octets <= 0 || octets > l.octets) return Promise.resolve(false);
++      // Comme RegistreUsagePg : l'objet confirmé remplace celui des confirmations précédentes de la même clé.
++      for (const [autre, a] of lignes)
++        if (
++          autre !== id &&
++          a.etat === 'CONFIRMEE' &&
++          a.locataire === l.locataire &&
++          a.application === l.application &&
++          a.cle === l.cle
++        )
++          lignes.set(autre, { ...a, etat: 'LIBEREE' });
+       lignes.set(id, { ...l, etat: 'CONFIRMEE', octets, chiffre });
+       return Promise.resolve(true);
+     },
++    lierUpload(id: string, uploadId: string): Promise<string | null> {
++      const l = lignes.get(id);
++      if (l?.etat !== 'RESERVEE') return Promise.resolve(null);
++      const lie = l.uploadId ?? uploadId;
++      lignes.set(id, { ...l, uploadId: lie });
++      return Promise.resolve(lie);
++    },
+     liberer(id: string, objetSupprime = false): Promise<boolean> {
+       const l = lignes.get(id);
+       const ok: EtatReservation[] = objetSupprime ? ['RESERVEE', 'CONFIRMEE'] : ['RESERVEE'];
+diff --git a/tests/grappe/objets.test.ts b/tests/grappe/objets.test.ts
+index 1d175d6..5164cac 100644
+--- a/tests/grappe/objets.test.ts
++++ b/tests/grappe/objets.test.ts
+@@ -607,6 +607,7 @@ class RegistreUsagePgDelegue implements RegistreUsage {
+   lire: RegistreUsage['lire'] = (...a) => this.r.lire(...a);
+   lireConfirmee: RegistreUsage['lireConfirmee'] = (...a) => this.r.lireConfirmee(...a);
+   confirmer: RegistreUsage['confirmer'] = (...a) => this.r.confirmer(...a);
++  lierUpload: RegistreUsage['lierUpload'] = (...a) => this.r.lierUpload(...a);
+   liberer: RegistreUsage['liberer'] = (...a) => this.r.liberer(...a);
+   purgerExpirees: RegistreUsage['purgerExpirees'] = (...a) => this.r.purgerExpirees(...a);
+ }
+diff --git a/tests/integration/medias-http.test.ts b/tests/integration/medias-http.test.ts
+index 182b7cd..b91f219 100644
+--- a/tests/integration/medias-http.test.ts
++++ b/tests/integration/medias-http.test.ts
+@@ -51,6 +51,7 @@ const delegue: RegistreUsage = {
+   lire: (r) => registre.lire(r),
+   lireConfirmee: (...a) => registre.lireConfirmee(...a),
+   confirmer: (...a) => registre.confirmer(...a),
++  lierUpload: (...a) => registre.lierUpload(...a),
+   liberer: (...a) => registre.liberer(...a),
+   purgerExpirees: (...a) => registre.purgerExpirees(...a),
+ };
+@@ -245,7 +246,7 @@ describe('DAT-10, DAT-11, DAT-12 — routes HTTP des médias (serveur réel)', (
+       { identifiant: 'ID', numero: 1, taille: 101 },
+     ]) {
+       const r = await requete(b.serveur, 'POST', route, { jeton: l.jeton, corps });
+-      expect(r.statut, JSON.stringify(corps)).toBe(422);
++      expect(r.statut, JSON.stringify([corps, r.corps])).toBe(422);
+     }
+     const ok = await requete(b.serveur, 'POST', route, {
+       jeton: l.jeton,

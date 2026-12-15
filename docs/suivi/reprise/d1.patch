@@ -1,0 +1,47 @@
+diff --git a/infra/platform/admission/simulation.sh b/infra/platform/admission/simulation.sh
+index ddab804..9c661e5 100755
+--- a/infra/platform/admission/simulation.sh
++++ b/infra/platform/admission/simulation.sh
+@@ -6,6 +6,9 @@
+ # espaces de locataires, sans service public). Les images sont tirées par empreinte puis importées dans chaque
+ # nœud par `ctr` : les nœuds k3d n'atteignent aucun registre (infra/platform/images.sh). L'installation elle-même
+ # n'exige donc aucun accès Internet côté grappe, et Kyverno n'en utilise aucun à l'exécution.
++# `installer` pose aussi les politiques (politique-locataires.yaml) : les ConfigMaps de clés et de registres ne
++# sont créées que si elles manquent (jamais réécrites : une clé ou un registre déjà posé est conservé), les
++# politiques sont appliquées à chaque fois. Sans clé cosign posée (cle-1..3), aucune image n'est admise (échec fermé).
+ # Usage : simulation.sh installer|desinstaller|etat — idempotent.
+ set -euo pipefail
+ cd "$(dirname "$0")/../../.."
+@@ -18,6 +21,22 @@ REPLICAS=${SOUVERAIN_KYVERNO_REPLICAS:-3}
+ k() { docker exec -i "k3d-$NOM-server-0" kubectl "$@"; }
+ noeuds() { docker ps --format '{{.Names}}' | grep -E "^k3d-$NOM-(server|agent)-[0-9]+$" | sort; }
+ 
++# Sépare politique-locataires.yaml : $1 = « ConfigMap » ou « politiques » (tout le reste).
++documents() {
++  awk -v mode="$1" 'BEGIN{RS="\n---\n"; ORS="\n---\n"} {cm = ($0 ~ /(^|\n)kind: ConfigMap\n/); if ((mode=="ConfigMap") == cm) print}' \
++    infra/platform/admission/politique-locataires.yaml
++}
++politiques() {
++  local doc nom
++  # ConfigMaps : créées seulement si absentes.
++  for nom in souverain-registres-admis souverain-cles-cosign; do
++    k -n kube-system get configmap "$nom" >/dev/null 2>&1 && continue
++    documents ConfigMap | awk -v n="$nom" 'BEGIN{RS="\n---\n"; ORS="\n"} $0 ~ ("name: " n "\n") {print}' | k create -f - >/dev/null
++  done
++  documents politiques | k apply --server-side --force-conflicts -f - >/dev/null
++  k wait --for=condition=Ready=true imagevalidatingpolicies.policies.kyverno.io/souverain-signatures-images --timeout=120s >/dev/null 2>&1 || true
++}
++
+ # shellcheck source=../images.sh
+ . infra/platform/images.sh
+ 
+@@ -32,7 +51,8 @@ case ${1:-etat} in
+     for d in kyverno-admission-controller kyverno-background-controller kyverno-cleanup-controller kyverno-reports-controller; do
+       k -n "$NS" rollout status "deployment/$d" --timeout=400s >/dev/null
+     done
+-    echo "Kyverno installé"
++    politiques
++    echo "Kyverno et politiques d'admission installés"
+     ;;
+   desinstaller)
+     node "$ICI/rendre.mjs" --replicas "$REPLICAS" | k delete -f - --ignore-not-found --wait=false >/dev/null 2>&1 || true

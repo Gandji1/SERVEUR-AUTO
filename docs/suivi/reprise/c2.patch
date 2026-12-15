@@ -1,0 +1,963 @@
+diff --git a/apps/api/migrations/0042_changements_approbateur_reel.sql b/apps/api/migrations/0042_changements_approbateur_reel.sql
+new file mode 100644
+index 0000000..2d840df
+--- /dev/null
++++ b/apps/api/migrations/0042_changements_approbateur_reel.sql
+@@ -0,0 +1,51 @@
++-- 0042 — approbation de changement : l'identité et le rôle de l'approbateur viennent de la base (T2-14 : EXP-06, ENG-10).
++-- 0036 reste intacte (ENG-09). Jusqu'ici l'approbateur était un texte (« oidc:<sujet> ») et role_approbateur un littéral :
++-- rien ne prouvait qu'un compte réel, actif, super-administrateur, l'ait posé. Même modèle que 0040 pour les dérogations :
++-- l'appelant ne fournit que le compte (approbateur_id) ; la base lit le sujet, vérifie le compte de la plateforme et son
++-- rôle ACTUEL (appartenances) et pose elle-même approuve_par et role_approbateur.
++
++-- Aucune approbation héritée n'est reconnue sans compte : rien n'est converti en silence.
++DO $$
++BEGIN
++  IF EXISTS (SELECT 1 FROM approbations_changement) THEN
++    RAISE EXCEPTION '0042 : des approbations de changement existent sans compte identifié ; les traiter avant de migrer'
++      USING ERRCODE = 'check_violation';
++  END IF;
++END $$;
++
++ALTER TABLE approbations_changement ADD COLUMN approbateur_id uuid REFERENCES utilisateurs (id);
++ALTER TABLE approbations_changement ADD CONSTRAINT approbations_changement_identifiee
++  CHECK (approbateur_id IS NOT NULL) NOT VALID;
++ALTER TABLE approbations_changement VALIDATE CONSTRAINT approbations_changement_identifiee;
++
++CREATE FUNCTION approbations_changement_etablie() RETURNS trigger
++LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
++DECLARE
++  sujet text;
++BEGIN
++  IF NEW.approbateur_id IS NULL THEN
++    RAISE EXCEPTION 'EXP-06 : approbateur absent' USING ERRCODE = 'check_violation',
++      CONSTRAINT = 'approbations_changement_identifiee';
++  END IF;
++  SELECT sujet_oidc INTO sujet FROM utilisateurs
++   WHERE id = NEW.approbateur_id AND realm = 'plateforme' AND etat = 'ACTIF' AND supprime_le IS NULL;
++  IF NOT FOUND THEN
++    RAISE EXCEPTION 'EXP-06 : l''approbateur n''est pas un compte actif de la plateforme' USING ERRCODE = 'check_violation',
++      CONSTRAINT = 'approbations_changement_compte';
++  END IF;
++  -- contracts/droits.yaml : changement.approuver n'est accordé qu'au rôle super_administrateur (rôle ACTUEL du compte).
++  IF NOT EXISTS (SELECT 1 FROM appartenances WHERE utilisateur_id = NEW.approbateur_id AND organisation_id IS NULL
++                  AND role = 'super_administrateur' AND supprime_le IS NULL) THEN
++    RAISE EXCEPTION 'EXP-06 : le droit changement.approuver (super_administrateur) manque à l''approbateur'
++      USING ERRCODE = 'check_violation', CONSTRAINT = 'approbations_changement_role';
++  END IF;
++  NEW.approuve_par := 'oidc:' || sujet;
++  NEW.role_approbateur := 'super_administrateur';
++  RETURN NEW;
++END $$;
++-- Nom antérieur à « approbations_changement_garde » : l'identité est posée avant le contrôle demandeur/approbateur.
++CREATE TRIGGER approbations_changement_01_etablie BEFORE INSERT ON approbations_changement
++  FOR EACH ROW EXECUTE FUNCTION approbations_changement_etablie();
++
++REVOKE INSERT ON approbations_changement FROM souverain_app;
++GRANT INSERT (changement_id, approbateur_id) ON approbations_changement TO souverain_app;
+diff --git a/apps/api/src/domaine/changements.ts b/apps/api/src/domaine/changements.ts
+index 2e065d9..acc1eac 100644
+--- a/apps/api/src/domaine/changements.ts
++++ b/apps/api/src/domaine/changements.ts
+@@ -217,9 +217,9 @@ async function journaliser(
+   changementId: string | null,
+   f: Fait,
+ ): Promise<void> {
+-  await c.query(
++  const j = await c.query<{ rang: string; empreinte: string }>(
+     `INSERT INTO journal_changements (changement_id, ressource, auteur, action, etat_avant, etat_apres, details)
+-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
++     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING rang, encode(empreinte, 'hex') AS empreinte`,
+     [
+       changementId,
+       ressource,
+@@ -230,11 +230,18 @@ async function journaliser(
+       JSON.stringify(f.details ?? {}),
+     ],
+   );
++  // ANCRE : rang et empreinte de l'entrée vont au journal d'audit, lui-même scellé et chaîné (ADM-06). Supprimer ou
++  // réécrire des entrées du journal des changements se voit ensuite (verifierAncrageJournalChangements).
+   await auditer(c, {
+     auteur: x.auteur,
+     action: `changement.${f.action}`,
+     ressource,
+-    apres: { etat: f.etatApres ?? null, ...(f.details ?? {}) },
++    apres: {
++      etat: f.etatApres ?? null,
++      ...(f.details ?? {}),
++      journal_rang: Number(j.rows[0]?.rang),
++      journal_empreinte: j.rows[0]?.empreinte ?? '',
++    },
+     ...(x.adresse ? { adresse: x.adresse } : {}),
+   });
+ }
+@@ -418,14 +425,26 @@ export function echouerEssaiPreproduction(c: Client, x: Contexte, id: string, mo
+   return charger(c, id).then((l) => transiter(c, x, l, 'echouer_essai', {}, { motif }));
+ }
+ 
++/** Compte réel qui approuve : l'API y met le compte authentifié de la requête, jamais un champ du corps. */
++export interface Approbateur {
++  readonly approbateurId: string;
++  /**
++   * Route d'approbation RENFORCÉE (droit changement.approuver_renforce, condition double_approbation) : seule voie
++   * d'un changement qui exige deux approbateurs. La route simple le refuse.
++   */
++  readonly renforcee?: boolean;
++}
++
+ /**
+  * ENG-10, EXP-06 : approbation par une session humaine distincte du demandeur. Un changement qui exige deux
+- * approbateurs (urgence, risque élevé ou critique) passe à APPROUVEE à la seconde approbation seulement.
++ * approbateurs (urgence, risque élevé ou critique) passe à APPROUVEE à la seconde approbation seulement. Le compte,
++ * son rôle super_administrateur ACTUEL et le sujet enregistré sont lus et posés par la base (migration 0042).
+  */
+ export async function approuverChangement(
+   c: Client,
+   x: Contexte,
+   id: string,
++  a: Approbateur,
+ ): Promise<{ approbations: number; requises: number; etat: EtatChangement }> {
+   const l = await charger(c, id);
+   const refus = controlerApprobation(l.demandeur, x.auteur);
+@@ -439,19 +458,25 @@ export async function approuverChangement(
+     throw new ErreurMetier('CHANGE_SELF_APPROVAL', 403, 'le demandeur ne peut pas approuver son changement (ENG-10)');
+   if (l.etat !== 'PREPROD_REUSSIE')
+     throw new ErreurMetier('CHANGE_TRANSITION_FORBIDDEN', 409, `approbation impossible depuis ${l.etat}`);
+-  await avecTraduction(() =>
+-    c.query(
+-      "INSERT INTO approbations_changement (changement_id, approuve_par, role_approbateur) VALUES ($1, $2, 'super_administrateur')",
+-      [id, x.auteur],
++  const requises = approbationsRequises(l.urgent, l.risque);
++  if (requises === 2 && a.renforcee !== true)
++    throw new ErreurMetier(
++      'CHANGE_ENHANCED_APPROVAL_REQUIRED',
++      409,
++      'urgence ou risque élevé : approbation renforcée (deux approbateurs distincts) exigée',
++    );
++  const r = await avecTraduction(() =>
++    c.query<{ approuve_par: string }>(
++      'INSERT INTO approbations_changement (changement_id, approbateur_id) VALUES ($1, $2) RETURNING approuve_par',
++      [id, a.approbateurId],
+     ),
+   );
+   await journaliser(c, x, `changement/${id}`, id, {
+     action: 'approbation',
+     etatAvant: l.etat,
+     etatApres: l.etat,
+-    details: { approuve_par: x.auteur },
++    details: { approuve_par: r.rows[0]?.approuve_par ?? '' },
+   });
+-  const requises = approbationsRequises(l.urgent, l.risque);
+   const n = await c.query<{ n: number }>(
+     'SELECT count(*)::int AS n FROM approbations_changement WHERE changement_id = $1',
+     [id],
+@@ -611,3 +636,134 @@ export async function verifierJournalChangements(pool: pg.Pool): Promise<Anomali
+   }
+   return null;
+ }
++
++export type AnomalieAncrage = { readonly rang: number; readonly motif: 'ancre' };
++
++/**
++ * ANCRE (EXP-06) : chaque entrée du journal des changements consigne son rang et son empreinte dans le journal
++ * d'audit, scellé et chaîné à part (ADM-06). Supprimer la dernière ligne du journal des changements — ce que la seule
++ * chaîne ne voit pas, faute d'entrée suivante — manque alors à une ancre. Renvoie la première ancre qui n'a plus sa
++ * ligne (même rang, même empreinte), ou null.
++ * LIMITE CONNUE : sans clé ni ancre hors base, qui réécrirait les DEUX journaux avec les protections levées
++ * (propriétaire des tables) ne serait pas vu ; la vérification de journal_audit (verifierChaine) en voit déjà une
++ * partie, et l'ancre externe (export signé) reste à décider.
++ */
++export async function verifierAncrageJournalChangements(pool: pg.Pool): Promise<AnomalieAncrage | null> {
++  const r = await pool.query<{ rang: string; empreinte: string; present: string | null }>(
++    `SELECT (a.apres->>'journal_rang') AS rang, (a.apres->>'journal_empreinte') AS empreinte,
++            encode(j.empreinte, 'hex') AS present
++       FROM journal_audit a
++       LEFT JOIN journal_changements j ON j.rang = (a.apres->>'journal_rang')::bigint
++      WHERE a.action LIKE 'changement.%' AND a.apres ? 'journal_rang'
++      ORDER BY (a.apres->>'journal_rang')::bigint`,
++  );
++  for (const l of r.rows) if (l.present !== l.empreinte) return { rang: Number(l.rang), motif: 'ancre' };
++  return null;
++}
++
++export interface VueChangement {
++  readonly id: string;
++  readonly titre: string;
++  readonly description: string;
++  readonly cible: CibleChangement;
++  readonly empreinte: string;
++  readonly demandeur: string;
++  readonly urgent: boolean;
++  readonly risque: Risque | null;
++  readonly evaluation: string | null;
++  readonly planRetourArriere: string | null;
++  readonly fenetre: { readonly debut: Date; readonly fin: Date } | null;
++  readonly etat: EtatChangement;
++  readonly declenchePar: string | null;
++  readonly creeLe: Date;
++  readonly majLe: Date;
++}
++
++const COLONNES_VUE = `id, titre, description, cible, empreinte, demandeur, urgent, risque, evaluation, plan_retour_arriere,
++  fenetre_debut, fenetre_fin, etat, declenche_par, cree_le, maj_le`;
++
++interface LigneVue {
++  id: string;
++  titre: string;
++  description: string;
++  cible: CibleChangement;
++  empreinte: string;
++  demandeur: string;
++  urgent: boolean;
++  risque: Risque | null;
++  evaluation: string | null;
++  plan_retour_arriere: string | null;
++  fenetre_debut: Date | null;
++  fenetre_fin: Date | null;
++  etat: EtatChangement;
++  declenche_par: string | null;
++  cree_le: Date;
++  maj_le: Date;
++}
++
++const versVue = (l: LigneVue): VueChangement => ({
++  id: l.id,
++  titre: l.titre,
++  description: l.description,
++  cible: l.cible,
++  empreinte: l.empreinte,
++  demandeur: l.demandeur,
++  urgent: l.urgent,
++  risque: l.risque,
++  evaluation: l.evaluation,
++  planRetourArriere: l.plan_retour_arriere,
++  fenetre: l.fenetre_debut !== null && l.fenetre_fin !== null ? { debut: l.fenetre_debut, fin: l.fenetre_fin } : null,
++  etat: l.etat,
++  declenchePar: l.declenche_par,
++  creeLe: l.cree_le,
++  majLe: l.maj_le,
++});
++
++/** Lecteur : le pool, ou le client d'une transaction (lecture de ce que la transaction vient d'écrire). */
++export type Lecteur = Pick<pg.Pool, 'query'> | Pick<Client, 'query'>;
++
++/** Lecture d'un changement avec ses approbations et ses preuves de passage en pré-production. */
++export async function lireChangement(
++  pool: Lecteur,
++  id: string,
++): Promise<
++  | (VueChangement & {
++      readonly approbations: { readonly approuvePar: string; readonly approuveeLe: Date }[];
++      readonly preuves: { readonly grappe: string; readonly empreinteChangement: string; readonly mesureeLe: Date }[];
++    })
++  | undefined
++> {
++  const c = await pool.query<LigneVue>(`SELECT ${COLONNES_VUE} FROM changements WHERE id = $1`, [id]);
++  const l = c.rows[0];
++  if (l === undefined) return undefined;
++  const a = await pool.query<{ approuve_par: string; approuvee_le: Date }>(
++    'SELECT approuve_par, approuvee_le FROM approbations_changement WHERE changement_id = $1 ORDER BY approuvee_le',
++    [id],
++  );
++  const p = await pool.query<{ grappe: string; empreinte_changement: string; mesuree_le: Date }>(
++    'SELECT grappe, empreinte_changement, mesuree_le FROM preuves_preproduction WHERE changement_id = $1 ORDER BY mesuree_le',
++    [id],
++  );
++  return {
++    ...versVue(l),
++    approbations: a.rows.map((x) => ({ approuvePar: x.approuve_par, approuveeLe: x.approuvee_le })),
++    preuves: p.rows.map((x) => ({
++      grappe: x.grappe,
++      empreinteChangement: x.empreinte_changement,
++      mesureeLe: x.mesuree_le,
++    })),
++  };
++}
++
++/** Liste par identifiant croissant (curseur : identifiant du dernier élément lu). */
++export async function listerChangements(
++  pool: pg.Pool,
++  o: { readonly apres: string | null; readonly etat: string | null; readonly limite: number },
++): Promise<VueChangement[]> {
++  const r = await pool.query<LigneVue>(
++    `SELECT ${COLONNES_VUE} FROM changements
++      WHERE ($1::uuid IS NULL OR id > $1::uuid) AND ($2::text IS NULL OR etat = $2) ORDER BY id LIMIT $3`,
++    [o.apres, o.etat, o.limite],
++  );
++  return r.rows.map(versVue);
++}
+diff --git a/apps/api/src/http/serveur.ts b/apps/api/src/http/serveur.ts
+index ad88e08..00c0d69 100644
+--- a/apps/api/src/http/serveur.ts
++++ b/apps/api/src/http/serveur.ts
+@@ -29,6 +29,25 @@ import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fa
+ import type { FastifyReply, FastifyRequest } from 'fastify';
+ import type { Redis } from 'iovalkey';
+ import type pg from 'pg';
++import {
++  annulerChangement,
++  approuverChangement,
++  conclureChangement,
++  declarerGel,
++  declencherChangement,
++  demanderChangement,
++  echouerEssaiPreproduction,
++  enregistrerPassagePreproduction,
++  evaluerChangement,
++  lireChangement,
++  listerChangements,
++  ouvrirEssaiPreproduction,
++  refuserChangement,
++  type DemandeChangement,
++  type PassagePreproduction,
++  type Risque,
++  type VueChangement,
++} from '../domaine/changements.js';
+ import { creerCrochet, verifierDestination, type ConfigCrochets } from '../domaine/crochets.js';
+ import { ErreurMetier } from '../domaine/erreurs.js';
+ import {
+@@ -86,7 +105,7 @@ import {
+ } from '../domaine/sessions.js';
+ import { reactiverApplications, suspendreApplications } from '../domaine/suspension-locataire.js';
+ import { changerEtatOrganisation, creerOrganisation, type Contexte } from '../domaine/organisations.js';
+-import { autoriser, type Attribution, type Condition, type Role } from '@souverainnet/contracts';
++import { autoriser, MACHINES, type Attribution, type Condition, type Role } from '@souverainnet/contracts';
+ import { refusProdOidc, VerificateurOidc } from './oidc.js';
+ import { transaction, type Client } from '../donnees/base.js';
+ import { auditer } from '../donnees/audit.js';
+@@ -2021,6 +2040,297 @@ class ControleurMedias {
+   }
+ }
+ 
++/**
++ * EXP-05, EXP-06 : changements, pré-production, approbation, déclenchement et gel. L'identité humaine (`oidc:<sujet>`)
++ * et le compte approbateur viennent du principal authentifié, jamais du corps (qui refuse tout champ inconnu) ; le rôle
++ * de l'approbateur est relu en base (migration 0042). Ces routes ne modifient JAMAIS la production (ENG-10) : elles
++ * portent la décision et sa preuve. LIMITE : la preuve de pré-production est SAISIE par l'appelant (la base refuse
++ * une preuve incohérente, mais ne la mesure pas) ; la mesure réelle est tests/grappe/preproduction.test.ts.
++ */
++type EvenementChangement =
++  'ouvrir_essai' | 'echouer_essai' | 'approuver' | 'refuser' | 'declencher' | 'terminer' | 'revenir' | 'annuler';
++const MOTIF_REQUIS: readonly EvenementChangement[] = ['echouer_essai', 'refuser', 'revenir', 'annuler'];
++
++const vueChangement = (v: VueChangement): Record<string, unknown> => ({
++  id: v.id,
++  titre: v.titre,
++  description: v.description,
++  cible: v.cible,
++  empreinte: v.empreinte,
++  demandeur: v.demandeur,
++  urgent: v.urgent,
++  risque: v.risque,
++  evaluation: v.evaluation,
++  planRetourArriere: v.planRetourArriere,
++  fenetre: v.fenetre === null ? null : { debut: horodatage(v.fenetre.debut), fin: horodatage(v.fenetre.fin) },
++  etat: v.etat,
++  declenchePar: v.declenchePar,
++  creeLe: horodatage(v.creeLe),
++  majLe: horodatage(v.majLe),
++});
++
++@Controller('api/v1')
++class ControleurChangements {
++  constructor(@Inject(CONFIG) private readonly config: ConfigApi) {}
++
++  @Get('changes')
++  @Plateforme('changement.lire')
++  async lister(@Req() req: Requete, @Query() q: Record<string, unknown>): Promise<unknown> {
++    const x = contextePlateforme(req);
++    const principal = `oidc:${x.plateforme.sujet}`;
++    const d = lirePage(
++      q,
++      { etat: filtres.parmi(...Object.keys(MACHINES.changement.etats)) },
++      this.config.curseurs,
++      principal,
++      'listerChangements:id',
++    );
++    const l = await listerChangements(this.config.pool, {
++      apres: d.position?.[0] === undefined ? null : String(d.position[0]),
++      etat: typeof d.filtre['etat'] === 'string' ? d.filtre['etat'] : null,
++      limite: d.limite + 1,
++    });
++    return construirePage(l, d, this.config.curseurs, principal, 'listerChangements:id', (v) => [v.id], vueChangement);
++  }
++
++  @Get('changes/:changementId')
++  @Plateforme('changement.lire')
++  async lire(@Param('changementId') id: string): Promise<unknown> {
++    const v = await lireChangement(this.config.pool, identifiant(id, 'CHANGE_NOT_FOUND'));
++    if (v === undefined) throw new ErreurMetier('CHANGE_NOT_FOUND', 404, 'changement introuvable');
++    return {
++      ...vueChangement(v),
++      approbations: v.approbations.map((a) => ({ approuvePar: a.approuvePar, approuveeLe: horodatage(a.approuveeLe) })),
++      preuves: v.preuves.map((p) => ({
++        grappe: p.grappe,
++        empreinteChangement: p.empreinteChangement,
++        mesureeLe: horodatage(p.mesureeLe),
++      })),
++    };
++  }
++
++  @Post('changes')
++  @Plateforme('changement.demander')
++  async demander(
++    @Req() req: Requete,
++    @Res({ passthrough: true }) rep: FastifyReply,
++    @Body() corps: unknown,
++  ): Promise<unknown> {
++    const n = validerCorps('demanderChangement', corps) as DemandeChangement;
++    const r = await idempotentPlateforme(this.config, req, 'demanderChangement', corps, async (c, x) => {
++      const id = await demanderChangement(c, x, n);
++      const v = await lireChangement(c, id);
++      return { statut: 201, reponse: v === undefined ? { id } : vueChangement(v) };
++    });
++    return envoyer(rep, r, `/api/v1/changes/${(r.reponse as { id: string }).id}`);
++  }
++
++  @Post('changes/:changementId/evaluation')
++  @Plateforme('changement.demander')
++  async evaluer(
++    @Req() req: Requete,
++    @Res({ passthrough: true }) rep: FastifyReply,
++    @Param('changementId') id: string,
++    @Body() corps: unknown,
++  ): Promise<unknown> {
++    identifiant(id, 'CHANGE_NOT_FOUND');
++    const n = validerCorps('evaluerChangement', corps) as {
++      risque: Risque;
++      evaluation: string;
++      planRetourArriere: string;
++      fenetre: { debut: string; fin: string };
++    };
++    const r = await idempotentPlateforme(this.config, req, 'evaluerChangement', corps, async (c, x) => {
++      const etat = await evaluerChangement(c, x, id, {
++        risque: n.risque,
++        evaluation: n.evaluation,
++        planRetourArriere: n.planRetourArriere,
++        fenetre: { debut: new Date(n.fenetre.debut), fin: new Date(n.fenetre.fin) },
++      });
++      return { statut: 200, reponse: { etat } };
++    });
++    return envoyer(rep, r);
++  }
++
++  @Post('changes/:changementId/preproduction-proof')
++  @Plateforme('changement.preproduction')
++  async preuve(
++    @Req() req: Requete,
++    @Res({ passthrough: true }) rep: FastifyReply,
++    @Param('changementId') id: string,
++    @Body() corps: unknown,
++  ): Promise<unknown> {
++    identifiant(id, 'CHANGE_NOT_FOUND');
++    const n = validerCorps('enregistrerPreuvePreproduction', corps) as PassagePreproduction;
++    const r = await idempotentPlateforme(this.config, req, 'enregistrerPreuvePreproduction', corps, async (c, x) => ({
++      statut: 201,
++      reponse: await enregistrerPassagePreproduction(c, x, id, n),
++    }));
++    return envoyer(rep, r);
++  }
++
++  @Post('changes/:changementId/enhanced-approval')
++  @Plateforme('changement.approuver_renforce', ['double_approbation'])
++  async approuverRenforce(
++    @Req() req: Requete,
++    @Res({ passthrough: true }) rep: FastifyReply,
++    @Param('changementId') id: string,
++    @Body() corps: unknown,
++  ): Promise<unknown> {
++    return this.agir(req, rep, id, corps, 'approuver', true);
++  }
++
++  @Post('changes/:changementId/actions/ouvrir_essai')
++  @Plateforme('changement.preproduction')
++  ouvrirEssai(
++    @Req() q: Requete,
++    @Res({ passthrough: true }) r: FastifyReply,
++    @Param('changementId') id: string,
++    @Body() b: unknown,
++  ): Promise<unknown> {
++    return this.agir(q, r, id, b, 'ouvrir_essai');
++  }
++
++  @Post('changes/:changementId/actions/echouer_essai')
++  @Plateforme('changement.preproduction')
++  echouerEssai(
++    @Req() q: Requete,
++    @Res({ passthrough: true }) r: FastifyReply,
++    @Param('changementId') id: string,
++    @Body() b: unknown,
++  ): Promise<unknown> {
++    return this.agir(q, r, id, b, 'echouer_essai');
++  }
++
++  @Post('changes/:changementId/actions/approuver')
++  @Plateforme('changement.approuver', ['approbation_distincte'])
++  approuver(
++    @Req() q: Requete,
++    @Res({ passthrough: true }) r: FastifyReply,
++    @Param('changementId') id: string,
++    @Body() b: unknown,
++  ): Promise<unknown> {
++    return this.agir(q, r, id, b, 'approuver');
++  }
++
++  @Post('changes/:changementId/actions/refuser')
++  @Plateforme('changement.approuver', ['approbation_distincte'])
++  refuser(
++    @Req() q: Requete,
++    @Res({ passthrough: true }) r: FastifyReply,
++    @Param('changementId') id: string,
++    @Body() b: unknown,
++  ): Promise<unknown> {
++    return this.agir(q, r, id, b, 'refuser');
++  }
++
++  @Post('changes/:changementId/actions/declencher')
++  @Plateforme('changement.declencher')
++  declencher(
++    @Req() q: Requete,
++    @Res({ passthrough: true }) r: FastifyReply,
++    @Param('changementId') id: string,
++    @Body() b: unknown,
++  ): Promise<unknown> {
++    return this.agir(q, r, id, b, 'declencher');
++  }
++
++  @Post('changes/:changementId/actions/terminer')
++  @Plateforme('changement.declencher')
++  terminer(
++    @Req() q: Requete,
++    @Res({ passthrough: true }) r: FastifyReply,
++    @Param('changementId') id: string,
++    @Body() b: unknown,
++  ): Promise<unknown> {
++    return this.agir(q, r, id, b, 'terminer');
++  }
++
++  @Post('changes/:changementId/actions/revenir')
++  @Plateforme('changement.declencher')
++  revenir(
++    @Req() q: Requete,
++    @Res({ passthrough: true }) r: FastifyReply,
++    @Param('changementId') id: string,
++    @Body() b: unknown,
++  ): Promise<unknown> {
++    return this.agir(q, r, id, b, 'revenir');
++  }
++
++  @Post('changes/:changementId/actions/annuler')
++  @Plateforme('changement.demander')
++  annuler(
++    @Req() q: Requete,
++    @Res({ passthrough: true }) r: FastifyReply,
++    @Param('changementId') id: string,
++    @Body() b: unknown,
++  ): Promise<unknown> {
++    return this.agir(q, r, id, b, 'annuler');
++  }
++
++  @Post('freezes')
++  @Plateforme('gel.declarer')
++  async gel(
++    @Req() req: Requete,
++    @Res({ passthrough: true }) rep: FastifyReply,
++    @Body() corps: unknown,
++  ): Promise<unknown> {
++    const n = validerCorps('declarerGel', corps) as { debut: string; fin: string; motif: string };
++    const r = await idempotentPlateforme(this.config, req, 'declarerGel', corps, async (c, x) => ({
++      statut: 201,
++      reponse: { id: await declarerGel(c, x, { debut: new Date(n.debut), fin: new Date(n.fin) }, n.motif) },
++    }));
++    return envoyer(rep, r);
++  }
++
++  private async agir(
++    req: Requete,
++    rep: FastifyReply,
++    id: string,
++    corps: unknown,
++    evenement: EvenementChangement,
++    renforcee = false,
++  ): Promise<unknown> {
++    identifiant(id, 'CHANGE_NOT_FOUND');
++    const p = validerCorps('agirSurChangement', corps) as { motif?: string };
++    const motif = p.motif?.trim();
++    if (MOTIF_REQUIS.includes(evenement) && (motif === undefined || motif.length < 3))
++      throw new ErreurMetier('VALIDATION_FAILED', 422, `motif obligatoire pour ${evenement}`);
++    const r = await idempotentPlateforme(
++      this.config,
++      req,
++      `agirSurChangement:${evenement}${renforcee ? ':renforce' : ''}`,
++      corps,
++      async (c, x) => {
++        const m = motif ?? '';
++        switch (evenement) {
++          case 'ouvrir_essai':
++            return { statut: 200, reponse: { etat: await ouvrirEssaiPreproduction(c, x, id) } };
++          case 'echouer_essai':
++            return { statut: 200, reponse: { etat: await echouerEssaiPreproduction(c, x, id, m) } };
++          case 'approuver':
++            return {
++              statut: 200,
++              // Le compte qui approuve est celui du principal authentifié (jamais un champ du corps).
++              reponse: await approuverChangement(c, x, id, { approbateurId: x.plateforme.utilisateurId, renforcee }),
++            };
++          case 'refuser':
++            return { statut: 200, reponse: { etat: await refuserChangement(c, x, id, m) } };
++          case 'declencher':
++            return { statut: 200, reponse: { etat: await declencherChangement(c, x, id) } };
++          case 'terminer':
++            return { statut: 200, reponse: { etat: await conclureChangement(c, x, id, 'terminer', motif) } };
++          case 'revenir':
++            return { statut: 200, reponse: { etat: await conclureChangement(c, x, id, 'revenir', m) } };
++          case 'annuler':
++            return { statut: 200, reponse: { etat: await annulerChangement(c, x, id, m) } };
++        }
++      },
++    );
++    return envoyer(rep, r);
++  }
++}
++
+ const CONTROLEURS = [
+   ControleurAudit,
+   ControleurSecours,
+@@ -2033,6 +2343,7 @@ const CONTROLEURS = [
+   ControleurNoeuds,
+   ControleurApplications,
+   ControleurMedias,
++  ControleurChangements,
+ ] as const;
+ 
+ export interface RoutePlateforme {
+diff --git a/contracts/openapi.yaml b/contracts/openapi.yaml
+index 4d2f876..67b7d99 100644
+--- a/contracts/openapi.yaml
++++ b/contracts/openapi.yaml
+@@ -27,6 +27,7 @@ tags:
+   - name: infrastructure
+   - name: audit
+   - name: identite
++  - name: changements
+ paths:
+   /organizations:
+     get:
+@@ -1201,6 +1202,172 @@ paths:
+                     properties:
+                       elements: { type: array, items: { $ref: '#/components/schemas/EntreeAudit' } }
+         default: { $ref: '#/components/responses/Probleme' }
++  /changes:
++    get:
++      tags: [changements]
++      operationId: listerChangements
++      description: EXP-06 — changements, par identifiant croissant ; droit `changement.lire`.
++      parameters:
++        - $ref: '#/components/parameters/Curseur'
++        - $ref: '#/components/parameters/Limite'
++        - name: etat
++          in: query
++          schema: { $ref: '#/components/schemas/EtatChangement' }
++      responses:
++        '200':
++          description: Page de changements
++          content:
++            application/json:
++              schema:
++                allOf:
++                  - $ref: '#/components/schemas/Page'
++                  - type: object
++                    required: [elements]
++                    properties:
++                      elements: { type: array, items: { $ref: '#/components/schemas/Changement' } }
++        default: { $ref: '#/components/responses/Probleme' }
++    post:
++      tags: [changements]
++      operationId: demanderChangement
++      description: EXP-06 — demande de changement. Le demandeur est le compte authentifié, jamais un champ du corps.
++      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
++      requestBody:
++        required: true
++        content:
++          application/json:
++            schema: { $ref: '#/components/schemas/NouveauChangement' }
++      responses:
++        '201':
++          description: Changement demandé
++          headers: { Location: { $ref: '#/components/headers/Location' } }
++          content:
++            application/json:
++              schema: { $ref: '#/components/schemas/Changement' }
++        default: { $ref: '#/components/responses/Probleme' }
++  /changes/{changementId}:
++    parameters: [{ $ref: '#/components/parameters/ChangementId' }]
++    get:
++      tags: [changements]
++      operationId: lireChangement
++      parameters: []
++      responses:
++        '200':
++          description: Changement, ses approbations et ses preuves de pré-production
++          content:
++            application/json:
++              schema: { $ref: '#/components/schemas/ChangementDetaille' }
++        default: { $ref: '#/components/responses/Probleme' }
++  /changes/{changementId}/evaluation:
++    parameters: [{ $ref: '#/components/parameters/ChangementId' }]
++    post:
++      tags: [changements]
++      operationId: evaluerChangement
++      description: EXP-06 — risque, plan de retour arrière obligatoire et fenêtre ; refus d'une fenêtre dans un gel.
++      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
++      requestBody:
++        required: true
++        content:
++          application/json:
++            schema: { $ref: '#/components/schemas/EvaluationChangement' }
++      responses:
++        '200':
++          description: Changement évalué
++          content:
++            application/json:
++              schema: { $ref: '#/components/schemas/Changement' }
++        default: { $ref: '#/components/responses/Probleme' }
++  /changes/{changementId}/preproduction-proof:
++    parameters: [{ $ref: '#/components/parameters/ChangementId' }]
++    post:
++      tags: [changements]
++      operationId: enregistrerPreuvePreproduction
++      description: >-
++        EXP-05, TST-39 — enregistre la preuve de passage en pré-production. LIMITE : les empreintes sont FOURNIES par
++        l'appelant (la base refuse une preuve incohérente, elle ne peut pas la mesurer) ; la mesure réelle est
++        tests/grappe/preproduction.test.ts.
++      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
++      requestBody:
++        required: true
++        content:
++          application/json:
++            schema: { $ref: '#/components/schemas/PreuvePreproduction' }
++      responses:
++        '201':
++          description: Preuve enregistrée, essai clos
++          content:
++            application/json:
++              schema:
++                type: object
++                required: [preuveId, etat]
++                properties:
++                  preuveId: { $ref: '#/components/schemas/Uuid' }
++                  etat: { $ref: '#/components/schemas/EtatChangement' }
++        default: { $ref: '#/components/responses/Probleme' }
++  /changes/{changementId}/enhanced-approval:
++    parameters: [{ $ref: '#/components/parameters/ChangementId' }]
++    post:
++      tags: [changements]
++      operationId: approuverChangementRenforce
++      description: >-
++        EXP-06 — approbation renforcée (droit `changement.approuver_renforce`, condition `double_approbation`) : seule
++        voie d'un changement urgent ou à risque élevé ou critique, qui exige deux approbateurs distincts l'un de
++        l'autre et du demandeur. Le compte et son rôle super_administrateur sont relus en base.
++      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
++      requestBody:
++        required: true
++        content:
++          application/json:
++            schema: { $ref: '#/components/schemas/Motif' }
++      responses:
++        '200': { $ref: '#/components/responses/ApprobationChangement' }
++        default: { $ref: '#/components/responses/Probleme' }
++  /changes/{changementId}/actions/{evenement}:
++    parameters:
++      - $ref: '#/components/parameters/ChangementId'
++      - name: evenement
++        in: path
++        required: true
++        schema:
++          enum: [ouvrir_essai, echouer_essai, approuver, refuser, declencher, terminer, revenir, annuler]
++    post:
++      tags: [changements]
++      operationId: agirSurChangement
++      description: >-
++        EXP-06 — transitions de la machine `changement`. Droit par événement : ouvrir_essai et echouer_essai
++        `changement.preproduction` ; approuver et refuser `changement.approuver` (approbation distincte) ; declencher,
++        terminer et revenir `changement.declencher` ; annuler `changement.demander`. `motif` est obligatoire pour
++        echouer_essai, refuser, revenir et annuler. Aucune de ces routes n'applique quoi que ce soit en production.
++      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
++      requestBody:
++        required: true
++        content:
++          application/json:
++            schema: { $ref: '#/components/schemas/Motif' }
++      responses:
++        '200': { $ref: '#/components/responses/ApprobationChangement' }
++        default: { $ref: '#/components/responses/Probleme' }
++  /freezes:
++    post:
++      tags: [changements]
++      operationId: declarerGel
++      description: EXP-06 — gel des changements ; il ne se lève pas, il s'achève. Le déclarant est le compte authentifié.
++      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
++      requestBody:
++        required: true
++        content:
++          application/json:
++            schema: { $ref: '#/components/schemas/NouveauGel' }
++      responses:
++        '201':
++          description: Gel déclaré
++          content:
++            application/json:
++              schema:
++                type: object
++                required: [id]
++                properties:
++                  id: { $ref: '#/components/schemas/Uuid' }
++        default: { $ref: '#/components/responses/Probleme' }
+ components:
+   securitySchemes:
+     identiteNoeud:
+@@ -1262,7 +1429,23 @@ components:
+       in: path
+       required: true
+       schema: { $ref: '#/components/schemas/Uuid' }
++    ChangementId:
++      name: changementId
++      in: path
++      required: true
++      schema: { $ref: '#/components/schemas/Uuid' }
+   responses:
++    ApprobationChangement:
++      description: État du changement après la transition ; pour une approbation, le décompte des approbations.
++      content:
++        application/json:
++          schema:
++            type: object
++            required: [etat]
++            properties:
++              etat: { $ref: '#/components/schemas/EtatChangement' }
++              approbations: { type: integer, minimum: 0 }
++              requises: { type: integer, minimum: 1, maximum: 2 }
+     Probleme:
+       description: Erreur au format Problem Details (RFC 9457, API-02)
+       headers: { X-Correlation-Id: { $ref: '#/components/headers/Correlation' } }
+@@ -1555,3 +1738,120 @@ components:
+           description: DNS-18 a — extensions publiques à une lettre près, à examiner pour la charte.
+           type: array
+           items: { type: string }
++    EtatChangement:
++      enum:
++        [
++          DEMANDEE,
++          EVALUEE,
++          ESSAI_PREPROD,
++          PREPROD_REUSSIE,
++          APPROUVEE,
++          EN_PRODUCTION,
++          APPLIQUEE,
++          RETOURNEE,
++          REFUSEE,
++          ANNULEE,
++        ]
++    Empreinte:
++      type: string
++      pattern: '^sha256:[0-9a-f]{64}$'
++    NouveauChangement:
++      type: object
++      additionalProperties: false
++      required: [titre, description, cible, empreinte]
++      properties:
++        titre: { type: string, minLength: 3, maxLength: 200 }
++        description: { type: string, minLength: 3, maxLength: 4000 }
++        cible: { enum: [application, parametre, manifeste, infrastructure] }
++        empreinte: { $ref: '#/components/schemas/Empreinte' }
++        urgent: { type: boolean }
++        justificationUrgence: { type: string, minLength: 20, maxLength: 2000 }
++    Changement:
++      type: object
++      required: [id, titre, cible, empreinte, demandeur, urgent, etat, creeLe]
++      properties:
++        id: { $ref: '#/components/schemas/Uuid' }
++        titre: { type: string }
++        description: { type: string }
++        cible: { enum: [application, parametre, manifeste, infrastructure] }
++        empreinte: { $ref: '#/components/schemas/Empreinte' }
++        demandeur: { type: string }
++        urgent: { type: boolean }
++        risque: { enum: [faible, moyen, eleve, critique, null] }
++        evaluation: { type: [string, 'null'] }
++        planRetourArriere: { type: [string, 'null'] }
++        fenetre:
++          type: [object, 'null']
++          properties:
++            debut: { $ref: '#/components/schemas/Horodatage' }
++            fin: { $ref: '#/components/schemas/Horodatage' }
++        etat: { $ref: '#/components/schemas/EtatChangement' }
++        declenchePar: { type: [string, 'null'] }
++        creeLe: { $ref: '#/components/schemas/Horodatage' }
++        majLe: { $ref: '#/components/schemas/Horodatage' }
++    ChangementDetaille:
++      allOf:
++        - $ref: '#/components/schemas/Changement'
++        - type: object
++          properties:
++            approbations:
++              type: array
++              items:
++                type: object
++                properties:
++                  approuvePar: { type: string }
++                  approuveeLe: { $ref: '#/components/schemas/Horodatage' }
++            preuves:
++              type: array
++              items:
++                type: object
++                properties:
++                  grappe: { type: string }
++                  empreinteChangement: { $ref: '#/components/schemas/Empreinte' }
++                  mesureeLe: { $ref: '#/components/schemas/Horodatage' }
++    EvaluationChangement:
++      type: object
++      additionalProperties: false
++      required: [risque, evaluation, planRetourArriere, fenetre]
++      properties:
++        risque: { enum: [faible, moyen, eleve, critique] }
++        evaluation: { type: string, minLength: 3, maxLength: 4000 }
++        planRetourArriere: { type: string, minLength: 10, maxLength: 4000 }
++        fenetre:
++          type: object
++          additionalProperties: false
++          required: [debut, fin]
++          properties:
++            debut: { $ref: '#/components/schemas/Horodatage' }
++            fin: { $ref: '#/components/schemas/Horodatage' }
++    PreuvePreproduction:
++      type: object
++      additionalProperties: false
++      required:
++        [
++          grappe,
++          noeuds,
++          noeudsPrets,
++          versionsProduction,
++          versionsPreprod,
++          etatInitial,
++          etatApresChangement,
++          etatApresRetour,
++        ]
++      properties:
++        grappe: { type: string, pattern: '^[a-z0-9][a-z0-9-]{0,40}$' }
++        noeuds: { type: integer, minimum: 3, maximum: 100 }
++        noeudsPrets: { type: integer, minimum: 0, maximum: 100 }
++        versionsProduction: { $ref: '#/components/schemas/Empreinte' }
++        versionsPreprod: { $ref: '#/components/schemas/Empreinte' }
++        etatInitial: { $ref: '#/components/schemas/Empreinte' }
++        etatApresChangement: { $ref: '#/components/schemas/Empreinte' }
++        etatApresRetour: { $ref: '#/components/schemas/Empreinte' }
++    NouveauGel:
++      type: object
++      additionalProperties: false
++      required: [debut, fin, motif]
++      properties:
++        debut: { $ref: '#/components/schemas/Horodatage' }
++        fin: { $ref: '#/components/schemas/Horodatage' }
++        motif: { type: string, minLength: 3, maxLength: 500 }
