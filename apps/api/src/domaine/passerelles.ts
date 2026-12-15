@@ -12,6 +12,9 @@
 import { isIP } from 'node:net';
 import { certificatPublicInterdit } from '@souverainnet/contracts';
 import type pg from 'pg';
+import { extensionsAlignees as lireExtensionsAlignees } from './extensions.js';
+import { CSP_SITE_STATIQUE } from './site-statique.js';
+import { directivesCorps, empreinteRegistre, lignesCleDebit, nomZoneLimitation } from './passerelles-limites.js';
 
 /** E-10 §5 : délai avant blocage des niveaux CRS supérieurs à 1. */
 export const DELAI_BLOCAGE_NIVEAUX_SUPERIEURS_MS = 14 * 86_400_000;
@@ -27,13 +30,24 @@ export interface RoutePasserelle {
   /** Adresse IP littérale et port (« 10.42.0.7:8080 », « [fd00::7]:8080 »). */
   readonly amont: string;
   readonly enLigneLe: Date;
-  /** Niveau de paranoïa CRS visé pour ce site (1 à 4). */
+  /** Niveau de paranoïa CRS visé pour ce site (2 à 4 ; le niveau 1 bloque dès la mise en ligne). */
   readonly niveauCrs: number;
   readonly websocket: boolean;
   readonly corpsMaxOctets: number;
   /** Requêtes par minute et par adresse source. */
   readonly debitParMinute: number;
   readonly actif: boolean;
+  /**
+   * APP-03, ADR-20 : site statique mutualisé. L'amont est le service web de Garage ; ce nom d'hôte (celui du
+   * compartiment du site) lui est présenté à la place du nom public. La passerelle pose alors la CSP stricte
+   * (APP-18) et n'admet que la lecture (GET, HEAD, OPTIONS).
+   */
+  readonly hoteAmont?: string;
+  /**
+   * ADM-08 : le locataire de ce site est suspendu. Le nom reste servi, mais par la page d'information fixe
+   * (`PAGE_SUSPENSION`) : aucun amont n'est joint, aucune donnée du locataire n'est lue ni envoyée.
+   */
+  readonly suspendu?: boolean;
 }
 
 export interface DerogationWaf {
@@ -56,11 +70,37 @@ export interface AutoriteAcme {
   readonly racine: string;
   /** Compte lié à la passerelle (EAB) : identifiants lus dans l'environnement, jamais dans la configuration. */
   readonly eab: boolean;
-  /**
-   * DNS-18 (b) / E-03 §5 : vrai si l'autorité est PUBLIQUE. Aucun nom d'une extension alignée n'est alors servi par
-   * cette passerelle (pas de demande de certificat public pour lui) ; `extensionsAlignees` est exigé.
-   */
-  readonly publique?: boolean;
+}
+
+/**
+ * DNS-18 (b) / E-03 §5 : une autorité est PUBLIQUE sauf si son répertoire figure, à l'identique, dans la liste des
+ * répertoires ACME INTERNES de la région (`repertoiresAcmeInternes`, tirée de la configuration d'environnement :
+ * `repertoiresAcmeInternesDepuisEnvironnement`). Aucune déclaration de l'appelant sur l'autorité elle-même : une
+ * autorité inconnue, une liste absente ou vide, un répertoire écrit autrement (hôte voisin, autre port, autre
+ * chemin) donnent « publique » — échec fermé.
+ */
+export function autoriteInterne(acme: AutoriteAcme, internes: ReadonlySet<string> | undefined): boolean {
+  return internes?.has(acme.repertoire) === true;
+}
+
+/** Variable d'environnement qui porte les répertoires ACME internes de la région (séparés par des virgules). */
+export const VARIABLE_ACME_INTERNES = 'PASSERELLE_ACME_INTERNES';
+
+/**
+ * Répertoires ACME internes déclarés par le déploiement (PKI-07 : configuration d'environnement, jamais le registre
+ * des routes, jamais l'appelant d'une génération). Une valeur invalide lève : mieux vaut ne rien générer que
+ * déclarer interne une autorité mal écrite.
+ */
+export function repertoiresAcmeInternesDepuisEnvironnement(
+  env: Readonly<Record<string, string | undefined>>,
+): ReadonlySet<string> {
+  const valeurs = (env[VARIABLE_ACME_INTERNES] ?? '')
+    .split(',')
+    .map((v) => v.trim())
+    .filter((v) => v !== '');
+  for (const v of valeurs)
+    if (!REPERTOIRE_ACME.test(v)) throw new Error(`${VARIABLE_ACME_INTERNES} : répertoire ACME invalide « ${v} »`);
+  return new Set(valeurs);
 }
 
 export interface OptionsPasserelle {
@@ -72,6 +112,8 @@ export interface OptionsPasserelle {
   /** Rotation du journal à l'âge (heures, 24 par défaut) : la conservation vaut même pour un site peu fréquenté. */
   readonly rotationJournalHeures?: number;
   readonly dossierDonnees: string;
+  /** DNS-18 (b) : répertoires ACME INTERNES de la région ; toute autre autorité est publique (voir autoriteInterne). */
+  readonly repertoiresAcmeInternes?: ReadonlySet<string>;
   /** DNS-18 (b) : extensions alignées (`extensionsAlignees` du registre), exigées avec une autorité publique. */
   readonly extensionsAlignees?: ReadonlySet<string>;
   /** Test seulement : certificats internes de Caddy, sans autorité. */
@@ -130,8 +172,20 @@ export function amontInterdit(ip: string): boolean {
   if (o[0] === 0x00 && o[1] === 0x64 && o[2] === 0xff && o[3] === 0x9b && o.slice(4, 12).every((x) => x === 0))
     return ipv4Interdite(o.slice(12));
   if (debut(12)) return true;
-  const [a = 0, b = 0] = o;
-  return (a === 0x20 && b === 0x02) || (a & 0xfe) === 0xfc || (a === 0xfe && (b & 0xc0) === 0x80) || a === 0xff;
+  // IPv4 « traduite » (SIIT, ::ffff:0:0:0/96) et NAT64 à usage local (64:ff9b:1::/48) : l'IPv4 y est enveloppée à
+  // des positions qui varient ; la plage entière est refusée plutôt que jugée.
+  if (debut(8) && o[8] === 255 && o[9] === 255 && o[10] === 0 && o[11] === 0) return true;
+  if (o[0] === 0x00 && o[1] === 0x64 && o[2] === 0xff && o[3] === 0x9b && o[4] === 0x00 && o[5] === 0x01) return true;
+  const [a = 0, b = 0, c = 0, d = 0] = o;
+  return (
+    (a === 0x20 && b === 0x02) || // 6to4
+    (a === 0x20 && b === 0x01 && c === 0 && d === 0) || // Teredo
+    (a & 0xfe) === 0xfc ||
+    (a === 0xfe && (b & 0xc0) === 0x80) ||
+    (a === 0xfe && (b & 0xc0) === 0xc0) || // site-local déprécié
+    (a === 0x01 && o.slice(1, 8).every((x) => x === 0)) || // 100::/64 (rejet)
+    a === 0xff
+  );
 }
 
 /** Erreurs de validation d'une route ; vide si la route peut entrer dans la configuration. */
@@ -141,16 +195,19 @@ export function controlerRoute(r: RoutePasserelle): string[] {
   const m = /^(\[(.+)\]|([0-9.]+)):(\d{1,5})$/.exec(r.amont);
   const ip = m?.[2] ?? m?.[3] ?? '';
   const port = Number(m?.[4] ?? 0);
-  if (m === null || isIP(ip) === 0 || port < 1 || port > 65_535)
+  if (m === null || isIP(ip) === 0 || ip.includes('%') || port < 1 || port > 65_535)
     e.push(`${r.nom} : amont « ${r.amont} » — adresse IP littérale et port exigés (E-14 §1, aucune résolution de nom)`);
   else if (amontInterdit(ip))
     e.push(`${r.nom} : amont ${ip} dans une plage interdite (boucle locale, liaison locale, multicast)`);
-  if (!Number.isInteger(r.niveauCrs) || r.niveauCrs < 1 || r.niveauCrs > 4) e.push(`${r.nom} : niveau CRS hors 1 à 4`);
+  if (!Number.isInteger(r.niveauCrs) || r.niveauCrs < 2 || r.niveauCrs > 4)
+    e.push(`${r.nom} : niveau CRS visé hors 2 à 4 (le niveau 1 bloque dès la mise en ligne)`);
   if (!Number.isInteger(r.corpsMaxOctets) || r.corpsMaxOctets < 1024 || r.corpsMaxOctets > 1_073_741_824)
     e.push(`${r.nom} : taille de corps hors 1 Kio à 1 Gio`);
   if (!Number.isInteger(r.debitParMinute) || r.debitParMinute < 1 || r.debitParMinute > 100_000)
     e.push(`${r.nom} : débit hors 1 à 100000 requêtes par minute`);
   if (Number.isNaN(r.enLigneLe.getTime())) e.push(`${r.nom} : date de mise en ligne invalide`);
+  if (r.hoteAmont !== undefined && !/^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/.test(r.hoteAmont))
+    e.push(`${r.nom} : nom d'hôte amont invalide`);
   return e;
 }
 
@@ -196,7 +253,8 @@ export function niveauxWaf(r: RoutePasserelle, derogations: readonly DerogationW
   return { detection: r.niveauCrs, blocage: r.niveauCrs, raison: 'cible_atteinte', prochaineBascule: null };
 }
 
-function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
+/** Lignes `tls` d'un site (TLS 1.2 minimum, autorité de la région ou certificats internes d'essai). */
+function lignesTls(o: OptionsPasserelle): string[] {
   const i = '\t';
   const tls = [`${i}${i}protocols ${PROTOCOLES_TLS.join(' ')}`];
   if (o.certificatsInternes === true) tls.push(`${i}${i}issuer internal`);
@@ -209,22 +267,13 @@ function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
     if (o.acme.eab) tls.push(`${i}${i}${i}eab {env.PASSERELLE_EAB_ID} {env.PASSERELLE_EAB_MAC}`);
     tls.push(`${i}${i}}`);
   }
+  return tls;
+}
+
+/** Lignes `log` d'un site : journal d'accès JSON, sans cookie ni autorisation (PKI-08). */
+function lignesJournal(o: OptionsPasserelle): string[] {
+  const i = '\t';
   return [
-    `${r.nom} {`,
-    `${i}tls {`,
-    ...tls,
-    `${i}}`,
-    `${i}encode zstd gzip`,
-    `${i}request_body {`,
-    `${i}${i}max_size ${String(r.corpsMaxOctets)}`,
-    `${i}}`,
-    `${i}header {`,
-    `${i}${i}Strict-Transport-Security "max-age=31536000"`,
-    `${i}${i}X-Content-Type-Options nosniff`,
-    `${i}${i}?Referrer-Policy strict-origin-when-cross-origin`,
-    `${i}${i}?X-Frame-Options SAMEORIGIN`,
-    `${i}${i}-Server`,
-    `${i}}`,
     `${i}log {`,
     `${i}${i}output file ${o.dossierJournal}/acces.log {`,
     `${i}${i}${i}roll_size 50MiB`,
@@ -240,16 +289,83 @@ function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
     `${i}${i}${i}}`,
     `${i}${i}}`,
     `${i}}`,
+  ];
+}
+
+/**
+ * ADM-08 : page d'information servie à la place d'un site dont le locataire est suspendu. Texte FIXE : aucune
+ * valeur du locataire n'y entre (ni nom, ni motif), donc rien à échapper ; ni guillemet ni accolade, que
+ * le Caddyfile interpréterait.
+ */
+export const PAGE_SUSPENSION =
+  '<!doctype html><html lang=fr><head><meta charset=utf-8><meta name=robots content=noindex>' +
+  '<title>Site suspendu</title></head><body><h1>Ce site est suspendu</h1>' +
+  '<p>Ce site est momentanément inaccessible : le compte de son titulaire est suspendu. ' +
+  'Les données du site sont conservées. Contactez le titulaire du site ou le support de la plateforme.</p></body></html>';
+export const STATUT_SUSPENSION = 503;
+
+/** ADM-08 : bloc d'un site suspendu — mêmes TLS, en-têtes de sécurité et journal ; aucun amont, aucune WAF utile. */
+function blocSuspendu(r: RoutePasserelle, o: OptionsPasserelle): string {
+  const i = '\t';
+  return [
+    `${r.nom} {`,
+    `${i}tls {`,
+    ...lignesTls(o),
+    `${i}}`,
+    `${i}header {`,
+    `${i}${i}Strict-Transport-Security "max-age=31536000"`,
+    `${i}${i}X-Content-Type-Options nosniff`,
+    `${i}${i}Cache-Control no-store`,
+    `${i}${i}Content-Security-Policy "default-src 'none'"`,
+    `${i}${i}-Server`,
+    `${i}}`,
+    ...lignesJournal(o),
     `${i}route {`,
+    `${i}${i}header Content-Type "text/html; charset=utf-8"`,
+    `${i}${i}respond "${PAGE_SUSPENSION}" ${String(STATUT_SUSPENSION)}`,
+    `${i}}`,
+    `}`,
+  ].join('\n');
+}
+
+function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
+  const i = '\t';
+  return [
+    `${r.nom} {`,
+    `${i}tls {`,
+    ...lignesTls(o),
+    `${i}}`,
+    `${i}encode zstd gzip`,
+    `${i}request_body {`,
+    `${i}${i}max_size ${String(r.corpsMaxOctets)}`,
+    `${i}}`,
+    `${i}header {`,
+    `${i}${i}Strict-Transport-Security "max-age=31536000"`,
+    `${i}${i}X-Content-Type-Options nosniff`,
+    `${i}${i}?Referrer-Policy strict-origin-when-cross-origin`,
+    `${i}${i}?X-Frame-Options SAMEORIGIN`,
+    ...(r.hoteAmont !== undefined ? [`${i}${i}Content-Security-Policy "${CSP_SITE_STATIQUE}"`] : []),
+    `${i}${i}-Server`,
+    `${i}}`,
+    ...lignesJournal(o),
+    `${i}route {`,
+    ...(r.hoteAmont !== undefined
+      ? [
+          `${i}${i}@ecriture not method GET HEAD OPTIONS`,
+          `${i}${i}respond @ecriture "Site statique : lecture seule" 405`,
+        ]
+      : []),
     ...(r.websocket
       ? []
       : [
           `${i}${i}@upgrade header Upgrade *websocket*`,
           `${i}${i}respond @upgrade "WebSocket non déclaré pour ce site" 400`,
         ]),
+    // PKI-08 : clé de limitation = l'adresse (IPv6 : son /64) ; zone propre au site, nom injectif.
+    ...lignesCleDebit('{remote_host}', `${i}${i}`),
     `${i}${i}rate_limit {`,
-    `${i}${i}${i}zone s_${r.nom.replace(/[^a-z0-9]/g, '_')} {`,
-    `${i}${i}${i}${i}key {remote_host}`,
+    `${i}${i}${i}zone ${nomZoneLimitation(r.nom)} {`,
+    `${i}${i}${i}${i}key {cle_debit}`,
     `${i}${i}${i}${i}events ${String(r.debitParMinute)}`,
     `${i}${i}${i}${i}window 1m`,
     `${i}${i}${i}}`,
@@ -258,6 +374,8 @@ function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
     `${i}${i}${i}load_owasp_crs`,
     `${i}${i}${i}directives \``,
     `${i}${i}${i}${i}Include @coraza.conf-recommended`,
+    // PKI-08 : la borne de corps du pare-feu suit celle du site (la recommandée plafonne à 13 107 200 octets).
+    ...directivesCorps(r.corpsMaxOctets).map((x) => `${i}${i}${i}${i}${x}`),
     `${i}${i}${i}${i}Include @crs-setup.conf.example`,
     `${i}${i}${i}${i}SecAction "id:900000,phase:1,pass,t:none,nolog,setvar:tx.blocking_paranoia_level=${String(n.blocage)}"`,
     `${i}${i}${i}${i}SecAction "id:900001,phase:1,pass,t:none,nolog,setvar:tx.detection_paranoia_level=${String(n.detection)}"`,
@@ -266,6 +384,7 @@ function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
     `${i}${i}${i}\``,
     `${i}${i}}`,
     `${i}${i}reverse_proxy ${r.amont} {`,
+    ...(r.hoteAmont !== undefined ? [`${i}${i}${i}header_up Host ${r.hoteAmont}`] : []),
     `${i}${i}${i}stream_close_delay 5m`,
     `${i}${i}${i}transport http {`,
     `${i}${i}${i}${i}dial_timeout 5s`,
@@ -304,10 +423,11 @@ export function genererConfiguration(
     throw new Error('autorité ACME invalide : HTTPS et chemin simples exigés');
   if (o.acme === undefined && o.certificatsInternes !== true)
     throw new Error('aucune autorité de certificats configurée');
-  // DNS-18 (b) : échec fermé — sans la liste des extensions alignées, rien ne garantit qu'aucun de leurs noms
-  // n'obtiendrait un certificat public.
-  if (o.acme?.publique === true && o.extensionsAlignees === undefined)
-    throw new Error('autorité publique sans liste des extensions alignées (DNS-18)');
+  // DNS-18 (b) : échec fermé — l'autorité est publique tant qu'elle n'est pas déclarée interne par le déploiement ;
+  // sans la liste des extensions alignées, rien ne garantit qu'aucun de leurs noms n'obtiendrait un certificat public.
+  const publique = o.acme !== undefined && !autoriteInterne(o.acme, o.repertoiresAcmeInternes);
+  if (publique && o.extensionsAlignees === undefined)
+    throw new Error('autorité publique (ou non déclarée interne) sans liste des extensions alignées (DNS-18)');
 
   for (const d of derogations)
     if (!derogationValide(d, o.maintenant)) {
@@ -323,16 +443,23 @@ export function genererConfiguration(
   let prochaine: number | null = null;
   const trier = [...routes].sort((a, b) => (a.nom < b.nom ? -1 : a.nom > b.nom ? 1 : 0));
   for (const r of trier) {
-    if (!r.actif) continue;
-    const erreurs = controlerRoute(r);
+    // ADM-08 : un site suspendu reste servi (page d'information) même si sa route est désactivée ; seul son nom
+    // compte, aucun amont n'est joint.
+    const suspendu = r.suspendu === true;
+    if (!r.actif && !suspendu) continue;
+    const erreurs = suspendu ? (NOM.test(r.nom) ? [] : [`${r.nom} : nom invalide`]) : controlerRoute(r);
     if (vus.has(r.nom)) erreurs.push(`${r.nom} : route en double`);
-    if (o.acme?.publique === true && certificatPublicInterdit(r.nom, o.extensionsAlignees ?? new Set()))
+    if (publique && certificatPublicInterdit(r.nom, o.extensionsAlignees ?? new Set()))
       erreurs.push(`${r.nom} : extension alignée, aucun certificat de l’autorité publique (DNS-18)`);
     if (erreurs.length > 0) {
       anomalies.push(...erreurs.map((x) => `route écartée — ${x}`));
       continue;
     }
     vus.add(r.nom);
+    if (suspendu) {
+      blocs.push(blocSuspendu(r, o));
+      continue;
+    }
     const n = niveauxWaf(r, derogations, o.maintenant);
     niveaux.set(r.nom, n);
     if (n.prochaineBascule !== null && (prochaine === null || n.prochaineBascule.getTime() < prochaine))
@@ -363,11 +490,16 @@ export function genererConfiguration(
   };
 }
 
-/** PKI-07 : lit le REGISTRE (seule source de vérité des routes, INV-05) et en tire routes et dérogations. */
-export async function lireRegistrePasserelle(
-  db: pg.Pool | pg.PoolClient,
-  region: string,
-): Promise<{ routes: RoutePasserelle[]; derogations: DerogationWaf[] }> {
+/** Ce que la passerelle lit du registre : routes, dérogations et extensions alignées (DNS-18 b, une seule source). */
+export interface LectureRegistre {
+  routes: RoutePasserelle[];
+  derogations: DerogationWaf[];
+  /** Extensions alignées du registre : toujours fournies, jamais déclarées par l'appelant. */
+  extensionsAlignees: ReadonlySet<string>;
+}
+
+/** PKI-07 : lit le REGISTRE (seule source de vérité des routes, INV-05) et en tire routes, dérogations et extensions alignées. */
+export async function lireRegistrePasserelle(db: pg.Pool | pg.PoolClient, region: string): Promise<LectureRegistre> {
   const r = await db.query<{
     nom: string;
     amont: string;
@@ -377,9 +509,16 @@ export async function lireRegistrePasserelle(
     corps_max_octets: string;
     debit_par_minute: number;
     actif: boolean;
+    hote_amont: string | null;
+    suspendu: boolean;
   }>(
-    `SELECT nom, amont, en_ligne_le, niveau_crs, websocket, corps_max_octets, debit_par_minute, actif
-       FROM routes_passerelle WHERE region = $1 ORDER BY nom`,
+    // ADM-08 : un nom servi par une application d'une organisation suspendue est servi par la page d'information.
+    `SELECT r.nom, r.amont, r.en_ligne_le, r.niveau_crs, r.websocket, r.corps_max_octets, r.debit_par_minute, r.actif, r.hote_amont,
+            EXISTS (SELECT 1 FROM routes_application ra
+                      JOIN applications a ON a.id = ra.application_id
+                      JOIN organisations o ON o.id = a.organisation_id
+                     WHERE ra.nom_complet = r.nom AND o.etat = 'SUSPENDUE') AS suspendu
+       FROM routes_passerelle r WHERE r.region = $1 ORDER BY r.nom`,
     [region],
   );
   const d = await db.query<{
@@ -401,6 +540,7 @@ export async function lireRegistrePasserelle(
     [region],
   );
   return {
+    extensionsAlignees: await lireExtensionsAlignees(db),
     routes: r.rows.map((x) => ({
       nom: x.nom,
       amont: x.amont,
@@ -410,6 +550,8 @@ export async function lireRegistrePasserelle(
       corpsMaxOctets: Number(x.corps_max_octets),
       debitParMinute: x.debit_par_minute,
       actif: x.actif,
+      ...(x.hote_amont !== null ? { hoteAmont: x.hote_amont } : {}),
+      suspendu: x.suspendu,
     })),
     derogations: d.rows.map((x) => ({
       nom: x.nom,
@@ -426,7 +568,7 @@ export async function lireRegistrePasserelle(
 
 /** Porte du planificateur : lecture du registre et application sur la passerelle (appliquer.sh). */
 export interface PortePasserelle {
-  lire(): Promise<{ routes: RoutePasserelle[]; derogations: DerogationWaf[] }>;
+  lire(): Promise<LectureRegistre>;
   /** Code de retour d'appliquer.sh (0 appliquée). */
   appliquer(caddyfile: string): Promise<number>;
 }
@@ -436,12 +578,18 @@ export interface EtatPlanificateur {
   readonly prochaineGeneration: Date | null;
   /** Vrai une fois qu'une configuration a été appliquée. */
   readonly appliquee: boolean;
+  /**
+   * Empreinte de la dernière configuration appliquée. Une modification du registre (suspension d'un locataire,
+   * ADM-08 ; nouvelle route) change l'empreinte : elle est appliquée au tour suivant, sans attendre J+14.
+   */
+  readonly empreinte?: string;
 }
 
 /**
- * SEC-10 : tour du planificateur. Régénère et applique la configuration au premier tour, puis chaque fois que
- * `prochaineGeneration` (J+14 d'un site, fin de dérogation) est atteinte : le blocage des niveaux supérieurs
- * n'attend aucune action humaine. Ne lève jamais ; un échec est alerté et réessayé au tour suivant.
+ * SEC-10 / PKI-07 : tour du planificateur. Le registre est LU à chaque tour. La configuration est régénérée et
+ * appliquée au premier tour, chaque fois que le registre a changé (nouvelle route, site désactivé, dérogation révoquée
+ * ou ajoutée), et chaque fois que `prochaineGeneration` (J+14 d'un site, fin de dérogation) est atteinte : rien
+ * n'attend d'action humaine. Ne lève jamais ; un échec est alerté et réessayé au tour suivant.
  */
 export async function tourPasserelles(
   etat: EtatPlanificateur,
@@ -451,18 +599,26 @@ export async function tourPasserelles(
   alerter: (message: string, champs: Record<string, unknown>) => void,
 ): Promise<EtatPlanificateur> {
   const t = maintenant();
-  if (etat.appliquee && (etat.prochaineGeneration === null || etat.prochaineGeneration.getTime() > t.getTime()))
-    return etat;
   try {
-    const { routes, derogations } = await porte.lire();
-    const c = genererConfiguration(routes, derogations, { ...options(t), maintenant: t });
+    const { routes, derogations, extensionsAlignees } = await porte.lire();
+    // Le registre entier (routes, dérogations, extensions alignées) décide s'il faut régénérer : toute modification
+    // (suspension d'un locataire, nouvelle route, dérogation révoquée) est appliquée au tour suivant.
+    const empreinte = empreinteRegistre({
+      routes,
+      derogations,
+      extensions: [...extensionsAlignees].sort(),
+    });
+    const echeance = etat.prochaineGeneration !== null && etat.prochaineGeneration.getTime() <= t.getTime();
+    if (etat.appliquee && etat.empreinte === empreinte && !echeance) return etat;
+    // DNS-18 (b) : la liste vient du registre, lue à chaque tour ; elle l'emporte sur toute valeur des options.
+    const c = genererConfiguration(routes, derogations, { ...options(t), maintenant: t, extensionsAlignees });
     if (c.anomalies.length > 0) alerter('passerelle : anomalies de configuration', { anomalies: c.anomalies });
     const code = await porte.appliquer(c.caddyfile);
     if (code !== 0) {
       alerter('passerelle : configuration non appliquée', { code });
       return etat;
     }
-    return { prochaineGeneration: c.prochaineGeneration, appliquee: true };
+    return { prochaineGeneration: c.prochaineGeneration, appliquee: true, empreinte };
   } catch (e) {
     alerter('passerelle : régénération en échec', { erreur: e instanceof Error ? e.message : String(e) });
     return etat;

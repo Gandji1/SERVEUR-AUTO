@@ -66,6 +66,12 @@ export function executable(octets: Uint8Array): string | null {
  * client qui ouvre le fichier, l'interpréterait ; « text/plain » n'est donc admis que pour du texte inerte.
  * Retourne la famille reconnue, `null` si le texte est inerte. Heuristique PRUDENTE (elle refuse dans le doute
  * sur les balises) : un texte légitime qui cite « <script> » est refusé, c'est le prix du refus par défaut.
+ *
+ * RÉDUCTION DE SURFACE SEULEMENT, JAMAIS UNE DÉFENSE : une liste de motifs se contourne (`alert(1)`,
+ * `self["ale"+"rt"](1)`, `location="//x"`, `java&#x73;cript:`, concaténations…) et ne le sera jamais moins.
+ * Ce qui garantit que le texte reçu n'est pas exécuté, c'est le service (service-medias.ts) : `text/plain` ou
+ * octet-stream, `Content-Disposition: attachment`, `nosniff`, CSP `sandbox`, et une liste blanche des seuls
+ * types d'images servis « inline ». Aucun raisonnement de sécurité ne doit s'appuyer sur cette fonction.
  */
 export function contenuActif(octets: Uint8Array): string | null {
   const t = new TextDecoder('utf-8', { fatal: false }).decode(octets).replace(/^\uFEFF/, '');

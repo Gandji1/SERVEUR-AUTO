@@ -2,7 +2,10 @@
  * DNS-18 et DNS-19 (E-21 §2, E-07) : garde-fous contre l'hameçonnage des extensions alignées. Fonctions pures,
  * partagées par l'API (refus à la réservation) et le panneau (contrôle immédiat) : une seule règle (INV-05).
  *
- * « Notoire » : liste DATÉE (NOMS_NOTOIRES). « Proche » : distance de Damerau-Levenshtein (variante à
+ * « Notoire » : liste DATÉE. La source vivante est la table administrable `noms_notoires` (migration 0033) ; la
+ * constante NOMS_NOTOIRES n'en est que l'AMORÇAGE, et un essai (noms-hameconnage.test.ts) vérifie qu'elle égale les
+ * lignes d'amorçage de la table. Les fonctions ci-dessous exigent la liste en paramètre : aucune liste implicite.
+ * « Proche » : distance de Damerau-Levenshtein (variante à
  * transpositions adjacentes) ≤ 1. « Confusable » : égal après repli de la table de confusions ASCII d'E-21 :
  * `0`/`o`, `1`/`l`/`i`, `rn`/`m`, `vv`/`w`. Les tirets sont ignorés pour la comparaison (`pay-pal` = `paypal`) :
  * lecture prudente d'« identique », ajoutée ici et signalée au MOA.
@@ -21,8 +24,10 @@ export const DATE_NOMS_NOTOIRES = '2026-12-12';
 const n = (categorie: CategorieNotoire, ...noms: string[]): NomNotoire[] => noms.map((nom) => ({ nom, categorie }));
 
 /**
- * Liste initiale d'AMORÇAGE (grandes marques, moyens de paiement, services publics courants), à compléter par le
- * MOA ; elle n'est pas exhaustive. Administrée par modification relue de ce fichier (liste datée, historique git).
+ * Liste initiale d'AMORÇAGE (grandes marques, moyens de paiement, services publics courants) : elle sème la table
+ * `noms_notoires` (migration 0033), SEULE liste vivante et administrable (`ajouterNomNotoire`, `retirerNomNotoire`,
+ * audités). Elle n'est pas exhaustive ; toute modification ici met à jour DATE_NOMS_NOTOIRES et exige une nouvelle
+ * migration d'amorçage, l'égalité avec la table étant testée.
  */
 export const NOMS_NOTOIRES: readonly NomNotoire[] = [
   ...n(
@@ -95,7 +100,7 @@ export function replierConfusions(etiquette: string): string {
     .replaceAll(/[1i]/g, 'l');
 }
 
-export type RefusTrompeur = 'NOTOIRE_IDENTIQUE' | 'NOTOIRE_PROCHE' | 'NOTOIRE_CONFUSABLE';
+export type RefusTrompeur = 'NOTOIRE_IDENTIQUE' | 'NOTOIRE_PROCHE' | 'NOTOIRE_CONFUSABLE' | 'EXTENSION_IMITEE';
 
 export interface VerdictTrompeur {
   readonly refus: RefusTrompeur;
@@ -107,20 +112,23 @@ export const MESSAGES_REFUS_TROMPEUR: Readonly<Record<RefusTrompeur, string>> = 
   NOTOIRE_IDENTIQUE: 'identique à une marque ou à un domaine mondial notoire',
   NOTOIRE_PROCHE: 'distante d’une lettre d’une marque ou d’un domaine mondial notoire',
   NOTOIRE_CONFUSABLE: 'confondable (chiffres, lettres voisines) avec une marque ou un domaine mondial notoire',
+  EXTENSION_IMITEE:
+    'identique ou confondable avec une extension mondiale imitée (com, net, org…) : `x.com.nete` imite `x.com`',
 };
 
 /**
- * DNS-18 (a) : refus d'une étiquette identique, proche ou confusable avec un nom notoire. `null` : admise.
+ * DNS-18 (a)/(c) : refus d'une étiquette identique, proche ou confusable avec un nom notoire, ou identique/confusable
+ * avec une extension mondiale imitée (`com`, `net`, `org`… : sans cela `paypal.com.nete` se bâtirait sous un nom `com`).
+ * S'applique à chaque étiquette d'un nom ET de ses sous-domaines sous une extension alignée. `null` : admise.
  * « Proche » se mesure sur la forme sans tirets ET sur la forme repliée par la table de confusions : `rnicrosofl`
  * (rn pour m, l pour t) est à une lettre de `microsoft` une fois les confusions repliées.
  */
-export function controlerEtiquetteTrompeuse(
-  etiquette: string,
-  notoires: Iterable<string> = NOMS_NOTOIRES.map((x) => x.nom),
-): VerdictTrompeur | null {
+export function controlerEtiquetteTrompeuse(etiquette: string, notoires: Iterable<string>): VerdictTrompeur | null {
   const e = etiquette.toLowerCase();
   const plat = sansTirets(e);
   const repli = replierConfusions(e);
+  for (const x of EXTENSIONS_IMITEES)
+    if (plat === x || repli === replierConfusions(x)) return { refus: 'EXTENSION_IMITEE', notoire: x };
   let proche: string | undefined;
   let confusable: string | undefined;
   let procheReplie: string | undefined;

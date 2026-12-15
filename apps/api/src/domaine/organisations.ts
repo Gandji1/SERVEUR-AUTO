@@ -1,3 +1,4 @@
+import { appliquer, MACHINES } from '@souverainnet/contracts';
 import type { Client } from '../donnees/base.js';
 import { ErreurMetier } from './erreurs.js';
 import { auditer } from '../donnees/audit.js';
@@ -43,15 +44,21 @@ export async function creerOrganisation(c: Client, x: Contexte, identifiant: str
 }
 
 export type EtatOrganisation = 'ACTIVE' | 'SUSPENDUE' | 'SUPPRIMEE';
-const TRANSITIONS: Readonly<Record<EtatOrganisation, readonly EtatOrganisation[]>> = {
-  ACTIVE: ['SUSPENDUE', 'SUPPRIMEE'],
-  SUSPENDUE: ['ACTIVE', 'SUPPRIMEE'],
-  SUPPRIMEE: [],
+/** Événement de la machine (contracts/machines/organisation.json) qui mène à l'état visé. */
+const EVENEMENT: Readonly<Record<EtatOrganisation, string>> = {
+  ACTIVE: 'reactiver',
+  SUSPENDUE: 'suspendre',
+  SUPPRIMEE: 'supprimer',
 };
+/** États d'application qui ne retiennent plus rien : la suppression de l'organisation peut les laisser derrière. */
+const ETATS_APPLICATION_SOLDES = ['SUPPRIMEE', 'RETENTION', 'ECHEC', 'BROUILLON'] as const;
 
 /**
- * ADM-08 : suspendre, réactiver ou supprimer (logiquement) une organisation. La version s'incrémente sous
- * verrou de ligne ; l'événement porte cette version ; l'audit garde l'avant et l'après.
+ * ADM-08 : suspendre, réactiver ou supprimer (logiquement) une organisation, selon la machine « organisation »
+ * (INV-05 : une source de vérité). La version s'incrémente sous verrou de ligne ; l'événement porte cette version ;
+ * l'audit garde l'avant et l'après. La suppression suit APP-02 : elle est refusée tant qu'une application n'a pas
+ * elle-même été supprimée (nom saisi, sauvegarde finale, rétention) — l'organisation n'efface jamais en bloc.
+ * Les effets sur les applications (suspension, restauration) sont ceux de `suspension-locataire.ts`.
  */
 export async function changerEtatOrganisation(
   c: Client,
@@ -65,8 +72,21 @@ export async function changerEtatOrganisation(
   );
   const etat = avant.rows[0]?.etat;
   if (etat === undefined) throw new ErreurMetier('ORGANIZATION_NOT_FOUND', 404, 'organisation introuvable');
-  if (!TRANSITIONS[etat].includes(vers))
+  const t = appliquer(MACHINES.organisation, etat, EVENEMENT[vers]);
+  if (!t.ok || t.etat !== vers)
     throw new ErreurMetier('TRANSITION_FORBIDDEN', 409, `transition interdite ${etat} → ${vers}`);
+  if (vers === 'SUPPRIMEE') {
+    const restantes = await c.query<{ n: string }>(
+      'SELECT count(*) AS n FROM applications WHERE organisation_id = $1 AND NOT (etat = ANY($2::text[]))',
+      [id, ETATS_APPLICATION_SOLDES],
+    );
+    if (Number(restantes.rows[0]?.n) > 0)
+      throw new ErreurMetier(
+        'ORGANIZATION_HAS_APPLICATIONS',
+        409,
+        'APP-02 : supprimer d’abord chaque application (saisie du nom, sauvegarde finale, rétention)',
+      );
+  }
   const r = await c.query<{ version: string }>(
     `UPDATE organisations SET etat = $2, version = version + 1, supprime_le = CASE WHEN $2 = 'SUPPRIMEE' THEN now() END
       WHERE id = $1 RETURNING version`,

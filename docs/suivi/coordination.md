@@ -1,0 +1,50 @@
+# Coordination de deux comptes Claude Code (état au 2026-12-14 19:50 UTC)
+
+Deux comptes travaillent en parallèle sur ce dépôt : le compte principal (« PRINCIPAL ») et le compte d'Edmond
+(« EDMOND »). Le PRINCIPAL examine tout et est seul à pousser sur `master`, `claude/elegant-goldberg-xlyv60` et
+`ccr-5fc13b2f-msja0i`. EDMOND ne pousse QUE sur des branches `edmond/<ticket>`. Aucune production réelle n'est
+jamais touchée (ENG-10) : « pousser » veut dire pousser les branches du dépôt.
+
+## Règles communes (inchangées)
+- Sources par priorité : errata/décisions > TDR > PLAN > ADR. Réponses en français, brèves, factuelles.
+- « fait » = exigence prouvée par un test exécuté ; un vérificateur indépendant (agent `verificateur`) doit l'accepter
+  AVANT toute modification de `plan/statut.csv`. Jamais « Approuvé par » / « Validé par » rempli. Écrire « non vérifié ».
+- Ne jamais affaiblir un test, élargir un seuil, simuler une résilience, toucher secrets ou production.
+- Ne pas modifier : `.claude/**`, `Makefile`, `tools/trace.py`, `tools/reqlib.py`, `docs/tdr/**`,
+  `plan/exigences.csv`, `plan/tdr.sha256`. Une migration commitée ne se modifie jamais.
+- Délégation : agents Sonnet (un par sous-tâche), puis vérificateur indépendant. Portes : `npx eslint --max-warnings 0 .`,
+  `npx prettier --check .`, `npx tsc -b`, `python3 tools/trace.py`.
+- Avant d'attaquer : relire ce fichier, `git fetch`, lister ce qui reste, ne pas refaire ce qui est fait ou en cours.
+
+## Réservation (qui attaque quoi) — ne pas toucher aux tickets de l'autre compte
+Numéros de migration : PRINCIPAL 0035 à 0049 ; EDMOND 0050 à 0079.
+
+| Ticket | Propriétaire | État |
+|---|---|---|
+| T2-01/T2-02 (noms, DNS), DNS-18/19, DNS-07, CLU-02 | PRINCIPAL | corrections en cours (agent d2) |
+| T2-05 passerelles | PRINCIPAL | corrections en cours (f1) |
+| T2-07 MariaDB, T2-08 objets/médias | PRINCIPAL | corrections à lancer (g1) |
+| T2-09 cache | PRINCIPAL | corrigé, à revérifier |
+| T2-10 admission, SEC-11 (retour à Kyverno) | PRINCIPAL | en cours (d1) |
+| T2-11 moteur de déploiement | PRINCIPAL | corrections en cours (e1) |
+| T2-13 modèles/statique/antivirus, T2-14 changements, T2-15 suspension/mesure | PRINCIPAL | en cours (c1, c2, c3) |
+| T2-04 autorités de certification (PKI 01, 02, 04→06, 10) | EDMOND | libre |
+| T2-12 capacité et placement (CLU 09→11, 15→17 ; DAT 18 ; PRF 04) | EDMOND | libre |
+| T3-05 supervision (OBS 01→06) | EDMOND | libre |
+| T3-14 migrations compatibles (ENG-09) | EDMOND | libre |
+| T3-13 correctifs et détection à l'exécution (SEC 04, 12) | EDMOND | libre, après T3-05 |
+| T3-03 sauvegardes (BAK 01, 02, 04, 07, 08) | à décider | dépend du moteur T2-11 : après sa fusion |
+| T4-*, T5-*, T6-*, T7-* | non commencés | après L3 ; plusieurs exigent du matériel, des appareils, 72 h ou 30 jours réels |
+
+Fichiers sensibles partagés (ne les modifier qu'en bloc minimal et séparé, signaler dans le rapport) :
+`apps/api/src/principal.ts`, `apps/api/src/http/serveur.ts`, `contracts/souverain.schema.json`, `versions.lock`.
+
+## Décisions en attente du MOA (ne pas les trancher)
+Module `caddy-ratelimit` ; stockage de certificats partagé entre passerelles ; EAB ; « deux passerelles actives » ;
+PKI-03 (DNS-01 du TDR contre http-01 d'E-18) ; politique du cache partagé (instance dédiée ou `noeviction`) ;
+champ `sessions` du manifeste ; délais de la charte JUR-01 ; constructeur Git d'APP-03 ; valeur de péremption de la base de failles hors ligne.
+SEC-11 : le MOA a délégué le choix (retour à Kyverno), ratification attendue.
+
+## Procédure d'intégration
+EDMOND pousse `edmond/<ticket>` avec rapport en tête du dernier message de commit. Le PRINCIPAL fusionne, rejoue portes
+et tests, lance le vérificateur indépendant, met à jour `plan/statut.csv`, pousse sur les trois branches.

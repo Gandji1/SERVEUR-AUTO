@@ -19,7 +19,9 @@ celle de l'écosystème tant que l'organisation n'a pas été vérifiée par le 
 1. Un nom (étiquette + extension) est unique dans l'écosystème (DNS-03). Premier demandeur servi : la réservation
    est atomique (DNS-06) ; elle dure 3 jours, le temps de finir la demande.
 2. Format : 2 à 63 caractères ASCII (a-z, 0-9, tiret), ni tiret en bord, ni deux tirets consécutifs, au moins
-   une lettre. Aucune conversion de casse ou d'Unicode n'est faite : une entrée hors de ces caractères est refusée.
+   une lettre. La casse est indifférente : les majuscules ASCII sont admises à la saisie et le nom est enregistré en
+   minuscules (`Boutique` et `boutique` désignent le même nom). Aucune conversion Unicode n'est faite : une entrée
+   qui contient un caractère hors de `A-Z`, `a-z`, `0-9` et du tiret est refusée avant toute conversion.
 3. Le nom est attribué à une organisation, jamais à une personne sans organisation. Un transfert exige l'accord des
    deux parties ou une décision motivée du super-administrateur (DNS-07).
 

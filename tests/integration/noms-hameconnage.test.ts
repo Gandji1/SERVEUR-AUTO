@@ -9,14 +9,17 @@ import { transaction } from '../../apps/api/src/donnees/base.js';
 import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
 import {
   ajouterNomNotoire,
+  ajouterEnregistrement,
   attribuer,
+  enregistrerSignalement,
   reserver,
   retirerNomNotoire,
   suspendreSurSignalementQualifie,
   type SignalHameconnage,
 } from '../../apps/api/src/domaine/noms.js';
 import { creerOrganisation, type Contexte } from '../../apps/api/src/domaine/organisations.js';
-import { certificatPublicInterdit } from '../../contracts/src/hameconnage.js';
+import { certificatPublicInterdit, NOMS_NOTOIRES } from '../../contracts/src/hameconnage.js';
+import { politiqueSortie } from '../../apps/api/src/http/sortie.js';
 import { extensionsAlignees } from '../../apps/api/src/domaine/extensions.js';
 import { baseDeTest } from './base.js';
 
@@ -74,7 +77,91 @@ afterAll(async () => {
   await b.fermer();
 });
 
+const PLAGES = { publiquesMoa: ['41.79.0.0/16'], refus: politiqueSortie(['10.70.0.0/16', '10.42.0.0/16']) };
+
 describe('T2-03 — extensions alignées', () => {
+  it('DNS-18 a : la liste d’amorçage des noms notoires (constante) est égale aux lignes d’amorçage de la table (une source vivante)', async () => {
+    const r = await pool.query<{ nom: string; categorie: string }>(
+      "SELECT nom, categorie FROM noms_notoires WHERE ajoute_par = 'amorcage:0033' ORDER BY nom",
+    );
+    expect(r.rows).toEqual(
+      [...NOMS_NOTOIRES].map((x) => ({ nom: x.nom, categorie: x.categorie })).sort((a, b) => (a.nom < b.nom ? -1 : 1)),
+    );
+  });
+
+  it('DNS-18 a/c : une étiquette com, net, org (ou confondable) est refusée dans une extension alignée, admise ailleurs', async () => {
+    for (const e of ['com', 'net', 'org', 'COM', 'c0m', 'corn'])
+      await expect(
+        transaction(pool, (c) => reserver(c, ctx(), e, alignee)),
+        e,
+      ).rejects.toMatchObject({
+        code: 'LABEL_DECEPTIVE',
+        statut: 422,
+      });
+    expect((await transaction(pool, (c) => reserver(c, ctx(), 'com', libre))).etat).toBe('RESERVE');
+  });
+
+  it('DNS-18 a/c : chaque étiquette d’un sous-domaine sous une extension alignée est contrôlée (paypal.com.nete, www.paypal…, impots.gouv…, google…)', async () => {
+    const nom = await transaction(pool, (c) => reserver(c, ctx(), `site${suffixe()}`, alignee));
+    await transaction(pool, (c) => attribuer(c, ctx(), nom.id, titulaireId));
+    const ajouter = (sousDomaine: string, alerter?: (s: SignalHameconnage) => void) =>
+      transaction(pool, (c) =>
+        ajouterEnregistrement(
+          c,
+          ctx(),
+          titulaireId,
+          { nomId: nom.id, sousDomaine, type: 'A', valeur: '41.79.1.2' },
+          PLAGES,
+          alerter === undefined ? {} : { alerter },
+        ),
+      );
+    for (const sd of [
+      'paypal',
+      'www.paypal',
+      'impots.gouv',
+      'google',
+      'com',
+      'a.net',
+      'pay-pal',
+      'g00gle',
+      'paypa1',
+      'api.org',
+      'x.Paypal'.toLowerCase(),
+    ])
+      await expect(ajouter(sd), sd).rejects.toMatchObject({ code: 'LABEL_DECEPTIVE', statut: 422 });
+    expect(
+      (await pool.query('SELECT 1 FROM enregistrements_dns WHERE nom_id = $1', [nom.id])).rowCount,
+      'aucun enregistrement trompeur écrit',
+    ).toBe(0);
+    // Sous-domaines honnêtes admis ; un notoire CONTENU est admis mais signalé (audit + alerte).
+    await expect(ajouter('www')).resolves.toBeTruthy();
+    await expect(ajouter('boutique.cotonou')).resolves.toBeTruthy();
+    const alertes: SignalHameconnage[] = [];
+    await ajouter('paypal-ci', (s) => alertes.push(s));
+    expect(alertes).toMatchObject([{ type: 'nom.notoire_inclus', etiquette: 'paypal-ci', cibles: ['paypal'] }]);
+    expect(
+      (
+        await pool.query("SELECT 1 FROM journal_audit WHERE action = 'nom.notoire_inclus' AND ressource = $1", [
+          `nom/${nom.id}`,
+        ])
+      ).rowCount,
+    ).toBe(1);
+    // Hors extension alignée : aucun contrôle d'hameçonnage sur les sous-domaines.
+    const l = await transaction(pool, (c) => reserver(c, ctx(), `libre${suffixe()}`, libre));
+    await transaction(pool, (c) => attribuer(c, ctx(), l.id, titulaireId));
+    await expect(
+      transaction(pool, (c) =>
+        ajouterEnregistrement(
+          c,
+          ctx(),
+          titulaireId,
+          { nomId: l.id, sousDomaine: 'paypal', type: 'A', valeur: '41.79.1.2' },
+          PLAGES,
+        ),
+      ),
+    ).resolves.toBeTruthy();
+  });
+
   it('DNS-18 a : une étiquette notoire, proche ou confusable est refusée (422) dans une extension alignée', async () => {
     for (const e of ['paypal', 'paypa1', 'rnicrosoft', 'gooogle', 'pay-pal']) {
       const err = await transaction(pool, (c) => reserver(c, ctx(), e, alignee)).catch((x: unknown) => x);
@@ -202,7 +289,16 @@ describe('T2-03 — extensions alignées', () => {
   it('DNS-19 : seul le SUPPORT, avec une décision motivée, suspend un nom ; auteur tracé ; le délai de 24 h est mesuré', async () => {
     const n = await transaction(pool, (c) => reserver(c, ctx(), `imitation${suffixe()}`, alignee));
     const actif = await transaction(pool, (c) => attribuer(c, ctx(), n.id, titulaireId));
-    const brut = { recuLe: new Date(), motif: 'signalement brut non examiné' };
+    const sig = async (n: string, age = '0 seconds'): Promise<string> => {
+      const s = await transaction(pool, (c) => enregistrerSignalement(c, ctx(), n, 'visiteur', 'IMITATION'));
+      await b.proprietaire.query(`UPDATE signalements_noms SET recu_le = now() - $2::interval WHERE id = $1`, [
+        s.id,
+        age,
+      ]);
+      return s.id;
+    };
+    const fqdn = `${n.etiquette}.nete`;
+    const brut = { signalementId: await sig(fqdn), motif: 'signalement brut non examiné' };
     for (const roles of [[], ['auditeur'], ['proprietaire'], ['developpeur']] as const)
       await expect(
         transaction(pool, (c) => suspendreSurSignalementQualifie(c, ctx(), actif.id, roles, brut)),
@@ -215,9 +311,10 @@ describe('T2-03 — extensions alignées', () => {
     expect((await pool.query<{ etat: string }>('SELECT etat FROM noms WHERE id = $1', [actif.id])).rows[0]?.etat).toBe(
       'ACTIF',
     );
+    const s2h = await sig(fqdn, '2 hours');
     const r = await transaction(pool, (c) =>
       suspendreSurSignalementQualifie(c, { ...ctx(), auteur: 'support:alice' }, actif.id, ['support'], {
-        recuLe: new Date(Date.now() - 2 * 3_600_000),
+        signalementId: s2h,
         motif: 'imitation avérée d’un service tiers',
       }),
     );
@@ -230,12 +327,45 @@ describe('T2-03 — extensions alignées', () => {
     expect(trace.rows[0]).toMatchObject({ auteur: 'support:alice', apres: { qualifiePar: 'support:alice' } });
     const n2 = await transaction(pool, (c) => reserver(c, ctx(), `tardif${suffixe()}`, alignee));
     const a2 = await transaction(pool, (c) => attribuer(c, ctx(), n2.id, titulaireId));
+    const s30h = await sig(`${n2.etiquette}.nete`, '30 hours');
     const tard = await transaction(pool, (c) =>
       suspendreSurSignalementQualifie(c, ctx(), a2.id, ['support'], {
-        recuLe: new Date(Date.now() - 30 * 3_600_000),
+        signalementId: s30h,
         motif: 'imitation avérée, traitée tardivement',
       }),
     );
     expect(tard.dansLeDelai).toBe(false);
+  });
+
+  it('DNS-19 : la date de réception est posée par la BASE (recu_le), jamais par l’appelant ; un signalement d’un autre nom ne suspend pas', async () => {
+    const n = await transaction(pool, (c) => reserver(c, ctx(), `horloge${suffixe()}`, alignee));
+    const a = await transaction(pool, (c) => attribuer(c, ctx(), n.id, titulaireId));
+    const avant = Date.now();
+    const s = await transaction(pool, (c) =>
+      enregistrerSignalement(c, ctx(), `www.${n.etiquette}.NETE.`, 'page', 'BANDEAU_MASQUE', 'masqué par popover'),
+    );
+    expect(Math.abs(s.recuLe.getTime() - avant)).toBeLessThan(60_000);
+    // L'application ne peut ni fixer recu_le à l'insertion, ni le modifier ensuite (droits de colonne).
+    await expect(
+      pool.query(
+        "INSERT INTO signalements_noms (nom_id, source, motif, recu_le) VALUES ($1, 'page', 'AUTRE', now() - interval '3 days')",
+        [a.id],
+      ),
+    ).rejects.toThrow('permission denied');
+    await expect(pool.query("UPDATE signalements_noms SET recu_le = now() + interval '9 days'")).rejects.toThrow(
+      'permission denied',
+    );
+    // Un signalement pris sur un AUTRE nom n'autorise pas la suspension de celui-ci.
+    await expect(
+      transaction(pool, (c) =>
+        suspendreSurSignalementQualifie(c, ctx(), a.id, ['support'], {
+          signalementId: '00000000-0000-7000-8000-000000000000',
+          motif: 'signalement inexistant ou d’un autre nom',
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'REPORT_NOT_FOUND', statut: 404 });
+    await expect(
+      transaction(pool, (c) => enregistrerSignalement(c, ctx(), 'inconnu.nete', 'relais', 'SANDBOX')),
+    ).rejects.toMatchObject({ code: 'NAME_NOT_FOUND' });
   });
 });

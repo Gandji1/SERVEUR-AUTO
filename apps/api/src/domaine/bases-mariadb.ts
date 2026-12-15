@@ -66,10 +66,10 @@ export function sqlAttributionMariadb(application: string, motDePasse: string, l
 }
 
 /**
- * DAT-06 : décision « MariaDB n'est activée que si un modèle (manifeste) la demande ». Fonction pure.
- * NON BRANCHÉE : aucun code n'appelle encore cette décision. `infra/platform/mariadb/simulation.sh installer`
- * installe l'opérateur sans condition ; la condition relève de la chaîne de déploiement des applications
- * (composant non encore écrit). Non vérifié de bout en bout.
+ * DAT-06 : décision « MariaDB n'est activée que si un modèle (manifeste) la demande ». Fonction pure, appelée par
+ * `infra/platform/mariadb/decider.mjs`, que `simulation.sh installer-si-demande <manifeste>…` consulte avant
+ * d'installer l'opérateur. Non branchée à la création d'une application par l'API (le moteur de déploiement,
+ * T2-11, ne provisionne pas de service de données) : non vérifié de ce côté.
  */
 export function mariadbDemandee(
   manifestes: readonly { readonly spec: { readonly services?: { readonly database?: { readonly engine: string } } } }[],
@@ -105,9 +105,25 @@ export function etatQuota(octets: number, limiteOctets: number): EtatQuota {
 }
 
 /**
- * Sanction de quota pour une application, idempotente. Lecture seule : plus d'INSERT, d'UPDATE ni de création
- * (SELECT, DELETE et DROP restent, pour libérer de la place). Suspendu : en plus, compte verrouillé (connexions
- * nouvelles refusées ; les sessions déjà ouvertes ne sont pas tuées ici). Normal : droits et compte restitués.
+ * Sanction de quota pour une application, idempotente.
+ *
+ * LECTURE SEULE (au-delà de 100 %) : ni INSERT, ni UPDATE, ni création (CREATE, ALTER…). SELECT, DELETE et DROP
+ * RESTENT. Choix à ratifier par le MOA : E-30 dit « lecture seule » sans trancher pour les suppressions (sa
+ * formulation PostgreSQL, `default_transaction_read_only`, est d'ailleurs révocable par le rôle lui-même) ;
+ * or la seule sortie de la sanction est de redescendre sous le quota, donc de libérer de la place :
+ * DELETE (lignes) et DROP (tables, qui couvre aussi TRUNCATE ; seul moyen de rendre l'espace d'InnoDB sans
+ * OPTIMIZE) doivent rester possibles. Un compte « lecture seule » qui ne pourrait rien supprimer resterait
+ * bloqué jusqu'à l'intervention d'un opérateur.
+ *
+ * SUSPENDU (au-delà de 110 %) : en plus, compte verrouillé (connexions nouvelles refusées).
+ *
+ * SESSIONS DÉJÀ OUVERTES : MariaDB garde en cache, pour chaque session ouverte avec une base par défaut
+ * (`-D app_x`), les droits de niveau base de cette base — un REVOKE ne les atteint qu'au prochain `USE`, et
+ * ACCOUNT LOCK ne coupe aucune session. Les deux sanctions terminent donc, en dernier, les connexions du compte
+ * (`KILL USER`) : l'application se reconnecte, sous les nouveaux droits en lecture seule, ou est refusée si le
+ * compte est verrouillé. À n'appliquer qu'AU CHANGEMENT d'état (chaque appel coupe les sessions du compte).
+ * Retour à `normal` : droits et compte restitués, sessions NON coupées ; une session ouverte pendant la
+ * sanction conserve ses droits restreints jusqu'à sa reconnexion (côté sûr).
  */
 export function sqlQuotaMariadb(application: string, etat: EtatQuota): string {
   const base = nomBaseMariadb(application);
@@ -119,6 +135,7 @@ export function sqlQuotaMariadb(application: string, etat: EtatQuota): string {
       `REVOKE ALL PRIVILEGES, GRANT OPTION FROM ${compte}`,
       `GRANT ${droits} ON ${cible} TO ${compte}`,
       `ALTER USER ${compte} ACCOUNT ${etat === 'suspendu' ? 'LOCK' : 'UNLOCK'}`,
+      ...(etat === 'normal' ? [] : [`KILL USER ${litteral(base)}`]),
     ].join(';\n') + ';\n'
   );
 }

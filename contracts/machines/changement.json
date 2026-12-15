@@ -1,0 +1,61 @@
+{
+  "machine": "changement",
+  "version": 1,
+  "source": "TDR EXP-05, EXP-06, TST-39, ENG-10 ; erratum E-32 (approbation distincte du demandeur)",
+  "initial": "DEMANDEE",
+  "etats": {
+    "DEMANDEE": { "terminal": false, "production": false },
+    "EVALUEE": { "terminal": false, "production": false },
+    "ESSAI_PREPROD": { "terminal": false, "production": false },
+    "PREPROD_REUSSIE": { "terminal": false, "production": false },
+    "APPROUVEE": { "terminal": false, "production": false },
+    "EN_PRODUCTION": { "terminal": false, "production": true },
+    "APPLIQUEE": { "terminal": true, "production": true },
+    "RETOURNEE": { "terminal": true, "production": true },
+    "REFUSEE": { "terminal": true, "production": false },
+    "ANNULEE": { "terminal": true, "production": false }
+  },
+  "transitions": [
+    {
+      "de": ["DEMANDEE"],
+      "evenement": "evaluer",
+      "vers": "EVALUEE",
+      "garde": "risque_evalue_plan_de_retour_arriere_et_fenetre"
+    },
+    { "de": ["EVALUEE"], "evenement": "ouvrir_essai", "vers": "ESSAI_PREPROD" },
+    {
+      "de": ["ESSAI_PREPROD"],
+      "evenement": "reussir_essai",
+      "vers": "PREPROD_REUSSIE",
+      "garde": "preuve_de_passage_liee_a_l_empreinte"
+    },
+    { "de": ["ESSAI_PREPROD"], "evenement": "echouer_essai", "vers": "EVALUEE" },
+    {
+      "de": ["PREPROD_REUSSIE"],
+      "evenement": "approuver",
+      "vers": "APPROUVEE",
+      "role": "super_administrateur",
+      "garde": "approbateurs_humains_distincts_du_demandeur"
+    },
+    {
+      "de": ["APPROUVEE"],
+      "evenement": "declencher",
+      "vers": "EN_PRODUCTION",
+      "role": "super_administrateur",
+      "garde": "preuve_de_passage_fenetre_ouverte_hors_gel_sauf_urgence"
+    },
+    { "de": ["EN_PRODUCTION"], "evenement": "terminer", "vers": "APPLIQUEE" },
+    { "de": ["EN_PRODUCTION"], "evenement": "revenir", "vers": "RETOURNEE" },
+    {
+      "de": ["EVALUEE", "PREPROD_REUSSIE"],
+      "evenement": "refuser",
+      "vers": "REFUSEE",
+      "role": "super_administrateur"
+    },
+    {
+      "de": ["DEMANDEE", "EVALUEE", "ESSAI_PREPROD", "PREPROD_REUSSIE", "APPROUVEE"],
+      "evenement": "annuler",
+      "vers": "ANNULEE"
+    }
+  ]
+}

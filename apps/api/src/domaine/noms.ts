@@ -13,6 +13,7 @@ import {
   MACHINES,
   MESSAGES_REFUS_TROMPEUR,
   nomsNotoiresContenus,
+  normaliserEtiquette,
   replierConfusions,
   type CategorieNotoire,
   type Role,
@@ -105,7 +106,8 @@ async function journaliser(
  * DNS-04 : disponibilité. Un nom est disponible s'il n'existe pas, ou s'il existe dans un état qui ne le
  * retient pas (DISPONIBLE). La réponse est indicative : seule la réservation tranche (DNS-06).
  */
-export async function disponible(c: Client, etiquette: string, extensionId: string): Promise<boolean> {
+export async function disponible(c: Client, saisie: string, extensionId: string): Promise<boolean> {
+  const etiquette = normaliserEtiquette(saisie) ?? saisie; // casse insensible (§9.2) ; une saisie invalide n'existe pas
   const r = await c.query<{ etat: string }>('SELECT etat FROM noms WHERE etiquette = $1 AND extension_id = $2', [
     etiquette,
     extensionId,
@@ -126,6 +128,10 @@ export async function reserver(
   extensionId: string,
   options: { readonly alerter?: (signal: SignalHameconnage) => void } = {},
 ): Promise<Nom> {
+  // TDR §9.2 / E-21 §1 : casse insensible, stockage en minuscules. Les octets sont contrôlés AVANT la conversion
+  // (aucune majuscule Unicode ne devient une lettre ASCII) ; tout le reste de la fonction travaille sur la forme stockée.
+  const saisie = etiquette;
+  etiquette = normaliserEtiquette(saisie) ?? saisie;
   // TDR §9.2 / E-21 §1 : les réservés viennent de la table administrable (toutes extensions, ou celle-ci).
   const reserves = new Set(
     (
@@ -319,7 +325,11 @@ export async function retirerNomNotoire(
 }
 
 /** Événements qui ramènent un nom en attente de transfert à son état d'avant, sans changer de titulaire. */
-const SORTIES_SANS_TRANSFERT: ReadonlySet<string> = new Set(['refuser_transfert', 'expirer_transfert']);
+const SORTIES_SANS_TRANSFERT: ReadonlySet<string> = new Set([
+  'accepter_transfert',
+  'refuser_transfert',
+  'expirer_transfert',
+]);
 
 /** Échéance du nom au moment de la dernière demande de transfert (NULL : demande antérieure à 0028, ou sans). */
 async function echeanceAvantTransfert(c: Client, nomId: string): Promise<Date | null> {
@@ -363,8 +373,9 @@ export async function changerNom(
   const parametre = r.etat === 'SUSPENDU' && evenement === 'renouveler' ? 'duree_active' : PARAMETRE_ETAT[r.etat];
   const colonnes: string[] = ['etat = $2', 'version = version + 1'];
   const valeurs: unknown[] = [id, r.etat];
-  // DNS-07 : un refus ou une expiration de transfert rend l'échéance d'ORIGINE (demande de transfert) ; elle ne
-  // se transforme pas en renouvellement gratuit d'une durée « active » neuve.
+  // DNS-07 : un refus, une expiration ET une acceptation de transfert rendent l'échéance d'ORIGINE (demande de
+  // transfert) ; elles ne se transforment pas en renouvellement gratuit d'une durée « active » neuve. E-15 et DNS-07
+  // renouvellent certificats et accès (génération), pas la durée du nom : le nouveau titulaire hérite du terme.
   const sortieTransfert = n.etat === 'TRANSFERT_EN_ATTENTE' && SORTIES_SANS_TRANSFERT.has(evenement);
   const origine = sortieTransfert ? await echeanceAvantTransfert(c, id) : null;
   if (origine !== null) {
@@ -627,6 +638,7 @@ export async function ajouterEnregistrement(
     readonly ttl?: number;
   },
   plages: PlagesEnregistrements,
+  options: { readonly alerter?: (signal: SignalHameconnage) => void } = {},
 ): Promise<Enregistrement> {
   if ((TYPES_PLATEFORME as readonly string[]).includes(e.type))
     throw new ErreurMetier('RECORD_TYPE_RESERVED', 422, `${e.type} est géré par la plateforme (DNS-08)`);
@@ -637,6 +649,9 @@ export async function ajouterEnregistrement(
       'enregistrement refusé : adresse hors des plages publiques déclarées du MOA, ou réservée/interne (E-14)',
     );
   const n = await nomDuTitulaire(c, e.nomId, titulaireId);
+  // DNS-18 (a)/(c) : sous une extension alignée, CHAQUE étiquette du sous-domaine passe le même contrôle que le nom
+  // (`paypal.com.nete`, `www.paypal.com.nete`, `google.com.nete` imitent un service tiers).
+  const notoiresSousDomaine = await controlerSousDomaineAligne(c, n, e.sousDomaine ?? '');
   const r = await c
     .query<Enregistrement>(
       `INSERT INTO enregistrements_dns (nom_id, sous_domaine, type, valeur, priorite, ttl)
@@ -662,7 +677,47 @@ export async function ajouterEnregistrement(
   });
   await c.query('UPDATE noms SET version = version + 1 WHERE id = $1', [n.id]);
   await auditer(c, { auteur: x.auteur, action: 'nom.enregistrement_ajoute', ressource: `nom/${n.id}` });
+  if (notoiresSousDomaine.length > 0) {
+    // DNS-18 (c) : un nom notoire CONTENU dans une étiquette (`paypal-ci`) n'est pas refusé, il est signalé à l'examen.
+    const sg: SignalHameconnage = {
+      type: 'nom.notoire_inclus',
+      nomId: n.id,
+      etiquette: e.sousDomaine ?? '',
+      cibles: notoiresSousDomaine,
+    };
+    await auditer(c, {
+      auteur: x.auteur,
+      action: sg.type,
+      ressource: `nom/${n.id}`,
+      apres: { sousDomaine: sg.etiquette, notoires: sg.cibles },
+      ...(x.adresse ? { adresse: x.adresse } : {}),
+    });
+    options.alerter?.(sg);
+  }
   return l;
+}
+
+/**
+ * DNS-18 (a)/(c) sur les sous-domaines : sous une extension alignée, chaque étiquette du sous-domaine est refusée si
+ * elle est notoire, proche, confusable ou égale à une extension imitée. Rend les noms notoires CONTENUS (signal, pas
+ * refus). Hors extension alignée : rien à contrôler. Contrôle applicatif seul (la distance d'édition n'est pas en base).
+ */
+async function controlerSousDomaineAligne(c: Client, n: Nom, sousDomaine: string): Promise<string[]> {
+  if (sousDomaine === '' || !(await extensionAlignee(c, n.extension_id))) return [];
+  const notoires = await listerNotoires(c);
+  const contenus = new Set<string>();
+  for (const brute of sousDomaine.split('.')) {
+    const label = brute.replaceAll('_', '-').replace(/^-+/, '');
+    const t = controlerEtiquetteTrompeuse(label, notoires);
+    if (t !== null)
+      throw new ErreurMetier(
+        'LABEL_DECEPTIVE',
+        422,
+        `sous-domaine refusé : ${brute} — ${MESSAGES_REFUS_TROMPEUR[t.refus]} (${t.notoire})`,
+      );
+    for (const k of nomsNotoiresContenus(label, notoires)) contenus.add(k);
+  }
+  return [...contenus].sort();
 }
 
 /**
@@ -695,23 +750,52 @@ export async function demanderTransfert(
   return r.rows[0]?.id ?? '';
 }
 
-/** DNS-07 : acceptation par la partie RECEVEUSE, et par elle seule. */
+/**
+ * DNS-07 : lit et verrouille le transfert à trancher. Le nom est verrouillé AVANT le transfert (même ordre que
+ * changerNom et le réconciliateur : pas d'interblocage), puis : transfert existant, ENCORE en DEMANDE (un transfert
+ * clos ne se tranche plus : sinon un tiers « refuserait » un transfert expiré et réécrirait l'historique), partie
+ * RECEVEUSE seule, délai non échu (un transfert hors délai non encore traité par avancerEcheances ne s'accepte pas ;
+ * il expirera) et nom réellement en attente chez le cédant.
+ */
+async function transfertATrancher(
+  c: Client,
+  transfertId: string,
+  parTitulaireId: string,
+  action: 'accepte' | 'refuse',
+): Promise<{ nom_id: string; vers_titulaire_id: string }> {
+  const pre = (await c.query<{ nom_id: string }>('SELECT nom_id FROM transferts_noms WHERE id = $1', [transfertId]))
+    .rows[0];
+  if (pre === undefined) throw new ErreurMetier('TRANSFER_NOT_FOUND', 404, 'transfert introuvable');
+  const n = (await c.query<Nom>('SELECT * FROM noms WHERE id = $1 FOR UPDATE', [pre.nom_id])).rows[0];
+  const t = (
+    await c.query<{ nom_id: string; de_titulaire_id: string; vers_titulaire_id: string; etat: string }>(
+      'SELECT nom_id, de_titulaire_id, vers_titulaire_id, etat FROM transferts_noms WHERE id = $1 FOR UPDATE',
+      [transfertId],
+    )
+  ).rows[0];
+  if (t === undefined || n === undefined) throw new ErreurMetier('TRANSFER_NOT_FOUND', 404, 'transfert introuvable');
+  if (t.etat !== 'DEMANDE') throw new ErreurMetier('TRANSFER_CLOSED', 409, 'transfert déjà tranché');
+  if (t.vers_titulaire_id !== parTitulaireId)
+    throw new ErreurMetier('TRANSFER_OTHER_PARTY', 403, `seule la partie receveuse ${action} un transfert`);
+  if (n.etat !== 'TRANSFERT_EN_ATTENTE' || n.titulaire_id !== t.de_titulaire_id)
+    throw new ErreurMetier('TRANSFER_CLOSED', 409, 'le nom n’est pas en attente de ce transfert');
+  const hors = await c.query<{ hors: boolean }>(
+    'SELECT (echeance IS NULL OR echeance <= now()) AS hors FROM noms WHERE id = $1',
+    [n.id],
+  );
+  if (hors.rows[0]?.hors !== false)
+    throw new ErreurMetier('TRANSFER_EXPIRED', 409, 'délai du transfert dépassé : il expire, il ne se tranche plus');
+  return t;
+}
+
+/** DNS-07 : acceptation par la partie RECEVEUSE, et par elle seule, dans le délai, sur un transfert en cours. */
 export async function accepterTransfert(
   c: Client,
   x: Contexte,
   transfertId: string,
   parTitulaireId: string,
 ): Promise<Nom> {
-  const t = (
-    await c.query<{ nom_id: string; vers_titulaire_id: string; etat: string }>(
-      'SELECT nom_id, vers_titulaire_id, etat FROM transferts_noms WHERE id = $1 FOR UPDATE',
-      [transfertId],
-    )
-  ).rows[0];
-  if (t === undefined) throw new ErreurMetier('TRANSFER_NOT_FOUND', 404, 'transfert introuvable');
-  if (t.etat !== 'DEMANDE') throw new ErreurMetier('TRANSFER_CLOSED', 409, 'transfert déjà tranché');
-  if (t.vers_titulaire_id !== parTitulaireId)
-    throw new ErreurMetier('TRANSFER_OTHER_PARTY', 403, 'seule la partie receveuse accepte un transfert');
+  const t = await transfertATrancher(c, transfertId, parTitulaireId, 'accepte');
   await c.query("UPDATE transferts_noms SET etat = 'ACCEPTE', tranche_le = now() WHERE id = $1", [transfertId]);
   return changerNom(c, x, t.nom_id, 'accepter_transfert', { titulaireId: t.vers_titulaire_id });
 }
@@ -723,15 +807,7 @@ export async function refuserTransfert(
   transfertId: string,
   parTitulaireId: string,
 ): Promise<Nom> {
-  const t = (
-    await c.query<{ nom_id: string; vers_titulaire_id: string; etat: string }>(
-      'SELECT nom_id, vers_titulaire_id, etat FROM transferts_noms WHERE id = $1 FOR UPDATE',
-      [transfertId],
-    )
-  ).rows[0];
-  if (t === undefined) throw new ErreurMetier('TRANSFER_NOT_FOUND', 404, 'transfert introuvable');
-  if (t.vers_titulaire_id !== parTitulaireId)
-    throw new ErreurMetier('TRANSFER_OTHER_PARTY', 403, 'seule la partie receveuse refuse un transfert');
+  const t = await transfertATrancher(c, transfertId, parTitulaireId, 'refuse');
   await c.query("UPDATE transferts_noms SET etat = 'REFUSE', tranche_le = now() WHERE id = $1", [transfertId]);
   return changerNom(c, x, t.nom_id, 'refuser_transfert');
 }
@@ -782,18 +858,62 @@ export async function cloreRevue(c: Client, x: Contexte, nomId: string, motif: s
   });
 }
 
+export type SourceSignalement = 'visiteur' | 'page' | 'relais';
+export type MotifSignalement = 'IMITATION' | 'BANDEAU_MASQUE' | 'SERVICE_WORKER' | 'SANDBOX' | 'AUTRE';
+
 /**
- * DNS-19, E-07 §4 : seul un signalement d'imitation QUALIFIÉ par le support suspend le nom (jamais un signalement
- * brut : sinon n'importe qui suspendrait un concurrent). Il n'existe ni route HTTP ni file de signalements à L2
- * (formulaire public EXP-02, T5-02) : le support appelle cette fonction avec ses rôles authentifiés. La décision est motivée et auditée avec le délai écoulé
- * depuis la réception ; `dansLeDelai` dit si les 24 h ont été tenues.
+ * DNS-19, E-07 : enregistre un signalement sur le nom que porte `fqdn` (les deux dernières étiquettes : étiquette +
+ * extension, les sous-domaines appartiennent à leur nom). `recu_le` est posé PAR LA BASE à l'enregistrement : aucun
+ * appelant ne fournit la date de réception. L'appelant de la source « page » ou « relais » est le relais N0
+ * (T4-02, non livré à L2) ; « visiteur » est le formulaire public EXP-02 (T5-02). Un signalement ne suspend rien :
+ * seul le support le qualifie (suspendreSurSignalementQualifie).
+ */
+export async function enregistrerSignalement(
+  c: Client,
+  x: Contexte,
+  fqdn: string,
+  source: SourceSignalement,
+  motif: MotifSignalement,
+  detail?: string,
+): Promise<{ readonly id: string; readonly nomId: string; readonly recuLe: Date }> {
+  const [etiquette, extension] = fqdn.trim().toLowerCase().replace(/\.$/, '').split('.').slice(-2);
+  const n = (
+    await c.query<{ id: string }>(
+      `SELECT n.id FROM noms n JOIN extensions e ON e.id = n.extension_id
+        WHERE n.etiquette = $1 AND e.nom = $2 AND n.etat <> 'DISPONIBLE'`,
+      [etiquette ?? '', extension ?? ''],
+    )
+  ).rows[0];
+  if (n === undefined) throw new ErreurMetier('NAME_NOT_FOUND', 404, 'nom introuvable');
+  const r = await c.query<{ id: string; recu_le: Date }>(
+    'INSERT INTO signalements_noms (nom_id, source, motif, detail) VALUES ($1, $2, $3, $4) RETURNING id, recu_le',
+    [n.id, source, motif, detail ?? null],
+  );
+  const l = r.rows[0];
+  if (l === undefined) throw new Error('signalement non enregistré');
+  await auditer(c, {
+    auteur: x.auteur,
+    action: 'nom.signalement_recu',
+    ressource: `nom/${n.id}`,
+    apres: { signalementId: l.id, source, motif },
+    ...(x.adresse ? { adresse: x.adresse } : {}),
+  });
+  return { id: l.id, nomId: n.id, recuLe: l.recu_le };
+}
+
+/**
+ * DNS-19, E-07 §4 : seul un signalement QUALIFIÉ par le support suspend le nom (jamais un signalement brut : sinon
+ * n'importe qui suspendrait un concurrent). Il n'existe ni route HTTP ni file de signalements à L2 (formulaire public
+ * EXP-02, T5-02) : le support appelle cette fonction avec ses rôles authentifiés. La décision est motivée et auditée
+ * avec le délai écoulé depuis l'ENREGISTREMENT du signalement : la date de réception (`recu_le`) et la mesure du délai
+ * viennent de la base, jamais de l'appelant ; `dansLeDelai` dit si les 24 h ont été tenues.
  */
 export async function suspendreSurSignalementQualifie(
   c: Client,
   x: Contexte,
   nomId: string,
   roles: readonly Role[],
-  signalement: { readonly recuLe: Date; readonly motif: string },
+  signalement: { readonly signalementId: string; readonly motif: string },
 ): Promise<{ readonly nom: Nom; readonly dansLeDelai: boolean }> {
   // La qualification est l'acte du SUPPORT (E-07 §4) : un booléen fourni par l'appelant ne la crée pas. Le rôle
   // est exigé, le droit `domaine.suspendre` évalué (sa condition revue_24h est tenue ici : délai mesuré et audité).
@@ -810,14 +930,23 @@ export async function suspendreSurSignalementQualifie(
     );
   if (signalement.motif.trim().length < 10)
     throw new ErreurMetier('REPORT_REASON_REQUIRED', 422, 'la suspension exige une décision motivée');
+  const s = (
+    await c.query<{ recu_le: Date; dans_le_delai: boolean }>(
+      `SELECT recu_le, (now() - recu_le <= interval '24 hours') AS dans_le_delai
+         FROM signalements_noms WHERE id = $1 AND nom_id = $2`,
+      [signalement.signalementId, nomId],
+    )
+  ).rows[0];
+  if (s === undefined) throw new ErreurMetier('REPORT_NOT_FOUND', 404, 'signalement introuvable pour ce nom');
   const nom = await changerNom(c, x, nomId, 'suspendre', { motif: signalement.motif });
-  const dansLeDelai = Date.now() - signalement.recuLe.getTime() <= 24 * 3_600_000;
+  const dansLeDelai = s.dans_le_delai;
   await auditer(c, {
     auteur: x.auteur,
     action: 'nom.suspendu_sur_signalement',
     ressource: `nom/${nomId}`,
     apres: {
-      recuLe: signalement.recuLe.toISOString(),
+      signalementId: signalement.signalementId,
+      recuLe: s.recu_le.toISOString(),
       dansLeDelai,
       motif: signalement.motif,
       qualifiePar: x.auteur,

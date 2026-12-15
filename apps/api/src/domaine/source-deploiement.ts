@@ -127,6 +127,26 @@ export function validerArchiveZip(
   sha256Attendu: string,
   limites: LimitesArchive = LIMITES_ARCHIVE_DEFAUT,
 ): { fichiers: number; octets: number } {
+  const { fichiers, octets } = lireArchiveZip(zip, sha256Attendu, limites);
+  return { fichiers, octets };
+}
+
+/** Un fichier extrait d'une archive validée (les répertoires n'y figurent pas). */
+export interface EntreeArchive {
+  readonly chemin: string;
+  readonly octets: Buffer;
+}
+
+/**
+ * Même validation que `validerArchiveZip`, et rend les fichiers décompressés (APP-03 : le déploiement statique les
+ * publie). Aucune entrée n'est rendue si une seule est refusée.
+ */
+export function lireArchiveZip(
+  zip: Buffer,
+  sha256Attendu: string,
+  limites: LimitesArchive = LIMITES_ARCHIVE_DEFAUT,
+): { fichiers: number; octets: number; entrees: EntreeArchive[] } {
+  const entrees: EntreeArchive[] = [];
   if (zip.length > limites.tailleMax) throw refus('archive trop grande');
   if (createHash('sha256').update(zip).digest('hex') !== sha256Attendu) throw refus('empreinte SHA-256 différente');
   let eocd = -1;
@@ -206,6 +226,7 @@ export function validerArchiveZip(
     }
     if (contenu.length !== decomp) throw refus(`taille déclarée fausse : ${nom}`);
     if (crc32(contenu) !== crc) throw refus(`CRC-32 faux : ${nom}`);
+    entrees.push({ chemin: nom, octets: contenu });
   }
-  return { fichiers: total, octets };
+  return { fichiers: total, octets, entrees };
 }
