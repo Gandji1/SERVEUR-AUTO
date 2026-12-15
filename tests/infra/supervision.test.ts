@@ -112,7 +112,6 @@ const toutesRegles = [
   ...regles(join(CONF, 'observateur/regles.yml')),
 ];
 
-let debutBanc = 0;
 beforeAll(() => {
   execFileSync(join(R, 'infra/supervision/banc/banc.sh'), ['creer'], {
     encoding: 'utf8',
@@ -120,7 +119,6 @@ beforeAll(() => {
     env: { ...process.env, SUP_CONF: CONF },
     timeout: 400_000,
   });
-  debutBanc = Date.now() / 1000;
 }, 420_000);
 afterAll(() => {
   if (process.env['SUP_GARDER'] === undefined) execFileSync(join(R, 'infra/supervision/banc/banc.sh'), ['detruire']);
@@ -370,13 +368,32 @@ describe('OBS-05 — objectifs de service et budget d’erreur par classe', () =
       or,
     ]);
 
+    // Mesure honnête : la fenêtre ne commence qu'une fois la collecte établie (≥ 2 contrôles réussis par site).
+    const q = encodeURIComponent('min(count_over_time((up{job="sites"} == 1)[10m:]))');
+    await attendre(
+      'collecte des sites établie',
+      () => {
+        const r = (
+          json(`http://sup-prometheus:9090/api/v1/query?query=${q}`) as {
+            data: { result: { value: [number, string] }[] };
+          }
+        ).data.result[0];
+        return r !== undefined && Number(r.value[1]) >= 2 ? true : undefined;
+      },
+      200_000,
+      5000,
+    );
+    const debutMesure = Date.now() / 1000;
     const arret = Date.now();
     docker('stop', 'sup-site-bronze');
     await pause(75_000);
     docker('start', 'sup-site-bronze');
     const dureeReelle = (Date.now() - arret) / 1000;
     await pause(70_000); // au moins deux contrôles de retour
-    const fenetre = Math.ceil(Date.now() / 1000 - debutBanc);
+    // La couverture se compte en contrôles de 30 s entiers : sur une fenêtre courte, un contrôle de plus ou de moins
+    // pèse jusqu'à 20 points (4 contrôles sur 145 s = 83 %). On mesure donc sur au moins 300 s (écart ≤ 10 points).
+    while (Date.now() / 1000 - debutMesure < 300) await pause(5_000);
+    const fenetre = Math.ceil(Date.now() / 1000 - debutMesure);
     const sortie = docker(
       'run',
       '--rm',
@@ -416,7 +433,7 @@ describe('OBS-05 — objectifs de service et budget d’erreur par classe', () =
     expect(classe('statique').mesure).toBe(false); // aucune mesure : jamais inventée
     // La classe Argent n'a connu AUCUNE interruption dans cette fenêtre mais a été arrêtée plus tôt (OBS-01).
     expect(classe('argent').mesure).toBe(true);
-  }, 400_000);
+  }, 480_000);
 });
 
 describe('OBS-06 — un guide d’intervention par alerte critique, testé', () => {
