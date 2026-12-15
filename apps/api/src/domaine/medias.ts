@@ -37,7 +37,6 @@ const SIGNATURES: readonly {
 /** Exécutables et scripts : refusés quel que soit le type déclaré (DAT-11). */
 const EXECUTABLES: readonly { readonly nom: string; readonly octets: readonly number[] }[] = [
   { nom: 'ELF', octets: [0x7f, 0x45, 0x4c, 0x46] },
-  { nom: 'PE', octets: [0x4d, 0x5a] },
   { nom: 'Mach-O', octets: [0xcf, 0xfa, 0xed, 0xfe] },
   { nom: 'script', octets: [0x23, 0x21] }, // « #! »
   { nom: 'archive Java', octets: [0x50, 0x4b, 0x03, 0x04] },
@@ -55,8 +54,19 @@ export function typeReel(octets: Uint8Array): TypeMedia | null {
   return null;
 }
 
+/**
+ * Exécutable Windows (PE) : « MZ » ne suffit pas (un texte « MZ-100 manuel » n'est pas un exécutable). L'en-tête DOS
+ * porte à l'offset 0x3C (e_lfanew, entier 32 bits petit-boutiste) la position de la signature « PE\0\0 ».
+ */
+function estPe(o: Uint8Array): boolean {
+  if (!commence(o, [0x4d, 0x5a]) || o.length < 0x40) return false;
+  const pe = (o[0x3c] ?? 0) + (o[0x3d] ?? 0) * 0x100 + (o[0x3e] ?? 0) * 0x10000 + (o[0x3f] ?? 0) * 0x1000000;
+  return commence(o, [0x50, 0x45, 0x00, 0x00], pe);
+}
+
 /** Nom d'un format exécutable reconnu dans les octets, `null` sinon. */
 export function executable(octets: Uint8Array): string | null {
+  if (estPe(octets)) return 'PE';
   for (const e of EXECUTABLES) if (commence(octets, e.octets)) return e.nom;
   return null;
 }

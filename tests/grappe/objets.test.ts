@@ -607,6 +607,7 @@ class RegistreUsagePgDelegue implements RegistreUsage {
   lire: RegistreUsage['lire'] = (...a) => this.r.lire(...a);
   lireConfirmee: RegistreUsage['lireConfirmee'] = (...a) => this.r.lireConfirmee(...a);
   confirmer: RegistreUsage['confirmer'] = (...a) => this.r.confirmer(...a);
+  lierUpload: RegistreUsage['lierUpload'] = (...a) => this.r.lierUpload(...a);
   liberer: RegistreUsage['liberer'] = (...a) => this.r.liberer(...a);
   purgerExpirees: RegistreUsage['purgerExpirees'] = (...a) => this.r.purgerExpirees(...a);
 }

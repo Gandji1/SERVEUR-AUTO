@@ -50,6 +50,7 @@ export function registreMemoire(plafondLocataire = Number.MAX_SAFE_INTEGER): Reg
         type: o.type ?? null,
         etat: 'RESERVEE',
         chiffre: false,
+        uploadId: null,
         echeance: o.echeance ?? new Date(Date.now() + 3_600_000),
       });
       return Promise.resolve({ reservation: id });
@@ -67,8 +68,25 @@ export function registreMemoire(plafondLocataire = Number.MAX_SAFE_INTEGER): Reg
     confirmer(id: string, octets: number, chiffre = false): Promise<boolean> {
       const l = lignes.get(id);
       if (l?.etat !== 'RESERVEE' || octets <= 0 || octets > l.octets) return Promise.resolve(false);
+      // Comme RegistreUsagePg : l'objet confirmé remplace celui des confirmations précédentes de la même clé.
+      for (const [autre, a] of lignes)
+        if (
+          autre !== id &&
+          a.etat === 'CONFIRMEE' &&
+          a.locataire === l.locataire &&
+          a.application === l.application &&
+          a.cle === l.cle
+        )
+          lignes.set(autre, { ...a, etat: 'LIBEREE' });
       lignes.set(id, { ...l, etat: 'CONFIRMEE', octets, chiffre });
       return Promise.resolve(true);
+    },
+    lierUpload(id: string, uploadId: string): Promise<string | null> {
+      const l = lignes.get(id);
+      if (l?.etat !== 'RESERVEE') return Promise.resolve(null);
+      const lie = l.uploadId ?? uploadId;
+      lignes.set(id, { ...l, uploadId: lie });
+      return Promise.resolve(lie);
     },
     liberer(id: string, objetSupprime = false): Promise<boolean> {
       const l = lignes.get(id);

@@ -51,6 +51,7 @@ const delegue: RegistreUsage = {
   lire: (r) => registre.lire(r),
   lireConfirmee: (...a) => registre.lireConfirmee(...a),
   confirmer: (...a) => registre.confirmer(...a),
+  lierUpload: (...a) => registre.lierUpload(...a),
   liberer: (...a) => registre.liberer(...a),
   purgerExpirees: (...a) => registre.purgerExpirees(...a),
 };
@@ -245,7 +246,7 @@ describe('DAT-10, DAT-11, DAT-12 — routes HTTP des médias (serveur réel)', (
       { identifiant: 'ID', numero: 1, taille: 101 },
     ]) {
       const r = await requete(b.serveur, 'POST', route, { jeton: l.jeton, corps });
-      expect(r.statut, JSON.stringify(corps)).toBe(422);
+      expect(r.statut, JSON.stringify([corps, r.corps])).toBe(422);
     }
     const ok = await requete(b.serveur, 'POST', route, {
       jeton: l.jeton,
