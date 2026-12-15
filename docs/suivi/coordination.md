@@ -44,6 +44,8 @@ Module `caddy-ratelimit` ; stockage de certificats partagé entre passerelles ; 
 PKI-03 (DNS-01 du TDR contre http-01 d'E-18) ; politique du cache partagé (instance dédiée ou `noeviction`) ;
 champ `sessions` du manifeste ; délais de la charte JUR-01 ; constructeur Git d'APP-03 ; valeur de péremption de la base de failles hors ligne.
 SEC-11 : le MOA a délégué le choix (retour à Kyverno), ratification attendue.
+SEC-11 (D39, ratification vide) : arrêt propre de Kyverno qui ouvre l'admission (droits d'arrêt, alerte) ; plafond de débit 100M par pod ;
+portage des deux politiques natives CLU-04 et CLU-08 vers Kyverno (INV-06) ; détails dans `infra/platform/admission/README.md`.
 DNS-18 (d), sous-domaines : tout sous-domaine `xn--` est refusé sous une extension alignée (homographes punycode), ce qui peut
 restreindre des IDN légitimes — à valider par le MOA ; la grammaire d'étiquette (2 à 63 car., ni `--`, une lettre) y est aussi appliquée.
 
