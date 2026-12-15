@@ -26,8 +26,12 @@ import { analyserSource } from './source-deploiement.js';
  *    (la page d'information dépend de l'état de l'ORGANISATION, pas de celui de l'application). L'opération en vol
  *    s'achève (EN_SERVICE) ; ses instances tournent alors jusqu'au prochain tour de `reconcilierSuspensions` (15 s
  *    par défaut dans principal.ts), qui suspend l'application (rattrapage) et met ses réplicas à 0.
- *  - ECHEC : non suspendue, rien n'est à arrêter par ce chemin. `demanderAction` refuse de la reprendre tant que
- *    l'organisation est suspendue (403 ORGANIZATION_SUSPENDED) ; seule la suppression (APP-02) reste permise.
+ *  - ECHEC : non suspendue, rien n'est à arrêter (la compensation a retiré ce qui avait été créé) ; seule la
+ *    suppression (APP-02) est livrée. La reprise (événement `reprendre`, ECHEC → PROVISIONNEMENT) n'a aucune route
+ *    aujourd'hui, mais `changerEtatApplication` la refuse déjà tant que l'organisation est suspendue (403).
+ *  - Entre la fin de l'opération et le rattrapage (au plus un tour), l'application est EN_SERVICE dans une organisation
+ *    suspendue : `demanderAction` (hors suppression) et `demanderMiseAJour` refusent alors (403
+ *    ORGANIZATION_SUSPENDED) de la relancer ; l'accès reste coupé par la page d'information.
  *  - Réactivation : une application jamais suspendue (opération en vol) n'est pas touchée, et la suspension close
  *    n'est plus rattrapée.
  */

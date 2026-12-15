@@ -621,7 +621,7 @@ describe('ADM-09 — collecte de fond (tâche démarrée par le point d’entré
     // Sans journal ni grappe configurés : ni trafic, ni mémoire, ni processeur — aucune ligne, jamais un zéro inventé.
     const b = await locataire();
     const sans = await tourConsommation({ pool, intervalleMs: 120_000, horloge: () => maintenant }, alerter);
-    expect(sans?.ecrites).toEqual({ memoire_processeur: null, stockage: expect.any(Number), trafic: null });
+    expect(sans?.ecrites).toEqual({ memoire_processeur: null, stockage: expect.any(Number) as number, trafic: null });
     expect(
       (await lireMesures(pool, b.org, new Date(0), new Date('2100-01-01'))).filter((m) => m.grandeur !== 'stockage'),
     ).toEqual([]);

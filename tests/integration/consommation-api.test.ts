@@ -49,7 +49,7 @@ async function brut(url: string, jeton?: string): Promise<{ statut: number; corp
       url,
       headers: jeton === undefined ? {} : { authorization: `Bearer ${jeton}` },
     });
-  return { statut: r.statusCode, corps: r.body, type: String(r.headers['content-type'] ?? '') };
+  return { statut: r.statusCode, corps: r.body, type: r.headers['content-type'] ?? '' };
 }
 
 describe('ADM-09 — export de la consommation : authentification et droit', () => {
