@@ -62,8 +62,10 @@ admission() {
     docker exec -i "k3d-$NOM-server-0" kubectl create -f - >/dev/null
 }
 # CLU-13 : adresse virtuelle de l'API portée par keepalived, un par serveur (même espace réseau que le serveur).
-SOUS_RESEAU=172.28.0.0/16
-VIP=172.28.0.250
+# Sous-réseau et adresse virtuelle : ceux de la grappe d'essai partagée par défaut ; une grappe PRIVÉE d'un agent
+# (SOUVERAIN_GRAPPE=<nom>) en prend d'autres, sinon k3d échoue (« Pool overlaps »).
+SOUS_RESEAU=${SOUVERAIN_SOUS_RESEAU:-172.28.0.0/16}
+VIP=${SOUVERAIN_VIP:-172.28.0.250}
 vip() {
   docker build -q -t souverain-keepalived:essai infra/grappe/keepalived >/dev/null
   ips=$(for i in 0 1 2; do docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "k3d-$NOM-server-$i"; done)
@@ -117,7 +119,7 @@ case ${1:-etat} in
       k3d cluster delete "$NOM" >/dev/null 2>&1 || true
     fi
     mv "$CONFIG.neuf" "$CONFIG"; mv "$AGENT.neuf" "$AGENT"
-    k3d cluster create "$NOM" --servers 3 --agents 1 --image "$IMAGE" --subnet "$SOUS_RESEAU" --wait --timeout 300s \
+    k3d cluster create "$NOM" --servers 3 --agents 1 --image "$IMAGE" --subnet "$SOUS_RESEAU" --wait --timeout "${SOUVERAIN_DELAI_CREATION:-300}s" \
       --volume "$PWD/$CONFIG:/etc/rancher/k3s/config.yaml@server:*" \
       --volume "$PWD/$AGENT:/etc/rancher/k3s/config.yaml@agent:*" >/dev/null
     importer
