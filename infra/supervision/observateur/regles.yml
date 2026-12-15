@@ -1,0 +1,12 @@
+groups:
+  - name: observateur
+    rules:
+      - alert: SupervisionInjoignable
+        expr: up{job=~"prometheus-principal|alertmanager-principal"} == 0
+        for: 1m
+        labels: { severity: critique }
+        annotations:
+          resume: 'La supervision de la région ({{ $labels.ressource }}) ne répond plus à l’observateur extérieur.'
+          ressource: '{{ $labels.ressource }} ({{ $labels.instance }})'
+          cause_probable: 'Grappe arrêtée, coupure de la région ou de la liaison, supervision tombée.'
+          procedure: docs/exploitation/guides/supervision-injoignable.md

@@ -1,0 +1,61 @@
+// OBS-04 : journaux structurés (JSON), cloisonnés par locataire (en-tête X-Scope-OrgID = champ « locataire »),
+// sans secrets ni données de santé : le masquage a lieu ICI, avant tout stockage.
+local.file_match "applications" {
+  path_targets = [{ "__path__" = "/journaux/*.log" }]
+}
+
+loki.source.file "applications" {
+  targets    = local.file_match.applications.targets
+  forward_to = [loki.process.nettoyage.receiver]
+}
+
+loki.process "nettoyage" {
+  stage.json {
+    expressions = { locataire = "locataire", type = "type" }
+  }
+  // Un journal sans locataire n'est jamais stocké (pas de seau commun) : le locataire devient une étiquette
+  // temporaire, la ligne sans locataire est écartée, puis l'étiquette sert d'identité (X-Scope-OrgID) et disparaît.
+  stage.labels {
+    values = { locataire = "locataire" }
+  }
+  stage.match {
+    selector            = "{locataire=\"\"}"
+    action              = "drop"
+    drop_counter_reason = "sans_locataire"
+  }
+  stage.tenant {
+    label = "locataire"
+  }
+  stage.labels {
+    values = { type = "type" }
+  }
+  stage.label_drop {
+    values = ["locataire"]
+  }
+  // Secrets : jetons Bearer, mots de passe, clés et secrets en clair dans un champ JSON, clés privées.
+  // stage.replace ne remplace que le groupe capturé (pas de ${1}) : le reste de la ligne est conservé.
+  stage.replace {
+    expression = "(?i)bearer\\s+([A-Za-z0-9._~+/=-]+)"
+    replace    = "[MASQUE]"
+  }
+  stage.replace {
+    expression = "(?i)\"(?:password|mot_de_passe|passwd|secret|token|jeton|api_?key|cle|authorization)\"\\s*:\\s*\"([^\"]*)\""
+    replace    = "[MASQUE]"
+  }
+  stage.replace {
+    expression = "(-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$))"
+    replace    = "[MASQUE]"
+  }
+  // Données de santé : le champ « sante » ne doit jamais être journalisé (valeur masquée, ligne conservée).
+  stage.replace {
+    expression = "(?i)\"(?:sante|donnees_sante|diagnostic)\"\\s*:\\s*(\"[^\"]*\"|\\{[^}]*\\}|[^,}]+)"
+    replace    = "\"[MASQUE]\""
+  }
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://sup-loki:3100/loki/api/v1/push"
+  }
+}

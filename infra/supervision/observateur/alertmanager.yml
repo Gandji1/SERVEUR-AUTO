@@ -1,0 +1,12 @@
+# Alertmanager de l'observateur : indépendant du principal, sa propre passerelle SMS (modem de l'observateur).
+route:
+  receiver: sms-observateur
+  group_by: [alertname, ressource]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+receivers:
+  - name: sms-observateur
+    webhook_configs:
+      - url: http://sup-obs-sms:8080/alerte
+        send_resolved: true

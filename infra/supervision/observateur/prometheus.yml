@@ -1,0 +1,22 @@
+# Observateur extérieur (OBS-03) : machine du MOA hors de la grappe, reliée par une autre liaison. Il surveille la
+# supervision elle-même et envoie SES PROPRES alertes (E-35 §17), sans passer par l'Alertmanager principal.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+rule_files:
+  - /etc/prometheus/regles/*.yml
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['sup-obs-alertmanager:9093']
+scrape_configs:
+  - job_name: prometheus-principal
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['sup-prometheus:9090']
+        labels: { ressource: prometheus-principal }
+  - job_name: alertmanager-principal
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['sup-alertmanager:9093']
+        labels: { ressource: alertmanager-principal }
