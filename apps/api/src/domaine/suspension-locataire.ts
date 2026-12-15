@@ -20,6 +20,16 @@ import { analyserSource } from './source-deploiement.js';
  *
  * Réactivation : chaque application SUSPENDUE reprend EXACTEMENT son état d'avant (ARRETEE reste ARRETEE,
  * DESACTIVEE reste DESACTIVEE) ; ses instances ne sont relancées que si elle tournait.
+ *
+ * Applications en cours d'opération au moment de la suspension (limite connue, éprouvée par les tests) :
+ *  - PROVISIONNEMENT, MISE_A_JOUR, RETOUR_ARRIERE : la machine ne les suspend pas. L'ACCÈS est coupé tout de suite
+ *    (la page d'information dépend de l'état de l'ORGANISATION, pas de celui de l'application). L'opération en vol
+ *    s'achève (EN_SERVICE) ; ses instances tournent alors jusqu'au prochain tour de `reconcilierSuspensions` (15 s
+ *    par défaut dans principal.ts), qui suspend l'application (rattrapage) et met ses réplicas à 0.
+ *  - ECHEC : non suspendue, rien n'est à arrêter par ce chemin. `demanderAction` refuse de la reprendre tant que
+ *    l'organisation est suspendue (403 ORGANIZATION_SUSPENDED) ; seule la suppression (APP-02) reste permise.
+ *  - Réactivation : une application jamais suspendue (opération en vol) n'est pas touchée, et la suspension close
+ *    n'est plus rattrapée.
  */
 
 /** États que la machine « application » sait suspendre. */

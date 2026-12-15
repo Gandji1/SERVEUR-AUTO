@@ -23,6 +23,7 @@ export const PORTEES = [
   'evenements:lire',
   'crochets:gerer',
   'jetons:gerer',
+  'consommation:lire',
 ] as const;
 export type Portee = (typeof PORTEES)[number];
 
@@ -46,6 +47,7 @@ export const ACTION_DE_PORTEE: Readonly<Record<Portee, string>> = {
   'evenements:lire': 'evenement.suivre',
   'crochets:gerer': 'crochet.gerer',
   'jetons:gerer': 'jeton_api.gerer',
+  'consommation:lire': 'facturation.lire',
 };
 
 export function porteesDuRole(attributions: readonly Attribution[], organisationId: string): Set<Portee> {

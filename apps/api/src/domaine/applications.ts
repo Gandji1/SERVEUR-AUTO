@@ -416,6 +416,13 @@ export async function demanderAction(
   // Une seule opération en vol : l'état n'est changé qu'à la fin de la tâche, donc une seconde demande validée sur
   // le même état serait jouée sur la grappe avant d'être refusée (constat : désactiver puis arrêter → 0 instance).
   await exigerAucuneOperationEnCours(c, app.id);
+  // ADM-08 : un locataire suspendu ne relance rien (reprendre une application en échec la remettrait en service) ;
+  // seule la suppression, qui suit APP-02, reste permise.
+  if (action !== 'supprimer') {
+    const org = await c.query<{ etat: string }>('SELECT etat FROM organisations WHERE id = $1', [app.organisation_id]);
+    if (org.rows[0]?.etat !== 'ACTIVE')
+      throw new ErreurMetier('ORGANIZATION_SUSPENDED', 403, 'ADM-08 : organisation suspendue, action refusée');
+  }
   if (action === 'supprimer' && nomSaisi !== app.nom)
     throw new ErreurMetier(
       'NAME_CONFIRMATION_REQUIRED',

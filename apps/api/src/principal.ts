@@ -41,6 +41,11 @@ import { isIP } from 'node:net';
  *   SOUVERAIN_BANC_SANS_GVISOR « oui » : nœuds sans gVisor (dev seulement)
  *   L'API Kubernetes est celle de la grappe (compte de service du pod) ; aucun service de données (PorteDonnees) ni
  *   magasin d'archives n'est branché : suppression et migration restent refusées, l'archive ZIP reste fermée.
+ *   Consommation par locataire (ADM-09) et convergence des suspensions (ADM-08) :
+ *   SOUVERAIN_CONSOMMATION_JOURNAL  dossier du journal d'accès des passerelles (lu par ce processus) : mesure du
+ *                              trafic ; obligatoire en prod (échec fermé : sans lui, le trafic ne serait pas mesuré)
+ *   SOUVERAIN_CONSOMMATION_INTERVALLE_S  période de la collecte (300 s par défaut ; 5 s à 24 h)
+ *                              Mémoire et processeur : API metrics.k8s.io de la grappe (compte de service du pod).
  *   SOUVERAIN_PASSERELLES_CONFIG  fichier JSON des passerelles HTTPS par région (cibles d'exécution, autorité ACME) :
  *                              active le planificateur SEC-10/PKI-07 (régénération et application sans action humaine)
  */
@@ -83,6 +88,8 @@ import { lireModeleEspace } from './domaine/deploiement.js';
 import { powerDns } from './infra/powerdns.js';
 import { passerellesDeLEnvironnement, portePasserelle } from './infra/passerelle-porte.js';
 import { demarrerPlanificateurPasserelles } from './domaine/passerelles.js';
+import { demarrerConsommation, demarrerSuspensions, type ConfigConsommation } from './domaine/consommation-fond.js';
+import { metriquesKubernetes } from './infra/metriques-k8s.js';
 import {
   demarrerReconciliationDns,
   surveillerSeries,
@@ -172,6 +179,48 @@ export function moteurDeLEnvironnement(
     quotas,
     modeleEspace: lireModeleEspace(exiger(env, 'SOUVERAIN_MODELE_ESPACE')),
     options: sansGvisor ? { bancSansGvisor: true } : {},
+  };
+}
+
+/**
+ * ADM-09 : sources de la consommation, depuis l'environnement. Échec fermé : en production, une source absente
+ * (journal des passerelles, API de la grappe) refuse le démarrage plutôt que de laisser une grandeur sans mesure.
+ * En dev, ce qui n'est pas configuré n'est pas mesuré ; rien configuré : aucune collecte. Aucune valeur inventée.
+ */
+export function consommationDeLEnvironnement(
+  env: Env,
+  profil: Profil,
+  pool: ConfigConsommation['pool'],
+  dossierServiceAccount = '/var/run/secrets/kubernetes.io/serviceaccount',
+): ConfigConsommation | undefined {
+  const journal = env['SOUVERAIN_CONSOMMATION_JOURNAL'];
+  const hote = env['KUBERNETES_SERVICE_HOST'];
+  if (profil === 'prod') {
+    if (journal === undefined || journal === '')
+      throw new Error('profil prod refusé : SOUVERAIN_CONSOMMATION_JOURNAL requise (trafic par locataire, ADM-09)');
+    if (hote === undefined || hote === '')
+      throw new Error('profil prod refusé : KUBERNETES_SERVICE_HOST absent (mémoire et processeur, ADM-09)');
+  }
+  const brut = env['SOUVERAIN_CONSOMMATION_INTERVALLE_S'];
+  const secondes = brut === undefined || brut === '' ? 300 : Number(brut);
+  if (!Number.isInteger(secondes) || secondes < 5 || secondes > 86_400)
+    throw new Error('SOUVERAIN_CONSOMMATION_INTERVALLE_S : entier entre 5 et 86400');
+  const avecJournal = journal !== undefined && journal !== '';
+  const avecGrappe = hote !== undefined && hote !== '';
+  if (!avecJournal && !avecGrappe) return undefined;
+  return {
+    pool,
+    intervalleMs: secondes * 1000,
+    ...(avecJournal ? { dossierJournal: journal } : {}),
+    ...(avecGrappe
+      ? {
+          metriques: metriquesKubernetes({
+            serveur: `https://${hote.includes(':') ? `[${hote}]` : hote}:${env['KUBERNETES_SERVICE_PORT'] ?? '443'}`,
+            ca: readFileSync(`${dossierServiceAccount}/ca.crt`),
+            jeton: () => readFileSync(`${dossierServiceAccount}/token`, 'utf8').trim(),
+          }),
+        }
+      : {}),
   };
 }
 
@@ -680,6 +729,16 @@ export async function demarrer(
   const arreterExecutant = demarrerExecutant(pool, executants, (e: unknown) => {
     config.journal?.('alerte', 'exécutant des tâches en échec', { nom: e instanceof Error ? e.name : '' });
   });
+  // ADM-08 : les instances suivent le registre des suspensions (arrêt sans suppression, remise en service).
+  const alerterFond: Parameters<typeof demarrerSuspensions>[1] = (m, champs) => config.journal?.('alerte', m, champs);
+  const arreterSuspensions =
+    moteur === undefined ? (): Promise<void> => Promise.resolve() : demarrerSuspensions(moteur, alerterFond);
+  // ADM-09 : collecte de la consommation (mémoire, processeur, stockage, trafic), un tour à la fois.
+  const consommation = consommationDeLEnvironnement(env, profil, pool);
+  const arreterConsommation =
+    consommation === undefined
+      ? (): Promise<void> => Promise.resolve()
+      : demarrerConsommation(consommation, alerterFond);
   const arreterPublieur = demarrerPublieur(
     pool,
     valkey,
@@ -721,6 +780,8 @@ export async function demarrer(
       clearInterval(alertesSecours);
       clearInterval(collecteConnexions);
       await arreterExecutant();
+      await arreterSuspensions();
+      await arreterConsommation();
       await arreterPublieur();
       await arreterDns();
       await Promise.all(arretsPasserelles.map((a) => a()));

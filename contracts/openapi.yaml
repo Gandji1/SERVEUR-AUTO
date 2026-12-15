@@ -771,6 +771,37 @@ paths:
                     properties:
                       elements: { type: array, items: { $ref: '#/components/schemas/Tache' } }
         default: { $ref: '#/components/responses/Probleme' }
+  /organizations/{organisationId}/consumption:
+    parameters: [{ $ref: '#/components/parameters/OrganisationId' }]
+    get:
+      tags: [organisations]
+      operationId: exporterConsommation
+      description: |
+        ADM-09 — consommation mesurée de l'organisation (mémoire, processeur, stockage, trafic) : une ligne par
+        mesure du registre (période, source, valeur, unité), jamais celles d'une autre organisation. Une mesure
+        appartient à l'intervalle ]depuis, jusqua] par la FIN de sa période. Portée consommation:lire (droit
+        facturation.lire). Formats : json (défaut), csv (RFC 4180) ou releve (agrégat par application pour FIN-02).
+      parameters:
+        - name: depuis
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/Horodatage' }
+        - name: jusqua
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/Horodatage' }
+        - name: format
+          in: query
+          schema: { enum: [json, csv, releve], default: json }
+      responses:
+        '200':
+          description: Mesures de la fenêtre
+          content:
+            application/json:
+              schema: { type: object }
+            text/csv:
+              schema: { type: string }
+        default: { $ref: '#/components/responses/Probleme' }
   /organizations/{organisationId}/api-tokens:
     parameters: [{ $ref: '#/components/parameters/OrganisationId' }]
     get:
@@ -1486,6 +1517,7 @@ components:
         - evenements:lire
         - crochets:gerer
         - jetons:gerer
+        - consommation:lire
     NouveauJetonApi:
       type: object
       additionalProperties: false

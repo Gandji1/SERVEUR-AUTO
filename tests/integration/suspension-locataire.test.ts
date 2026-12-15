@@ -433,6 +433,83 @@ describe('ADM-08 — convergence de la grappe vers le registre', () => {
     expect([...g.replicas.values()].every((n) => n === 0)).toBe(true);
   });
 
+  it('ADM-08 : une application en MISE_A_JOUR est déjà hors d’accès (page d’information), puis arrêtée dès la fin de l’opération', async () => {
+    const { org, apps } = await locataire(['EN_SERVICE']);
+    const a = apps[0];
+    if (a === undefined) throw new Error('application absente');
+    const nom =
+      (await pool.query<{ domaine: string }>('SELECT domaine FROM applications WHERE id = $1', [a.id])).rows[0]
+        ?.domaine ?? '';
+    const region = `r${sfx()}`;
+    await pool.query("INSERT INTO routes_passerelle (nom, region, amont) VALUES ($1, $2, '10.42.0.9:8080')", [
+      nom,
+      region,
+    ]);
+    const suspendu = async (): Promise<boolean | undefined> =>
+      (await lireRegistrePasserelle(pool, region)).routes.find((r) => r.nom === nom)?.suspendu;
+    expect(await suspendu()).toBeFalsy();
+    await transaction(pool, (c) => changerEtatApplication(c, ctx(), a.id, 'mettre_a_jour'));
+    await suspendre(org);
+    expect(await etatApp(a.id)).toBe('MISE_A_JOUR');
+    // L'accès est coupé AVANT que l'opération s'achève : la page dépend de l'état de l'organisation.
+    expect(await suspendu()).toBe(true);
+    // L'opération s'achève pendant la suspension : l'application tourne jusqu'au tour suivant, qui l'arrête.
+    await transaction(pool, (c) => changerEtatApplication(c, ctx(), a.id, 'terminer'));
+    const g = grappeEnregistreuse();
+    const m = { pool, grappe: g.porte, registreInterne: REG, options: { bancSansGvisor: true }, delaiPretMs: 2000 };
+    expect(await reconcilierSuspensions(m, ctx(), org)).toMatchObject({ rattrapees: 1, arretees: 1 });
+    expect([...g.replicas.values()]).toEqual([0]);
+    // Après réactivation, rien n'est rattrapé : la suspension est close.
+    await reactiver(org);
+    expect(await suspendu()).toBeFalsy();
+    expect(await reconcilierSuspensions(m, ctx(), org)).toMatchObject({ rattrapees: 0, arretees: 0 });
+  });
+
+  it('ADM-08 : PROVISIONNEMENT et ECHEC ne sont pas suspendus ; une application en échec ne peut être reprise tant que le locataire est suspendu', async () => {
+    const ident = `org-c3-${sfx()}`;
+    const org = await transaction(pool, (c) => creerOrganisation(c, ctx(), ident, 'org c3'));
+    const creer = async (echouer: boolean): Promise<string> => {
+      const nom = `c3a${sfx()}`;
+      return transaction(pool, async (c) => {
+        const d = await demanderCreation(c, ctx(), { quotas, registreInterne: REG }, org, manifeste(nom, ident));
+        if (echouer) await changerEtatApplication(c, ctx(), d.applicationId, 'echouer');
+        return d.applicationId;
+      });
+    };
+    const enCours = await creer(false);
+    const enEchec = await creer(true);
+    const aSupprimer = await creer(true);
+    expect([await etatApp(enCours), await etatApp(enEchec)]).toEqual(['PROVISIONNEMENT', 'ECHEC']);
+    await suspendre(org);
+    expect([await etatApp(enCours), await etatApp(enEchec)]).toEqual(['PROVISIONNEMENT', 'ECHEC']);
+    expect(
+      (
+        await pool.query(
+          'SELECT 1 FROM suspensions_application sa JOIN suspensions_locataire s ON s.id = sa.suspension_id WHERE s.organisation_id = $1',
+          [org],
+        )
+      ).rowCount,
+    ).toBe(0);
+    // La reprise d’une application en échec remettrait le locataire suspendu en service : refusée.
+    await expect(transaction(pool, (c) => demanderAction(c, ctx(), enEchec, 'reprendre'))).rejects.toMatchObject({
+      code: 'ORGANIZATION_SUSPENDED',
+      statut: 403,
+    });
+    // La suppression (APP-02, nom saisi) reste permise.
+    const nomEchec =
+      (await pool.query<{ nom: string }>('SELECT nom FROM applications WHERE id = $1', [aSupprimer])).rows[0]?.nom ??
+      '';
+    await expect(
+      transaction(pool, (c) => demanderAction(c, ctx(), aSupprimer, 'supprimer', nomEchec)),
+    ).resolves.toHaveProperty('tacheId');
+    // Réactivation : les applications jamais suspendues ne sont pas touchées ; la reprise redevient possible.
+    await reactiver(org);
+    expect(await etatApp(enCours)).toBe('PROVISIONNEMENT');
+    await expect(transaction(pool, (c) => demanderAction(c, ctx(), enEchec, 'reprendre'))).resolves.toHaveProperty(
+      'tacheId',
+    );
+  });
+
   it('ADM-08 : seuls les états que la machine suspend sont consignés comme « état d’avant »', () => {
     expect([...ETATS_SUSPENDABLES]).toEqual(['EN_SERVICE', 'DEGRADEE', 'ARRETEE', 'DESACTIVEE']);
   });
