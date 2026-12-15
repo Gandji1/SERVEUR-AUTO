@@ -420,7 +420,7 @@ beforeAll(async () => {
     if (inst.status === 0) break;
     await dormir(15_000);
   }
-  if (inst.status !== 0) throw new Error(`installation de Garage : ${String(inst.stderr)}${String(inst.stdout)}`);
+  if (inst.status !== 0) throw new Error(`installation de Garage : ${inst.stderr}${inst.stdout}`);
   expect(
     appliquerYaml(
       JSON.stringify({

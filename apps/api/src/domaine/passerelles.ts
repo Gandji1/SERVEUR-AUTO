@@ -9,7 +9,6 @@
  *   et journalisés (détection) puis bloquent à J+14, sauf dérogation approuvée, datée et non révoquée.
  * - E-18 §3 : certificats par ACME `http-01`/`tls-alpn-01` (aucun droit DNS sur la passerelle), TLS 1.2 minimum.
  */
-import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import { certificatPublicInterdit } from '@souverainnet/contracts';
 import type pg from 'pg';
@@ -607,7 +606,7 @@ export async function tourPasserelles(
     const empreinte = empreinteRegistre({
       routes,
       derogations,
-      extensions: [...(extensionsAlignees ?? [])].sort(),
+      extensions: [...extensionsAlignees].sort(),
     });
     const echeance = etat.prochaineGeneration !== null && etat.prochaineGeneration.getTime() <= t.getTime();
     if (etat.appliquee && etat.empreinte === empreinte && !echeance) return etat;
