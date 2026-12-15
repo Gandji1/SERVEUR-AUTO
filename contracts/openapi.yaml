@@ -353,6 +353,175 @@ paths:
         '202': { $ref: '#/components/responses/TacheAcceptee' }
         '409': { $ref: '#/components/responses/Probleme' }
         default: { $ref: '#/components/responses/Probleme' }
+  /applications/{applicationId}/media/uploads:
+    parameters: [{ $ref: '#/components/parameters/ApplicationId' }]
+    post:
+      tags: [applications]
+      operationId: demanderEnvoiMedia
+      description: >-
+        DAT-10, DAT-11, DAT-12 — réserve le quota (usage tenu par le serveur) et délivre une URL présignée de
+        courte durée vers la QUARANTAINE ; le client dépose directement sur le stockage, puis demande la promotion.
+        La clé, le type et la taille sont liés à la réservation.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [cle, type, taille]
+              properties:
+                cle: { type: string, minLength: 1, maxLength: 1000, description: Clé de l'objet dans la zone servie. }
+                type: { type: string, maxLength: 100 }
+                taille: { type: integer, minimum: 1 }
+                fractionne: { type: boolean, description: Envoi en parties reprenables. }
+      responses:
+        '201':
+          description: Envoi autorisé
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reservation, type, taille, expireLe]
+                properties:
+                  reservation: { $ref: '#/components/schemas/Uuid' }
+                  type: { type: string }
+                  taille: { type: integer }
+                  expireLe: { type: string, format: date-time }
+                  url: { type: string, description: PUT unique (absent si fractionné). }
+                  fractionne:
+                    type: object
+                    required: [ouverture, taillePartie, nombreParties]
+                    properties:
+                      ouverture: { type: string }
+                      taillePartie: { type: integer }
+                      nombreParties: { type: integer }
+        '404': { $ref: '#/components/responses/Probleme' }
+        '413': { $ref: '#/components/responses/Probleme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        '507': { $ref: '#/components/responses/Probleme' }
+        '503': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /applications/{applicationId}/media/uploads/{reservationId}/parts:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+      - name: reservationId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    post:
+      tags: [applications]
+      operationId: signerPartieMedia
+      description: >-
+        DAT-10, DAT-12 — URL de la partie `numero`, de la taille EXACTE imposée par le découpage de la réservation ;
+        hors bornes, aucune URL n'est signée.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [identifiant, numero, taille]
+              properties:
+                identifiant: { type: string, minLength: 1, maxLength: 512 }
+                numero: { type: integer, minimum: 1, maximum: 10000 }
+                taille: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: URL de la partie
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url]
+                properties:
+                  url: { type: string }
+        '404': { $ref: '#/components/responses/Probleme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /applications/{applicationId}/media/uploads/{reservationId}/completion:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+      - name: reservationId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    post:
+      tags: [applications]
+      operationId: acheverEnvoiMedia
+      description: DAT-10 — URL d'achèvement de l'envoi fractionné `identifiant` de la réservation.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [identifiant]
+              properties:
+                identifiant: { type: string, minLength: 1, maxLength: 512 }
+      responses:
+        '200':
+          description: URL d'achèvement
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url]
+                properties:
+                  url: { type: string }
+        '404': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /applications/{applicationId}/media/uploads/{reservationId}/actions/promouvoir:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+      - name: reservationId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    post:
+      tags: [applications]
+      operationId: promouvoirMedia
+      description: >-
+        DAT-11 — contrôle serveur de l'objet déposé en quarantaine (type réel, exécutables, antivirus, taille) puis
+        promotion dans la zone servie. Idempotent : une réservation déjà confirmée rend son résultat sans rien refaire.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      responses:
+        '200':
+          description: Objet servi
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [type, chiffre]
+                properties:
+                  type: { type: string }
+                  chiffre: { type: boolean }
+        '404': { $ref: '#/components/responses/Probleme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /applications/{applicationId}/media:
+    parameters: [{ $ref: '#/components/parameters/ApplicationId' }]
+    get:
+      tags: [applications]
+      operationId: lireMedia
+      description: >-
+        DAT-11 — sert un objet promu : type sûr, `attachment`, `nosniff`, CSP `sandbox`. `affichage=integre` n'a d'effet
+        que pour les images raster de la liste blanche ; tout autre type reste en téléchargement.
+      parameters:
+        - { name: cle, in: query, required: true, schema: { type: string, minLength: 1, maxLength: 1000 } }
+        - { name: affichage, in: query, required: false, schema: { enum: [integre] } }
+      responses:
+        '200':
+          description: Octets de l'objet
+          content:
+            application/octet-stream: { schema: { type: string, format: binary } }
+        '404': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
   /jobs/{tacheId}:
     parameters:
       - name: tacheId

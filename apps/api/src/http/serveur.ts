@@ -42,6 +42,14 @@ import {
   revoquerJeton,
 } from '../domaine/jetons-api.js';
 import { creerTache, lireTache, type Tache } from '../domaine/taches.js';
+import {
+  demanderEnvoi,
+  demarrerPurgeReservations,
+  promouvoir,
+  urlsFractionnees,
+  type ConfigMedias,
+} from '../domaine/envoi-presigne.js';
+import { servirMedia } from '../domaine/service-medias.js';
 import { chargerListeExtensions, creerExtension, listerExtensions } from '../domaine/extensions.js';
 import {
   adhesion,
@@ -129,6 +137,8 @@ export interface ConfigApi {
   readonly clesConfiguration?: readonly KeyObject[];
   /** CLU-04, E-20 : accès à la grappe de la région (jetons d'amorçage, nœuds) ; absent : aucune adhésion. */
   readonly grappe?: PorteGrappe;
+  /** DAT-10 à DAT-12 : stockage des médias (envoi présigné, promotion, service) ; absent : routes en 503. */
+  readonly medias?: ConfigMedias;
 }
 
 /**
@@ -1626,6 +1636,222 @@ class ControleurNoeuds {
   }
 }
 
+/**
+ * T2-08 — médias d'une application (DAT-10, DAT-11, DAT-12) : le client dépose directement sur le stockage par
+ * URL présignée (corps hors API), l'API réserve le quota, contrôle et promeut l'objet, puis le sert. Droits : portées
+ * `applications:ecrire` (envoi, promotion) et `applications:lire` (service) ; mêmes limites de débit et même
+ * cloisonnement par organisation que les autres routes. Une demande d'envoi rejouée avec la même Idempotency-Key
+ * crée une nouvelle réservation (l'URL présignée n'est pas conservée) ; les réservations abandonnées sont purgées.
+ */
+@Controller('api/v1')
+class ControleurMedias {
+  constructor(@Inject(CONFIG) private readonly config: ConfigApi) {}
+
+  private medias(): ConfigMedias {
+    const m = this.config.medias;
+    if (m === undefined) throw new ErreurMetier('MEDIA_UNAVAILABLE', 503, 'stockage des médias non configuré');
+    return m;
+  }
+
+  /** Application de l'organisation du jeton ; une autre organisation est introuvable (aucune fuite d'existence). */
+  private async application(req: Requete, id: string): Promise<{ locataire: string; application: string }> {
+    const x = contexteDe(req);
+    identifiant(id);
+    const r = await this.config.pool.query<{ identifiant_technique: string }>(
+      `SELECT identifiant_technique FROM applications
+       WHERE id = $1 AND organisation_id = $2 AND etat NOT IN ('SUPPRESSION', 'SUPPRIMEE')`,
+      [id, x.principal.organisationId],
+    );
+    const a = r.rows[0];
+    if (a === undefined) throw new ErreurMetier('NOT_FOUND', 404, 'ressource introuvable');
+    return { locataire: x.principal.organisationId, application: a.identifiant_technique };
+  }
+
+  @Post('applications/:applicationId/media/uploads')
+  @Exige('applications:ecrire')
+  async demanderEnvoi(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Param('applicationId') id: string,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    const m = this.medias();
+    const n = validerCorps('demanderEnvoiMedia', corps) as {
+      cle: string;
+      type: string;
+      taille: number;
+      fractionne?: boolean;
+    };
+    const a = await this.application(req, id);
+    const maintenant = (this.config.horloge ?? (() => new Date()))();
+    const echeanceMs = m.echeanceMs ?? 3_600_000;
+    const e = await demanderEnvoi({
+      registre: m.registre,
+      acces: m.portes(a).acces,
+      ...a,
+      cle: n.cle,
+      typeDeclare: n.type,
+      taille: n.taille,
+      fichierOctets: m.fichierOctets,
+      plafonds: m.plafonds,
+      ...(n.fractionne === true ? { fractionne: true } : {}),
+      maintenant,
+      echeanceMs,
+    });
+    if ('refus' in e) {
+      const c = e.refus.code;
+      const statut =
+        c === 'FICHIER_TROP_GRAND' ? 413 : c === 'QUOTA_APPLICATION' || c === 'QUOTA_LOCATAIRE' ? 507 : 422;
+      throw new ErreurMetier(
+        c === 'QUOTA_APPLICATION' || c === 'QUOTA_LOCATAIRE' ? 'STORAGE_QUOTA_EXCEEDED' : 'MEDIA_REFUSED',
+        statut,
+        'envoi refusé',
+        [{ chemin: '/', code: c }],
+      );
+    }
+    void rep.code(201);
+    return {
+      reservation: e.reservation,
+      type: e.typeDeclare,
+      taille: n.taille,
+      expireLe: horodatage(new Date(maintenant.getTime() + echeanceMs)),
+      ...(e.url !== undefined ? { url: e.url } : {}),
+      ...(e.fractionne !== undefined
+        ? {
+            fractionne: {
+              ouverture: e.fractionne.ouverture,
+              taillePartie: e.fractionne.plan.taillePartie,
+              nombreParties: e.fractionne.plan.nombre,
+            },
+          }
+        : {}),
+    };
+  }
+
+  @Post('applications/:applicationId/media/uploads/:reservationId/parts')
+  @HttpCode(200)
+  @Exige('applications:ecrire')
+  async partie(
+    @Req() req: Requete,
+    @Param('applicationId') id: string,
+    @Param('reservationId') reservation: string,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    const m = this.medias();
+    const n = validerCorps('signerPartieMedia', corps) as { identifiant: string; numero: number; taille: number };
+    const a = await this.application(req, id);
+    const res = await m.registre.lire(identifiant(reservation));
+    if (
+      res?.locataire !== a.locataire ||
+      res.application !== a.application ||
+      res.etat !== 'RESERVEE' ||
+      res.type === null
+    )
+      throw new ErreurMetier('NOT_FOUND', 404, 'ressource introuvable');
+    try {
+      return {
+        url: urlsFractionnees(m.portes(a).acces, res.id, res.type, res.octets).partie(
+          n.identifiant,
+          n.numero,
+          n.taille,
+        ),
+      };
+    } catch (e) {
+      // DAT-12 : numéro hors de la réservation ou taille autre que celle imposée : aucune URL n'est signée.
+      if (e instanceof RangeError) throw new ErreurMetier('PART_REFUSED', 422, e.message);
+      throw e;
+    }
+  }
+
+  @Post('applications/:applicationId/media/uploads/:reservationId/completion')
+  @HttpCode(200)
+  @Exige('applications:ecrire')
+  async achevement(
+    @Req() req: Requete,
+    @Param('applicationId') id: string,
+    @Param('reservationId') reservation: string,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    const m = this.medias();
+    const n = validerCorps('acheverEnvoiMedia', corps) as { identifiant: string };
+    const a = await this.application(req, id);
+    const res = await m.registre.lire(identifiant(reservation));
+    if (
+      res?.locataire !== a.locataire ||
+      res.application !== a.application ||
+      res.etat !== 'RESERVEE' ||
+      res.type === null
+    )
+      throw new ErreurMetier('NOT_FOUND', 404, 'ressource introuvable');
+    return { url: urlsFractionnees(m.portes(a).acces, res.id, res.type, res.octets).achevement(n.identifiant) };
+  }
+
+  @Post('applications/:applicationId/media/uploads/:reservationId/actions/promouvoir')
+  @HttpCode(200)
+  @Exige('applications:ecrire')
+  async promouvoir(
+    @Req() req: Requete,
+    @Param('applicationId') id: string,
+    @Param('reservationId') reservation: string,
+  ): Promise<unknown> {
+    const m = this.medias();
+    const a = await this.application(req, id);
+    const portes = m.portes(a);
+    const r = await promouvoir({
+      registre: m.registre,
+      quarantaine: portes.quarantaine,
+      servi: portes.servi,
+      analyseur: m.analyseur,
+      ...a,
+      reservation: identifiant(reservation),
+      fichierOctets: m.fichierOctets,
+      ...(m.typesAdmis ? { typesAdmis: m.typesAdmis } : {}),
+      ...(m.sensible !== undefined ? { sensible: m.sensible } : {}),
+      ...(m.cleDonnees ? { cleDonnees: m.cleDonnees } : {}),
+      journal: (e) => this.config.journal?.('info', 'médias', { ...e }),
+    });
+    if ('refus' in r) {
+      if (r.refus.code === 'RESERVATION_INCONNUE') throw new ErreurMetier('NOT_FOUND', 404, 'ressource introuvable');
+      throw new ErreurMetier('MEDIA_REFUSED', 422, 'fichier refusé', [{ chemin: '/', code: r.refus.code }]);
+    }
+    return r;
+  }
+
+  @Get('applications/:applicationId/media')
+  @Exige('applications:lire')
+  async lire(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Param('applicationId') id: string,
+    @Query('cle') cle: string | undefined,
+    @Query('affichage') affichage: string | undefined,
+  ): Promise<unknown> {
+    const m = this.medias();
+    if (typeof cle !== 'string' || cle === '' || (affichage !== undefined && affichage !== 'integre'))
+      throw new ErreurMetier('VALIDATION_FAILED', 400, 'paramètres cle et affichage invalides');
+    const a = await this.application(req, id);
+    // Le type et la clé viennent de la réservation CONFIRMEE : jamais de la requête.
+    const res = await m.registre.lireConfirmee(a.locataire, a.application, cle);
+    if (res === null) throw new ErreurMetier('NOT_FOUND', 404, 'ressource introuvable');
+    const cleDonnees = res.chiffre ? await m.cleDonnees?.(a.locataire) : undefined;
+    if (res.chiffre && cleDonnees === undefined)
+      throw new ErreurMetier('MEDIA_UNAVAILABLE', 503, 'clé de données absente');
+    const s = await servirMedia({
+      depot: m.portes(a).servi,
+      cle: res.cle,
+      typeStocke: res.type ?? '',
+      nomFichier: res.cle.split('/').pop() ?? 'fichier',
+      ...(cleDonnees ? { cleChiffrement: cleDonnees } : {}),
+      integre: affichage === 'integre',
+    });
+    if (s.statut === 404) throw new ErreurMetier('NOT_FOUND', 404, 'ressource introuvable');
+    // Les en-têtes de service (type sûr, disposition, nosniff, CSP sandbox) remplacent ceux de l'API.
+    for (const [k, v] of Object.entries(s.entetes)) void rep.header(k, v);
+    void rep.code(200);
+    return Buffer.from(s.corps);
+  }
+}
+
 const CONTROLEURS = [
   ControleurAudit,
   ControleurSecours,
@@ -1636,6 +1862,7 @@ const CONTROLEURS = [
   ControleurTaches,
   ControleurCrochets,
   ControleurNoeuds,
+  ControleurMedias,
 ] as const;
 
 export interface RoutePlateforme {
@@ -1753,10 +1980,23 @@ export async function creerServeur(config: ConfigApi): Promise<Serveur> {
     });
   }
   await f.ready();
+  // DAT-12 : purge des réservations d'envoi abandonnées (quota rendu, quarantaine vidée), un tour à la fois.
+  const medias = config.medias;
+  const arreterPurge =
+    medias === undefined || medias.purgeMs === 0
+      ? undefined
+      : demarrerPurgeReservations(
+          medias.registre,
+          (r) => medias.portes(r).quarantaine,
+          (message, champs) => config.journal?.('alerte', message, champs),
+          horloge,
+          medias.purgeMs,
+        );
   return {
     app,
     ...(relais !== undefined ? { relais } : {}),
     fermer: async () => {
+      await arreterPurge?.();
       await relais?.fermer();
       await app.close();
     },

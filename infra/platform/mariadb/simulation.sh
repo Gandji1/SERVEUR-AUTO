@@ -3,7 +3,9 @@
 # mutualisée à trois membres. Manifestes de l'opérateur rendus une fois depuis les archives Helm officielles
 # 26.10.2 (empreintes : mariadb-operator-26.10.2.tgz db364a22…, crds 08c35404…), image figée par empreinte,
 # contrôlés par manifestes.sha256. Images importées dans les nœuds par infra/platform/images.sh.
-# Usage : simulation.sh installer|etat — idempotent.
+# Usage : simulation.sh installer|installer-si-demande <manifeste>…|etat — idempotent.
+# `installer-si-demande` n'installe l'opérateur que si un manifeste demande `spec.services.database.engine: mariadb`
+# (décision : decider.mjs → mariadbDemandee) ; sinon rien n'est touché dans la grappe.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 export PATH="$PWD/.outils/bin:$PATH"
@@ -32,6 +34,18 @@ case ${1:-etat} in
     done
     echo "opérateur MariaDB installé"
     ;;
+  installer-si-demande)
+    shift
+    set +e
+    node "$ICI/decider.mjs" "$@"
+    decision=$?
+    set -e
+    case $decision in
+      0) "$0" installer ;;
+      10) echo "MariaDB non demandée : opérateur non installé" ;;
+      *) echo "décision impossible (manifeste illisible) : opérateur non installé" >&2; exit 2 ;;
+    esac
+    ;;
   etat) k -n "$NS" get deployments 2>/dev/null || echo "opérateur absent" ;;
-  *) echo "usage : $0 installer|etat" >&2; exit 2 ;;
+  *) echo "usage : $0 installer|installer-si-demande <manifeste>…|etat" >&2; exit 2 ;;
 esac
