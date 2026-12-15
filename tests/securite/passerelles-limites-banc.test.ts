@@ -103,6 +103,23 @@ describe('PKI-08 — zones de limitation et borne de corps', () => {
     expect(await serie('a.b.bni')).toEqual([200, 200, 200, 200, 200, 429, 429, 429]);
   }, 180_000);
 
+  /** Statuts des requêtes du journal d'accès de la passerelle (JSON de Caddy) pour un nom et une méthode. */
+  const statutsJournal = (hote: string, methode: string): number[] => {
+    let brut = '';
+    try {
+      brut = readFileSync(join(dossier, 'gw', 'journal', 'acces.log'), 'utf8');
+    } catch {
+      return [];
+    }
+    return brut
+      .split('\n')
+      .filter((l) => l.startsWith('{'))
+      .map((l) => JSON.parse(l) as { status?: number; request?: { host?: string; method?: string } })
+      .filter((e) => e.request?.host === hote && e.request.method === methode)
+      .map((e) => e.status ?? 0);
+  };
+  const refusJournalises = (): number => statutsJournal('gros.bni', 'POST').filter((c) => c === 413).length;
+
   const multipart = (octets: number): { corps: Buffer; entetes: Record<string, string> } => {
     const f = 'frontiere-essai';
     const tete = Buffer.from(
@@ -130,8 +147,24 @@ describe('PKI-08 — zones de limitation et borne de corps', () => {
       entetes: { 'content-type': 'application/x-www-form-urlencoded' },
     });
     expect(f.statut).toBe(200);
+    // Au-delà de la borne : Caddy refuse (413) dès qu'il le constate et peut couper la connexion pendant que le client
+    // envoie encore (ECONNRESET / EPIPE avant la lecture de la réponse). Les deux sont un refus ; la preuve est alors
+    // le journal d'accès de la passerelle : une entrée POST gros.bni au statut 413, jamais un 200 (rien n'a été transmis).
     const { corps, entetes } = multipart(26_500_000);
-    expect((await requete(ip, 'gros.bni', racine, { methode: 'POST', corps, entetes })).statut).toBe(413);
+    const avant = refusJournalises();
+    let statut = 0;
+    let coupure = false;
+    try {
+      statut = (await requete(ip, 'gros.bni', racine, { methode: 'POST', corps, entetes })).statut;
+    } catch (e) {
+      const code = (e as { code?: string }).code ?? '';
+      if (!['ECONNRESET', 'EPIPE', 'ECONNABORTED'].includes(code) && !/socket hang up/.test(String(e))) throw e;
+      coupure = true;
+    }
+    expect(coupure ? 0 : statut, coupure ? 'connexion coupée' : 'réponse').toBe(coupure ? 0 : 413);
+    await attendre(() => refusJournalises() > avant, 20_000, 'entrée 413 du journal d’accès pour gros.bni');
+    // Aucun envoi de 26,5 Mo n'a abouti : les seuls POST acceptés du site sont ceux de 14 Mo, 20 Mo et du formulaire.
+    expect(statutsJournal('gros.bni', 'POST').filter((c) => c === 200)).toHaveLength(3);
   }, 240_000);
 });
 
