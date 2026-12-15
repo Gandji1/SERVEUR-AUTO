@@ -355,6 +355,9 @@ beforeAll(async () => {
     appliquer(readFileSync(join(R, 'infra/platform/admission/classe-gvisor.yaml'), 'utf8')).statut,
     'la classe gVisor n’a pas pu être déclarée',
   ).toBe(0);
+  // Kyverno propage une politique modifiée à ses webhooks en quelques secondes : l'attente évite de prendre l'ancienne
+  // politique (encore en vigueur) pour la nouvelle.
+  await attente(20_000);
   await attendreAdmission();
   // Second locataire (le voisin) ; espace témoin, hors politique, qui prouve que les cibles des sondes sont joignables.
   expect(appliquer(modele.replaceAll(APP, APP2)).statut, 'le second espace n’a pas pu être créé').toBe(0);
@@ -421,6 +424,10 @@ describe('T2-10 — isolement et admission', () => {
     const d = pousserImage(zot, PAUSE_MIROIR, 'autre/pause', 'essai');
     await signerImageTls(zot, 'autre/pause', d, cleA.privee);
     importerSurNoeuds('autre/pause', d);
+    // Un dépôt SIGNÉ dont le nom commence comme le préfixe sans « / » ci-dessous (« pause-x »).
+    const dx = pousserImage(zot, PAUSE_MIROIR, 'pause-x', 'essai');
+    await signerImageTls(zot, 'pause-x', dx, cleA.privee);
+    importerSurNoeuds('pause-x', dx);
     const autre = podConforme('autre-depot').replace(
       `${IMAGE_PAUSE}@${empreintePause}`,
       `${REGISTRE}/autre/pause@${d}`,
@@ -438,9 +445,13 @@ describe('T2-10 — isolement et admission', () => {
       const r = appliquer(autre, true);
       expect(r.sortie).toContain('écosystème');
       expect(appliquer(podConforme('exact'), true).statut, 'le dépôt exact a été refusé').toBe(0);
-      const voisin = podConforme('voisin-prefixe').replace(`${IMAGE_PAUSE}@`, `${IMAGE_PAUSE}-x@`);
+      const voisin = podConforme('voisin-prefixe').replace(
+        `${IMAGE_PAUSE}@${empreintePause}`,
+        `${IMAGE_PAUSE}-x@${dx}`,
+      );
       const v = appliquer(voisin, true);
       expect(v.statut, 'un dépôt dont le nom commence comme le préfixe a été admis').not.toBe(0);
+      expect(v.sortie).toContain('écosystème');
       // Aucun registre configuré : rien n'est admis (échec fermé).
       poserRegistres({});
       await expect

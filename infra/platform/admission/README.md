@@ -144,3 +144,15 @@ au prochain déploiement de `k3s-config.yaml`.
 5. **APP-14** : l'étiquette `souverain.internal/code` est posée par le moteur de déploiement (T2-11). Un pod SANS
    étiquette est aujourd'hui admis sans classe gvisor. Alternative plus sûre : tout pod est « non vérifié » sauf
    preuve (étiquette `verifie` posée par la chaîne de vérification) — elle exige de définir qui atteste « vérifié ».
+6. **Arrêt propre de Kyverno (SEC-11)** : l'arrêt propre de tous les réplicas du contrôleur d'admission retire ses
+   webhooks (constat du banc) : l'admission est ouverte tant qu'il est arrêté. Seul un webhook resté enregistré échoue
+   fermé. Réserver le droit de mettre Kyverno à l'échelle aux administrateurs de la plateforme (prouvé : aucun locataire
+   ne le peut) et lever une alerte à l'absence des webhooks (non faite).
+7. **Autres politiques natives** : `infra/grappe/admission-noeuds.yaml` (CLU-04) et `identites-revoquees.yaml` (CLU-08)
+   restent des ValidatingAdmissionPolicy ; INV-06 voudrait une seule technologie d'admission. Hors de ce ticket.
+8. **Effets sur T2-11 (à traiter par ce ticket)** : `tests/grappe/applications.test.ts` applique encore
+   `politique-locataires.yaml` en cherchant une `validatingadmissionpolicy` et nomme ses images en clair (docker.io, non
+   signées) : sous Kyverno il doit installer Kyverno (`simulation.sh installer`), signer ses images au Zot et poser
+   `souverain-cles-cosign` ; hors de mon périmètre, non modifié. `apps/api/src/domaine/deploiement.ts` nomme l'espace des
+   données `donnees` (PostgreSQL) et `souverain-donnees` (MariaDB) : incohérence à trancher ; sa NetworkPolicy
+   `sortie-base` ouvre le port à TOUT l'espace de données (pas de sélecteur de pods) : à resserrer au pod de la base.
