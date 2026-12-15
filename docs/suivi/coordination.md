@@ -46,6 +46,10 @@ champ `sessions` du manifeste ; délais de la charte JUR-01 ; constructeur Git d
 SEC-11 : le MOA a délégué le choix (retour à Kyverno), ratification attendue.
 DNS-18 (d), sous-domaines : tout sous-domaine `xn--` est refusé sous une extension alignée (homographes punycode), ce qui peut
 restreindre des IDN légitimes — à valider par le MOA ; la grammaire d'étiquette (2 à 63 car., ni `--`, une lettre) y est aussi appliquée.
+T2-15 (ADM-08, ADM-09), valeurs posées sans source, à fixer ou valider par le MOA : période de convergence des suspensions (15 s par
+défaut) ; période de collecte de la consommation (300 s par défaut, bornes 5 s à 24 h) ; délai de grâce de fin de fenêtre du trafic (5 s) ;
+plafond d'un export (20 000 mesures, 366 jours) ; rattachement d'une mesure à l'intervalle ]début, fin] par la fin de sa période (granularité de
+facturation FIN-02, T5-06) ; trafic d'un site hors passerelle, volumes persistants et bases : non mesurés.
 
 ## Procédure d'intégration
 EDMOND pousse `edmond/<ticket>` avec rapport en tête du dernier message de commit. Le PRINCIPAL fusionne, rejoue portes
