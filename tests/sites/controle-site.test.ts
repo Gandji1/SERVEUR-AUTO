@@ -25,8 +25,10 @@ import { AnalyseurClamd } from '../../apps/api/src/infra/clamd.js';
 import { createHash } from 'node:crypto';
 import { clamdDouble, EICAR } from './outils-site.js';
 
-const entree = (chemin: string, octets: Uint8Array | string): EntreeArchive =>
-  ({ chemin, octets: Buffer.from(octets) }) as EntreeArchive;
+const entree = (chemin: string, octets: Uint8Array | string): EntreeArchive => ({
+  chemin,
+  octets: Buffer.from(octets),
+});
 const INDEX = entree('index.html', '<!doctype html><title>x</title>');
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
 

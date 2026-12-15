@@ -1,8 +1,9 @@
 /**
  * T2-13 — APP-07 : services offerts aux applications (§10.4) : quotas, documentation, exemple exécutable ; transcodage
  * par une file à concurrence bornée (FFmpeg réel, priorité basse).
- * NON VÉRIFIÉ : exemples « bd », « file » sur base durable, « temps-reel », « transcodage » (API de transcodage non
- * livrée) et « courriel » (relais interne non livré) : documentés, syntaxe contrôlée, non exécutés contre un service réel.
+ * Les exemples « bd », « objets », « file », « courriel » et « transcodage » sont exécutés par services-reels.test.ts
+ * (services réels du banc ; voir modeles/services/README.md pour ce qui reste NON VÉRIFIÉ : relais de courriel
+ * interne et API de transcodage, non livrés).
  */
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
