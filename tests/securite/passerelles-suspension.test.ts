@@ -27,6 +27,7 @@ const route = (o: Partial<RoutePasserelle> = {}): RoutePasserelle => ({
 });
 const options = (maintenant: Date = T0) => ({
   maintenant,
+  extensionsAlignees: new Set<string>(),
   socketAdmin: '/run/passerelle/admin.sock',
   dossierJournal: '/var/log/passerelle',
   dossierDonnees: '/data',

@@ -225,7 +225,7 @@ describe('ADM-09 — stockage (registre d’usage, DAT-12)', () => {
     await reg.confirmer(r1, 1000);
     await reg.confirmer(r2, 4096); // taille réelle ≤ réservée
     await reg.confirmer(r4, 300);
-    await reg.liberer(r4);
+    await reg.liberer(r4, true); // objet supprimé : seule cette forme libère une réservation CONFIRMEE
     await collecterStockage(pool);
     const m = (await lireMesures(pool, a.org, new Date(0), new Date('2100-01-01'))).filter(
       (x) => x.grandeur === 'stockage',
