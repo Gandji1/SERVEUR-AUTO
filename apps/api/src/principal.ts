@@ -593,6 +593,8 @@ export async function demarrer(
   const grappe = grappeDeLEnvironnement(env);
   const clesConfiguration = clesConfigurationDeLEnvironnement(env, profil);
   const moteur = moteurDeLEnvironnement(env, profil, pool);
+  // ADM-09 : lue (et refusée si incomplète en prod) avant de démarrer quoi que ce soit.
+  const consommation = consommationDeLEnvironnement(env, profil, pool);
   const config: ConfigApi = {
     profil,
     pool,
@@ -734,7 +736,6 @@ export async function demarrer(
   const arreterSuspensions =
     moteur === undefined ? (): Promise<void> => Promise.resolve() : demarrerSuspensions(moteur, alerterFond);
   // ADM-09 : collecte de la consommation (mémoire, processeur, stockage, trafic), un tour à la fois.
-  const consommation = consommationDeLEnvironnement(env, profil, pool);
   const arreterConsommation =
     consommation === undefined
       ? (): Promise<void> => Promise.resolve()

@@ -5,6 +5,10 @@
  * journal de Caddy) est jugée par tests/grappe/locataire-suspension.test.ts.
  */
 import { randomBytes } from 'node:crypto';
+import { mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { changerEtatApplication, demanderCreation } from '../../apps/api/src/domaine/applications.js';
@@ -15,11 +19,18 @@ import {
   collecterTrafic,
   exporterCsv,
   exporterJson,
+  lignesDuJournal,
   lireMesures,
   releveConsommation,
   type PodMetrique,
   type PorteMetriques,
 } from '../../apps/api/src/domaine/consommation.js';
+import {
+  demarrerConsommation,
+  tourConsommation,
+  VERROU_CONSOMMATION,
+  type ConfigConsommation,
+} from '../../apps/api/src/domaine/consommation-fond.js';
 import { creerOrganisation, type Contexte } from '../../apps/api/src/domaine/organisations.js';
 import { transaction } from '../../apps/api/src/donnees/base.js';
 import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
@@ -382,5 +393,313 @@ describe('ADM-09 — export et relevé pour la facturation', () => {
         [a.org],
       ),
     ).rejects.toThrow(/mesures_unite/);
+  });
+});
+
+/** Écrit une mesure telle que le registre la porte (les bornes de lecture se jugent sur ce que la base contient). */
+async function inserer(
+  org: string,
+  application: string,
+  grandeur: 'memoire' | 'trafic',
+  valeur: number,
+  debut: string,
+  fin: string,
+  source: string,
+): Promise<void> {
+  await appPool.query(
+    `INSERT INTO mesures_consommation (organisation_id, application, grandeur, unite, valeur, periode_debut, periode_fin, source)
+     VALUES ($1, $2, $3, 'octet', $4, $5, $6, $7)`,
+    [org, application, grandeur, valeur, debut, fin, source],
+  );
+}
+
+describe('ADM-09 — une seule règle de bornes pour la lecture, l’export et le relevé', () => {
+  it('ADM-09 : une mesure appartient à ]début, fin] par la FIN de sa période ; lecture et relevé disent la même chose', async () => {
+    const a = await locataire();
+    const T = (h: number): string => `2027-03-01T${String(h).padStart(2, '0')}:00:00Z`;
+    // Trois mesures de gauge qui s'achèvent pile aux bornes 01:00, 02:00, 03:00 ; une quatrième dans ]01:00, 02:00].
+    await inserer(a.org, a.app.nom, 'memoire', 1, T(0), T(1), 'src');
+    await inserer(a.org, a.app.nom, 'memoire', 10, T(1), T(2), 'src');
+    await inserer(a.org, a.app.nom, 'memoire', 100, T(2), T(3), 'src');
+    await inserer(a.org, a.app.nom, 'memoire', 1000, '2027-03-01T01:10:00Z', '2027-03-01T01:20:00Z', 'src');
+    const d = (h: number): Date => new Date(T(h));
+    const lues = async (x: number, y: number): Promise<number[]> =>
+      (await lireMesures(pool, a.org, d(x), d(y))).map((m) => m.valeur);
+    const relevees = async (x: number, y: number): Promise<number> =>
+      (await releveConsommation(pool, a.org, d(x), d(y))).reduce((n, l) => n + l.echantillons, 0);
+    // Début exclu, fin incluse.
+    expect(await lues(1, 2)).toEqual([1000, 10]);
+    expect(await lues(2, 3)).toEqual([100]);
+    expect(await lues(0, 1)).toEqual([1]);
+    // Intervalles contigus : chaque mesure est comptée UNE fois (ni perdue, ni doublée), par l'une et l'autre lecture.
+    for (const [x, y] of [
+      [0, 1],
+      [1, 2],
+      [2, 3],
+      [1, 3],
+      [0, 3],
+    ] as const)
+      expect(await relevees(x, y), `relevé ]${String(x)}, ${String(y)}]`).toBe((await lues(x, y)).length);
+    expect((await lues(0, 1)).length + (await lues(1, 2)).length + (await lues(2, 3)).length).toBe(
+      (await lues(0, 3)).length,
+    );
+    // Le relevé de ]1, 2] porte la mesure qui s'achève à 02:00 (l'ancienne borne « < fin » l'excluait).
+    const r = await releveConsommation(pool, a.org, d(1), d(2));
+    expect(r.find((l) => l.grandeur === 'memoire')).toMatchObject({ echantillons: 2, maximum: 1000 });
+  });
+
+  it('ADM-09 : la limite d’un export rend limite + 1 lignes pour que l’appelant détecte le dépassement', async () => {
+    const a = await locataire();
+    for (let i = 0; i < 5; i++)
+      await inserer(a.org, a.app.nom, 'memoire', i, '2027-03-02T00:00:00Z', `2027-03-02T00:0${String(i + 1)}:00Z`, 's');
+    const debut = new Date('2027-03-01T00:00:00Z');
+    const fin = new Date('2027-03-03T00:00:00Z');
+    expect(await lireMesures(pool, a.org, debut, fin, 10)).toHaveLength(5);
+    expect(await lireMesures(pool, a.org, debut, fin, 5)).toHaveLength(5);
+    expect(await lireMesures(pool, a.org, debut, fin, 4)).toHaveLength(5);
+    expect(await lireMesures(pool, a.org, debut, fin, 2)).toHaveLength(3);
+  });
+});
+
+describe('ADM-09 — trafic : aucune ligne du journal n’est comptée deux fois', () => {
+  const ligne = (ts: number, host: string, size: number): string =>
+    JSON.stringify({ ts, request: { host }, size, bytes_read: 0 });
+
+  it('ADM-09 : une fenêtre qui en recoupe une autre déjà mesurée est refusée ; le rejeu exact et la fenêtre contiguë sont admis', async () => {
+    const a = await locataire();
+    const debut = new Date('2027-03-10T00:00:00Z');
+    const fin = new Date('2027-03-10T01:00:00Z');
+    const t0 = debut.getTime() / 1000;
+    const lignes = [ligne(t0 + 10, a.app.domaine, 100), ligne(t0 + 2000, a.app.domaine, 200)];
+    expect((await collecterTrafic(pool, lignes, debut, fin)).ecrites).toBe(1);
+    // Rejeu exact : sans effet (INV-07), pas d'erreur.
+    expect((await collecterTrafic(pool, lignes, debut, fin)).ecrites).toBe(0);
+    // Chevauchements de toute forme : refusés, rien n'est écrit.
+    const decale = (x: number, y: number): [Date, Date] => [new Date(debut.getTime() + x), new Date(fin.getTime() + y)];
+    for (const [x, y] of [
+      [1_800_000, 1_800_000], // décalée d'une demi-fenêtre
+      [-1_800_000, -1_800_000],
+      [60_000, -60_000], // incluse
+      [-60_000, 60_000], // englobante
+      [0, 60_000], // même début, fin différente
+      [-60_000, 0], // même fin, début différent
+    ] as const) {
+      const [d2, f2] = decale(x, y);
+      await expect(collecterTrafic(pool, lignes, d2, f2), `${String(x)}/${String(y)}`).rejects.toThrow(
+        /double comptage/,
+      );
+    }
+    // Fenêtre inversée ou vide : refusée.
+    await expect(collecterTrafic(pool, lignes, fin, debut)).rejects.toThrow(/vide ou inversée/);
+    await expect(collecterTrafic(pool, lignes, debut, debut)).rejects.toThrow(/vide ou inversée/);
+    // Fenêtre contiguë (début = fin de la précédente) : admise, et la ligne de la borne n'est comptée qu'une fois.
+    const suivante = new Date(fin.getTime() + 3_600_000);
+    const aLaBorne = ligne(fin.getTime() / 1000, a.app.domaine, 50);
+    expect((await collecterTrafic(pool, [...lignes, aLaBorne], fin, suivante)).ecrites).toBe(1);
+    const total = (await lireMesures(pool, a.org, debut, suivante))
+      .filter((m) => m.grandeur === 'trafic')
+      .reduce((n, m) => n + m.valeur, 0);
+    expect(total).toBe(100 + 200 + 50);
+  });
+});
+
+describe('ADM-09 — journal des passerelles : fichiers en clair, compressés, anciens', () => {
+  const l = (ts: number): string => JSON.stringify({ ts, request: { host: 'x.example' }, size: 1 });
+  const lire = async (dossier: string, depuis?: Date): Promise<string[]> => {
+    const sortie: string[] = [];
+    for await (const x of lignesDuJournal(dossier, depuis)) sortie.push(x);
+    return sortie;
+  };
+
+  it('ADM-09 : acces.log et les archives .log.gz de rotation sont lus ; un fichier plus ancien que la fenêtre ne l’est pas', async () => {
+    const dossier = mkdtempSync(join(tmpdir(), 'c6-journal-'));
+    const actif = join(dossier, 'acces.log');
+    const archive = join(dossier, 'acces-2027-03-10T00-00-00.000.log.gz');
+    const vieille = join(dossier, 'acces-2027-01-01T00-00-00.000.log.gz');
+    const autre = join(dossier, 'autre.txt');
+    writeFileSync(actif, `${l(300)}\n\n${l(301)}\n`);
+    writeFileSync(archive, gzipSync(`${l(200)}\n${l(201)}\n`));
+    writeFileSync(vieille, gzipSync(`${l(1)}\n`));
+    writeFileSync(autre, `${l(999)}\n`);
+    utimesSync(actif, new Date('2027-03-10T01:00:00Z'), new Date('2027-03-10T01:00:00Z'));
+    utimesSync(vieille, new Date('2027-01-01T00:00:00Z'), new Date('2027-01-01T00:00:00Z'));
+    utimesSync(archive, new Date('2027-03-10T00:00:00Z'), new Date('2027-03-10T00:00:00Z'));
+    // Sans borne : tout le journal, jamais un fichier étranger.
+    const toutes = (await lire(dossier)).map((x) => (JSON.parse(x) as { ts: number }).ts).sort((x, y) => x - y);
+    expect(toutes).toEqual([1, 200, 201, 300, 301]);
+    // Avec la fenêtre : la vieille archive (rotation en janvier) est ignorée, l'archive récente est lue.
+    const depuis = new Date('2027-03-09T00:00:00Z');
+    const recentes = (await lire(dossier, depuis))
+      .map((x) => (JSON.parse(x) as { ts: number }).ts)
+      .sort((x, y) => x - y);
+    expect(recentes).toEqual([200, 201, 300, 301]);
+  });
+
+  it('ADM-09 : une archive corrompue lève l’erreur (la collecte alerte), elle n’est jamais lue à moitié en silence', async () => {
+    const dossier = mkdtempSync(join(tmpdir(), 'c6-journal-'));
+    writeFileSync(join(dossier, 'acces-x.log.gz'), Buffer.from('ceci n’est pas du gzip'));
+    await expect(lire(dossier)).rejects.toThrow();
+  });
+});
+
+describe('ADM-09 — collecte de fond (tâche démarrée par le point d’entrée)', () => {
+  const ligne = (ts: number, host: string, size: number): string =>
+    JSON.stringify({ ts, request: { host }, size, bytes_read: 0 });
+  /** Journal d'essai ; sa dernière écriture est datée de l'horloge injectée (comme celle d'un journal vivant). */
+  const dossierJournal = (lignes: string[], ecritA: Date): string => {
+    const d = mkdtempSync(join(tmpdir(), 'c6-journal-'));
+    writeFileSync(join(d, 'acces.log'), `${lignes.join('\n')}\n`);
+    utimesSync(join(d, 'acces.log'), ecritA, ecritA);
+    return d;
+  };
+  const T0 = new Date('2027-04-01T00:00:00Z');
+  const a0 = (s: number): Date => new Date(T0.getTime() + s * 1000);
+  const trafic = async (org: string): Promise<number> =>
+    (await lireMesures(pool, org, new Date(0), new Date('2100-01-01')))
+      .filter((m) => m.grandeur === 'trafic')
+      .reduce((n, m) => n + m.valeur, 0);
+
+  it('ADM-09 : des tours successifs comptent chaque ligne du journal exactement une fois (fenêtres contiguës), sans trou', async () => {
+    const a = await locataire();
+    const t0 = T0.getTime() / 1000;
+    const dossier = dossierJournal(
+      [
+        ligne(t0 + 10, a.app.domaine, 1),
+        ligne(t0 + 290, a.app.domaine, 10),
+        ligne(t0 + 297, a.app.domaine, 100), // dans le délai de grâce du tour 1 : repris par le tour 2, pas perdu
+        ligne(t0 + 400, a.app.domaine, 1000),
+        ligne(t0 + 1000, a.app.domaine, 99_999), // après le tour 2 : pas encore mesuré
+      ],
+      a0(700),
+    );
+    let maintenant = a0(300);
+    const c: ConfigConsommation = { pool, dossierJournal: dossier, intervalleMs: 300_000, horloge: () => maintenant };
+    const alertes: string[] = [];
+    const alerter = (m: string): void => {
+      alertes.push(m);
+    };
+    expect((await tourConsommation(c, alerter))?.ecrites['trafic']).toBe(1);
+    expect(await trafic(a.org)).toBe(1 + 10);
+    // Le tour suivant a lieu en retard (tour manqué, verrou tenu ailleurs) : la fenêtre reprend où la précédente s'est
+    // arrêtée, elle n'est pas limitée à un intervalle (la ligne de t0 + 400 ne serait sinon jamais comptée).
+    maintenant = a0(900);
+    expect((await tourConsommation(c, alerter))?.ecrites['trafic']).toBe(1);
+    expect(await trafic(a.org)).toBe(1 + 10 + 100 + 1000);
+    // Rejouer le même instant ne change rien (fenêtre vide : rien n'est écrit, rien n'est compté deux fois).
+    expect((await tourConsommation(c, alerter))?.ecrites['trafic']).toBe(0);
+    expect(await trafic(a.org)).toBe(1111);
+    expect(alertes).toEqual([]);
+    // Les mesures de trafic de ce locataire sont contiguës : la fin de l'une est le début de la suivante.
+    const m = (await lireMesures(pool, a.org, new Date(0), new Date('2100-01-01'))).filter(
+      (x) => x.grandeur === 'trafic',
+    );
+    expect(m).toHaveLength(2);
+    expect(m[1]?.periodeDebut.toISOString()).toBe(m[0]?.periodeFin.toISOString());
+  });
+
+  it('ADM-09 : la panne d’une source est ALERTÉE sans arrêter les autres ; une source non configurée n’écrit AUCUN zéro', async () => {
+    const a = await locataire();
+    const dossier = dossierJournal(
+      [ligne(T0.getTime() / 1000 + 86_400 * 30 + 10, a.app.domaine, 5)],
+      new Date(T0.getTime() + 86_400_000 * 30 + 60_000),
+    );
+    const alertes: { message: string; champs: Record<string, unknown> }[] = [];
+    const alerter = (message: string, champs: Record<string, unknown>): void => {
+      alertes.push({ message, champs });
+    };
+    const maintenant = new Date(T0.getTime() + 86_400_000 * 30 + 60_000);
+    const panne: PorteMetriques = { podsDeLEspace: () => Promise.reject(new Error('metrics.k8s.io 10.0.0.1 refuse')) };
+    const bilan = await tourConsommation(
+      { pool, metriques: panne, dossierJournal: dossier, intervalleMs: 120_000, horloge: () => maintenant },
+      alerter,
+    );
+    expect(bilan?.ecrites).toMatchObject({ memoire_processeur: null, trafic: 1 });
+    expect(alertes).toHaveLength(1);
+    expect(alertes[0]?.message).toMatch(/metrics\.k8s\.io.*ADM-09/);
+    expect(JSON.stringify(alertes[0]?.champs)).not.toContain('10.0.0.1');
+    expect(await trafic(a.org)).toBe(5);
+    // Sans journal ni grappe configurés : ni trafic, ni mémoire, ni processeur — aucune ligne, jamais un zéro inventé.
+    const b = await locataire();
+    const sans = await tourConsommation({ pool, intervalleMs: 120_000, horloge: () => maintenant }, alerter);
+    expect(sans?.ecrites).toEqual({ memoire_processeur: null, stockage: expect.any(Number), trafic: null });
+    expect(
+      (await lireMesures(pool, b.org, new Date(0), new Date('2100-01-01'))).filter((m) => m.grandeur !== 'stockage'),
+    ).toEqual([]);
+  });
+
+  it('ADM-09 : un journal illisible (dossier absent) est ALERTÉ et ne produit aucune mesure de trafic', async () => {
+    const alertes: string[] = [];
+    const bilan = await tourConsommation(
+      {
+        pool,
+        dossierJournal: join(tmpdir(), `c6-absent-${sfx()}`),
+        intervalleMs: 120_000,
+        horloge: () => new Date('2027-06-01T00:00:00Z'),
+      },
+      (m) => alertes.push(m),
+    );
+    expect(bilan?.ecrites['trafic']).toBeNull();
+    expect(alertes).toHaveLength(1);
+    expect(alertes[0]).toContain('journal-passerelle');
+  });
+
+  it('ADM-09 : un seul tour à la fois dans la plateforme (verrou tenu ailleurs : le tour saute, rien n’est écrit)', async () => {
+    const a = await locataire();
+    const dossier = dossierJournal(
+      [ligne(new Date('2027-07-01T00:00:10Z').getTime() / 1000, a.app.domaine, 7)],
+      new Date('2027-07-01T00:05:00Z'),
+    );
+    const c: ConfigConsommation = {
+      pool,
+      dossierJournal: dossier,
+      intervalleMs: 300_000,
+      horloge: () => new Date('2027-07-01T00:05:00Z'),
+    };
+    const autre = await pool.connect();
+    try {
+      await autre.query('SELECT pg_advisory_lock($1)', [VERROU_CONSOMMATION]);
+      expect(await tourConsommation(c, () => undefined)).toBeNull();
+      expect(await trafic(a.org)).toBe(0);
+    } finally {
+      await autre.query('SELECT pg_advisory_unlock($1)', [VERROU_CONSOMMATION]);
+      autre.release();
+    }
+    expect(await tourConsommation(c, () => undefined)).not.toBeNull();
+    expect(await trafic(a.org)).toBe(7);
+  });
+
+  it('ADM-09 : la minuterie collecte d’elle-même, un tour à la fois, et l’arrêt attend le tour en cours', async () => {
+    await locataire();
+    let premier: string | undefined;
+    let tours = 0;
+    let enVol = 0;
+    let maxEnVol = 0;
+    const metriques: PorteMetriques = {
+      podsDeLEspace: async (espace) => {
+        premier ??= espace;
+        if (espace === premier) tours++;
+        enVol++;
+        maxEnVol = Math.max(maxEnVol, enVol);
+        // Le premier tour dure plus que l'intervalle de la minuterie : un second tour ne doit PAS le doubler.
+        if (espace === premier && tours === 1) await new Promise((r) => setTimeout(r, 1500));
+        enVol--;
+        return [];
+      },
+    };
+    const arreter = demarrerConsommation({ pool, metriques, intervalleMs: 1000 }, () => undefined);
+    const debut = Date.now();
+    while (tours < 2 && Date.now() - debut < 20_000) await new Promise((r) => setTimeout(r, 50));
+    expect(tours).toBeGreaterThanOrEqual(2);
+    await arreter();
+    expect(enVol).toBe(0); // le tour en cours a été attendu
+    const apres = tours;
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(tours).toBe(apres);
+    expect(maxEnVol).toBe(1);
+  });
+
+  it('ADM-09 : un intervalle hors bornes est refusé au démarrage (échec fermé)', () => {
+    for (const ms of [0, 999, Number.NaN, 86_400_001])
+      expect(() => demarrerConsommation({ pool, intervalleMs: ms }, () => undefined)).toThrow(/intervalle invalide/);
   });
 });
