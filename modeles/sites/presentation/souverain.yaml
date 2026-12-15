@@ -1,0 +1,19 @@
+# Modèle de site « Présentation d'entreprise » (APP-08) : manifeste de l'application d'exemple (APP-10).
+# L'empreinte de l'archive est celle de modeles/sites/presentation/site/ empaqueté par construireArchive (déterministe) :
+# tests/modeles/modeles-sites.test.ts la recalcule et refuse toute dérive.
+apiVersion: souverain/v1
+kind: Application
+metadata:
+  name: exemple-presentation
+  organization: exemple
+spec:
+  domain: exemple-presentation.exemple
+  template: presentation
+  class: statique
+  region: region-a
+  source:
+    archive:
+      sha256: '80bdb68dda61b94eb6c5833f1d9f2c17145e3155e979c2c153e773ba4e4f82cb'
+  backup:
+    schedule: daily
+    retentionDays: 30

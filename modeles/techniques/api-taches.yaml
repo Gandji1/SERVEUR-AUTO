@@ -1,0 +1,38 @@
+# APP-09 : modèle technique « API avec tâches ». Le bloc `modele` décrit classe, ressources, services et sondes ; le bloc
+# `manifeste` est le manifeste de l'application d'exemple (APP-10), validé par contracts/souverain.schema.json.
+# L'empreinte de l'image d'exemple est un emplacement (zéros) : le déploiement réel d'un modèle non statique (image construite,
+# poussée au registre interne, sauvegarde et restauration) n'est PAS vérifié par T2-13 ; seule la cohérence du manifeste, de la
+# capacité et du placement l'est (tests/sites/modeles.test.ts).
+# Files applicatives sur Valkey (reconstructibles) ou tables de la base (durables) : QUEUE_URL.
+modele:
+  id: api-taches
+  titre: API avec tâches
+  types: [Université numérique, Facturation entreprise et métier]
+  classe: argent
+  services: [bd, cache, file]
+  sondes: { readiness: /sante/prete, liveness: /sante/vive }
+  ressources: { cpu: 250m, memory: 256Mi }
+manifeste:
+  apiVersion: souverain/v1
+  kind: Application
+  metadata:
+    name: exemple-api-taches
+    organization: exemple
+  spec:
+    domain: exemple-api-taches.exemple
+    template: api-taches
+    class: argent
+    region: region-a
+    source:
+      image: registre.interne:5000/modeles/exemple@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    port: 8080
+    resources:
+      limits: { cpu: 250m, memory: 256Mi }
+    services:
+      database: { engine: postgresql, quota: 5Gi }
+      cache: { memory: 64Mi }
+      sessions: cache
+    health: { readiness: /sante/prete, liveness: /sante/vive }
+    release:
+      migrate: [migrations/appliquer]
+    backup: { schedule: daily, retentionDays: 30 }

@@ -1,0 +1,19 @@
+# Modèle de site « Boutique simple » (APP-08) : manifeste de l'application d'exemple (APP-10).
+# L'empreinte de l'archive est celle de modeles/sites/boutique/site/ empaqueté par construireArchive (déterministe) :
+# tests/modeles/modeles-sites.test.ts la recalcule et refuse toute dérive.
+apiVersion: souverain/v1
+kind: Application
+metadata:
+  name: exemple-boutique
+  organization: exemple
+spec:
+  domain: exemple-boutique.exemple
+  template: boutique
+  class: statique
+  region: region-a
+  source:
+    archive:
+      sha256: '5216cdc456537da575725163c905d66f8fd9da78162872f6503a3a6acbe62bf9'
+  backup:
+    schedule: daily
+    retentionDays: 30

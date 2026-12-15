@@ -1,0 +1,36 @@
+# APP-09 : modèle technique « Web avec base de données ». Le bloc `modele` décrit classe, ressources, services et sondes ; le bloc
+# `manifeste` est le manifeste de l'application d'exemple (APP-10), validé par contracts/souverain.schema.json.
+# L'empreinte de l'image d'exemple est un emplacement (zéros) : le déploiement réel d'un modèle non statique (image construite,
+# poussée au registre interne, sauvegarde et restauration) n'est PAS vérifié par T2-13 ; seule la cohérence du manifeste, de la
+# capacité et du placement l'est (tests/sites/modeles.test.ts).
+# Services BD et objets : variables DATABASE_URL et S3_* (§10.4) injectées par la plateforme (T3-03 : non vérifié ici).
+modele:
+  id: web-avec-base
+  titre: Web avec base de données
+  types: [Portail communautaire ou public, Gestion scolaire, Facturation entreprise et métier]
+  classe: argent
+  services: [bd, objets]
+  sondes: { readiness: /sante/prete, liveness: /sante/vive }
+  ressources: { cpu: 250m, memory: 256Mi }
+manifeste:
+  apiVersion: souverain/v1
+  kind: Application
+  metadata:
+    name: exemple-web-avec-base
+    organization: exemple
+  spec:
+    domain: exemple-web-avec-base.exemple
+    template: web-avec-base
+    class: argent
+    region: region-a
+    source:
+      image: registre.interne:5000/modeles/exemple@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    port: 8080
+    resources:
+      limits: { cpu: 250m, memory: 256Mi }
+    services:
+      database: { engine: postgresql, quota: 5Gi }
+      objects: { quota: 10Gi, maxFileSize: 64Mi }
+      sessions: base
+    health: { readiness: /sante/prete, liveness: /sante/vive }
+    backup: { schedule: daily, retentionDays: 30 }

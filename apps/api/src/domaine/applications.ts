@@ -8,6 +8,7 @@ import {
 } from '@souverainnet/contracts';
 import type pg from 'pg';
 import { auditer } from '../donnees/audit.js';
+import type { AnalyseurAntivirus } from './antivirus.js';
 import { transaction, type Client } from '../donnees/base.js';
 import { enregistrerEvenement } from '../donnees/evenements.js';
 import { verifierChaine, type ChaineConstruction, type PreuveChaine } from './construction.js';
@@ -26,7 +27,17 @@ import {
 import { ErreurMetier } from './erreurs.js';
 import { attribuer, changerNom, reserver } from './noms.js';
 import type { Contexte } from './organisations.js';
-import { analyserSource } from './source-deploiement.js';
+import {
+  analyserSite,
+  controlerSite,
+  inventaireSite,
+  publierSite,
+  type FichierSite,
+  type PorteSites,
+  type RefusSite,
+} from './site-statique.js';
+import type { DepotQuarantaine } from './envoi-presigne.js';
+import { analyserSource, lireArchiveZip, LIMITES_ARCHIVE_DEFAUT, type LimitesArchive } from './source-deploiement.js';
 import { creerTache, type Executant } from './taches.js';
 
 /**
@@ -34,6 +45,38 @@ import { creerTache, type Executant } from './taches.js';
  * mise à jour progressive avec retour arrière automatique, actions de cycle de vie, sur la grappe de la région.
  * L'état d'une application suit contracts/machines/application.json (INV-05).
  */
+/**
+ * APP-03, ADR-20 : service statique mutualisé (Garage en mode site web + route de passerelle). Sans lui, un site
+ * statique est refusé en 501 : rien n'est jamais servi « à moitié ».
+ */
+export interface PorteStatique {
+  readonly sites: PorteSites;
+  /** Zone de QUARANTAINE : l'archive déposée par URL présignée y attend son contrôle (clé : cleArchive). */
+  readonly quarantaine: DepotQuarantaine;
+  /** SEC-13 : ClamAV (clamd). Absent : tout dépôt est refusé (refus par défaut). */
+  readonly analyseur: AnalyseurAntivirus | undefined;
+  readonly limites?: LimitesArchive;
+}
+
+/** Clé, en quarantaine, de l'archive désignée par son empreinte SHA-256 (APP-03). */
+export const cleArchive = (sha256: string): string => `q/archives/${sha256}`;
+
+const refuserSite = (r: RefusSite): ErreurMetier => {
+  if (r.code === 'VIRUS')
+    return new ErreurMetier(
+      'ARCHIVE_INFECTED',
+      422,
+      `SEC-13 : fichier infecté (${r.signature}) : ${r.chemin} ; rien n’est publié`,
+    );
+  if (r.code === 'ANALYSE_INDISPONIBLE')
+    return new ErreurMetier(
+      'ANTIVIRUS_UNAVAILABLE',
+      503,
+      `SEC-13 : analyse impossible (${r.raison}) ; rien n’est publié`,
+    );
+  return new ErreurMetier('SITE_REFUSED', 422, `APP-03 : site refusé (${JSON.stringify(r)})`);
+};
+
 export interface Moteur {
   readonly pool: pg.Pool;
   readonly grappe: PorteEspaces;
@@ -47,6 +90,8 @@ export interface Moteur {
   /** Délai d'attente d'une version prête, en ms (APP-01 : accessible en moins de 5 minutes). */
   readonly delaiPretMs?: number;
   readonly donnees?: PorteDonnees;
+  readonly statique?: PorteStatique;
+  /** Région de la passerelle qui sert les sites statiques : le registre porte la route (routes_passerelle). */
   readonly maintenant?: () => Date;
 }
 
@@ -125,7 +170,7 @@ const parametresTache = (x: Contexte, p: Record<string, unknown>): Record<string
 export async function demanderCreation(
   c: Client,
   x: Contexte,
-  m: Pick<Moteur, 'quotas' | 'registreInterne'>,
+  m: Pick<Moteur, 'quotas' | 'registreInterne' | 'statique'>,
   organisationId: string,
   document: unknown,
 ): Promise<{ applicationId: string; tacheId: string }> {
@@ -139,12 +184,26 @@ export async function demanderCreation(
     );
   const man = document as Manifeste;
   const source = analyserSource(man.spec['source'], m.registreInterne);
-  if (source.type === 'archive' || man.spec.class === 'statique')
+  if ((source.type === 'archive') !== (man.spec.class === 'statique'))
     throw new ErreurMetier(
-      'STATIC_SERVING_NOT_DELIVERED',
-      501,
-      'APP-03 : le service d’un site statique mutualisé n’est pas livré (non vérifié) ; l’archive peut seulement être validée',
+      'SOURCE_CLASS_MISMATCH',
+      422,
+      'APP-03 : la classe statique et la source archive vont ensemble',
     );
+  if (source.type === 'archive') {
+    if (m.statique === undefined)
+      throw new ErreurMetier(
+        'STATIC_SERVING_NOT_DELIVERED',
+        501,
+        'APP-03 : le service statique mutualisé n’est pas configuré dans cette région (non vérifié)',
+      );
+    // Conflit détectable avant la mise en file (E-22 §3) : l'archive désignée doit déjà être en quarantaine.
+    const taille = await m.statique.quarantaine.taille(cleArchive(source.sha256));
+    if (taille === null)
+      throw new ErreurMetier('ARCHIVE_NOT_UPLOADED', 422, 'APP-03 : archive absente de la quarantaine (à téléverser)');
+    if (taille > (m.statique.limites ?? LIMITES_ARCHIVE_DEFAUT).tailleMax)
+      throw new ErreurMetier('ARCHIVE_INVALID', 422, 'APP-03 : archive trop grande');
+  }
   const [etiquette, ...reste] = man.spec.domain.split('.');
   const extension = reste.join('.');
   if (etiquette !== man.metadata.name)
@@ -177,7 +236,9 @@ export async function demanderCreation(
   await c.query(
     `INSERT INTO deploiements (application_id, numero, source, image, empreinte_image)
        VALUES ($1, 1, $2, $3, $4)`,
-    [applicationId, JSON.stringify({ image: source.reference }), source.reference, source.empreinte],
+    source.type === 'archive'
+      ? [applicationId, JSON.stringify({ archive: { sha256: source.sha256 } }), ...refArchive(source.sha256)]
+      : [applicationId, JSON.stringify({ image: source.reference }), source.reference, source.empreinte],
   );
   // La tâche porte le NOM comme ressource : la garde « aucune_tache_active » du registre protège la réservation.
   const tacheId = await creerTache(c, x, {
@@ -189,6 +250,9 @@ export async function demanderCreation(
   return { applicationId, tacheId };
 }
 
+/** Colonnes `image` et `empreinte_image` d'une version issue d'une archive (contraintes de 0027 : empreinte SHA-256). */
+const refArchive = (sha256: string): [string, string] => [`archive@sha256:${sha256}`, `sha256:${sha256}`];
+
 export interface DemandeMiseAJour {
   /** Désigne la nouvelle image : `{ image: "<registre>/<dépôt>@sha256:…" }`. */
   readonly source: unknown;
@@ -199,13 +263,31 @@ export interface DemandeMiseAJour {
 export async function demanderMiseAJour(
   c: Client,
   x: Contexte,
-  m: Pick<Moteur, 'registreInterne'>,
+  m: Pick<Moteur, 'registreInterne' | 'statique'>,
   applicationId: string,
   d: DemandeMiseAJour,
 ): Promise<{ tacheId: string }> {
   const app = await lireApp(c, applicationId);
   const source = analyserSource(d.source, m.registreInterne);
-  if (source.type !== 'image') throw new ErreurMetier('SOURCE_INVALID', 422, 'mise à jour : une image est attendue');
+  const statique = app.classe === 'statique';
+  if (source.type !== (statique ? 'archive' : 'image'))
+    throw new ErreurMetier(
+      'SOURCE_INVALID',
+      422,
+      statique ? 'mise à jour : une archive est attendue' : 'mise à jour : une image est attendue',
+    );
+  if (source.type === 'archive') {
+    if (m.statique === undefined)
+      throw new ErreurMetier(
+        'STATIC_SERVING_NOT_DELIVERED',
+        501,
+        'APP-03 : service statique non configuré (non vérifié)',
+      );
+    if ((await m.statique.quarantaine.taille(cleArchive(source.sha256))) === null)
+      throw new ErreurMetier('ARCHIVE_NOT_UPLOADED', 422, 'APP-03 : archive absente de la quarantaine (à téléverser)');
+    if (d.migration !== undefined)
+      throw new ErreurMetier('MIGRATION_INCOMPATIBLE', 422, 'un site statique n’a pas de base à migrer');
+  }
   if (
     d.migration !== undefined &&
     (!/^[A-Za-z0-9._-]{1,200}$/.test(d.migration.id) || !d.migration.compatiblePrecedente)
@@ -224,7 +306,9 @@ export async function demanderMiseAJour(
   const numero = Number(n.rows[0]?.n);
   await c.query(
     `INSERT INTO deploiements (application_id, numero, source, image, empreinte_image) VALUES ($1, $2, $3, $4, $5)`,
-    [app.id, numero, JSON.stringify({ image: source.reference }), source.reference, source.empreinte],
+    source.type === 'archive'
+      ? [app.id, numero, JSON.stringify({ archive: { sha256: source.sha256 } }), ...refArchive(source.sha256)]
+      : [app.id, numero, JSON.stringify({ image: source.reference }), source.reference, source.empreinte],
   );
   const tacheId = await creerTache(c, x, {
     organisationId: app.organisation_id,
@@ -309,18 +393,151 @@ async function preuveDeploiement(pool: pg.Pool, applicationId: string, numero: n
   );
 }
 
+/**
+ * QUARANTAINE → CONTRÔLE → ANTIVIRUS (SEC-13, EXP-04). Rend les fichiers à publier, ou lève un refus : dans ce cas rien
+ * n'a été écrit dans le compartiment servi. Une archive refusée sur le fond (virus, type, forme) est retirée de la
+ * quarantaine ; un antivirus indisponible la laisse en place (refus REPRENABLE, 503).
+ */
+async function controlerArchive(
+  st: PorteStatique,
+  sha256: string,
+): Promise<{
+  fichiers: FichierSite[];
+  inventaire: ReturnType<typeof inventaireSite>;
+}> {
+  const cle = cleArchive(sha256);
+  const zip = await st.quarantaine.lire(cle);
+  if (zip === null) throw new ErreurMetier('ARCHIVE_NOT_UPLOADED', 422, 'APP-03 : archive absente de la quarantaine');
+  try {
+    const lu = lireArchiveZip(Buffer.from(zip), sha256, st.limites ?? LIMITES_ARCHIVE_DEFAUT);
+    const c = controlerSite(lu.entrees);
+    if ('refus' in c) throw refuserSite(c.refus);
+    const a = await analyserSite(st.analyseur, zip, c.fichiers);
+    if (a !== null) throw refuserSite(a);
+    return { fichiers: c.fichiers, inventaire: inventaireSite(c.fichiers) };
+  } catch (e) {
+    if (!(e instanceof ErreurMetier && e.code === 'ANTIVIRUS_UNAVAILABLE')) await st.quarantaine.supprimer(cle);
+    throw e;
+  }
+}
+
+const preuveStatique = (inv: ReturnType<typeof inventaireSite>): Record<string, unknown> => ({
+  antivirus: { moteur: 'clamav', portee: 'archive et fichiers', resultat: 'sain', fichiers: inv.fichiers },
+  inventaire: inv,
+});
+
+/** Bascule les routes d'un site (registre des routes applicatives ET routes de passerelle, APP-02). */
+async function basculerRoutes(c: Client, applicationId: string, actif: boolean): Promise<void> {
+  await c.query('UPDATE routes_application SET actif = $2, maj_le = now() WHERE application_id = $1', [
+    applicationId,
+    actif,
+  ]);
+  await c.query(
+    `UPDATE routes_passerelle SET actif = $2, version = version + 1
+      WHERE statique AND nom IN (SELECT nom_complet FROM routes_application WHERE application_id = $1)`,
+    [applicationId, actif],
+  );
+}
+
 export function executantsApplications(m: Moteur): Readonly<Record<string, Executant>> {
   const delai = m.delaiPretMs ?? DELAI_PRET_DEFAUT_MS;
   const opt = m.options ?? {};
   const pret = async (id: string, image: string): Promise<boolean> =>
     (await attendrePret(m.grappe, id, image, delai)) === 'pret';
 
+  const statique = (): PorteStatique => {
+    if (m.statique === undefined)
+      throw new ErreurMetier(
+        'STATIC_SERVING_NOT_DELIVERED',
+        501,
+        'APP-03 : service statique non configuré (non vérifié)',
+      );
+    return m.statique;
+  };
+
+  /** Création d'un site statique : contrôle et antivirus AVANT toute ressource, puis compartiment, fichiers, routes. */
+  const creerStatique = async (c: Client, x: Contexte, app: LigneApp, sha256: string): Promise<void> => {
+    const st = statique();
+    const id = app.identifiant_technique;
+    const { fichiers, inventaire } = await controlerArchive(st, sha256);
+    const region = texte(app.manifeste.spec['region']);
+    if (!/^[a-z][a-z0-9-]{1,30}$/.test(region))
+      throw new ErreurMetier('REGION_INVALID', 422, 'région du site invalide pour une route de passerelle');
+    const ns = espaceDe(id);
+    await inscrire(m.pool, app.id, 'espace', ns);
+    await m.grappe.appliquer(objetsEspace(m.modeleEspace, id));
+    // Chaque ressource est inscrite AVANT d'être créée (APP-01).
+    await inscrire(m.pool, app.id, 'compartiment', id);
+    await publierSite(st.sites, id, fichiers, (st.limites ?? LIMITES_ARCHIVE_DEFAUT).totalMax);
+    const { amont, hote } = await st.sites.amont(id);
+    const port = Number(amont.slice(amont.lastIndexOf(':') + 1));
+    const noms = [
+      app.domaine,
+      ...((app.manifeste.spec['subdomains'] as string[] | undefined) ?? []).map((n) => `${n}.${app.domaine}`),
+    ];
+    for (const n of noms) {
+      await c.query(
+        `INSERT INTO routes_application (application_id, nom_complet, espace, service, port, actif)
+           VALUES ($1, $2, $3, 'garage-web', $4, true)
+         ON CONFLICT (nom_complet) DO UPDATE SET espace = $3, service = 'garage-web', port = $4, actif = true, maj_le = now()
+           WHERE routes_application.application_id = $1`,
+        [app.id, n, ns, port],
+      );
+      // La passerelle lit CE registre (passerelles.ts) : sa configuration est générée, jamais écrite à la main.
+      await c.query(
+        `INSERT INTO routes_passerelle (nom, region, amont, hote_amont, statique, websocket, actif)
+           VALUES ($1, $2, $3, $4, true, false, true)
+         ON CONFLICT (nom) DO UPDATE SET amont = $3, hote_amont = $4, statique = true, actif = true, version = routes_passerelle.version + 1
+           WHERE NOT routes_passerelle.actif`,
+        [n, region, amont, hote],
+      );
+    }
+    await c.query(
+      'UPDATE deploiements SET sbom_sha256 = $3, analyse_vulnerabilites = $4, maj_le = now() WHERE application_id = $1 AND numero = $2',
+      [app.id, 1, inventaire.sha256, JSON.stringify(preuveStatique(inventaire))],
+    );
+    await c.query("UPDATE deploiements SET etat = 'ACTIF', maj_le = now() WHERE application_id = $1 AND numero = 1", [
+      app.id,
+    ]);
+    await attribuer(c, x, app.nom_id, app.organisation_id);
+    await changerEtatApplication(c, x, app.id, 'terminer');
+    await st.quarantaine.supprimer(cleArchive(sha256));
+  };
+
+  /** Mise à jour d'un site statique : la nouvelle archive est contrôlée et analysée AVANT toute écriture. */
+  const mettreAJourStatique = async (
+    c: Client,
+    x: Contexte,
+    app: LigneApp,
+    numero: number,
+    sha256: string,
+  ): Promise<void> => {
+    const st = statique();
+    const { fichiers, inventaire } = await controlerArchive(st, sha256);
+    await publierSite(st.sites, app.identifiant_technique, fichiers, (st.limites ?? LIMITES_ARCHIVE_DEFAUT).totalMax);
+    await c.query(
+      'UPDATE deploiements SET sbom_sha256 = $3, analyse_vulnerabilites = $4, maj_le = now() WHERE application_id = $1 AND numero = $2',
+      [app.id, numero, inventaire.sha256, JSON.stringify(preuveStatique(inventaire))],
+    );
+    const nouveau = { ...app.manifeste, spec: { ...app.manifeste.spec, source: { archive: { sha256 } } } } as Manifeste;
+    await c.query(
+      "UPDATE deploiements SET etat = 'REMPLACE', maj_le = now() WHERE application_id = $1 AND etat = 'ACTIF'",
+      [app.id],
+    );
+    await c.query("UPDATE deploiements SET etat = 'ACTIF', maj_le = now() WHERE application_id = $1 AND numero = $2", [
+      app.id,
+      numero,
+    ]);
+    await changerEtatApplication(c, x, app.id, 'terminer', nouveau);
+    await st.quarantaine.supprimer(cleArchive(sha256));
+  };
+
   const creer: Executant = {
     async executer(c, x, _t, p) {
       const app = await lireApp(m.pool, texte(p['applicationId']));
       const id = app.identifiant_technique;
       const src = analyserSource(app.manifeste.spec['source'], m.registreInterne);
-      if (src.type !== 'image') throw new ErreurMetier('SOURCE_INVALID', 422, 'source non image');
+      if (src.type === 'archive') return creerStatique(c, x, app, src.sha256);
       // APP-05 : signature, SBOM, analyse — avant toute ressource ; une image refusée ne laisse rien derrière elle.
       const preuve = await verifierChaine(m.chaine, src.depot, src.empreinte);
       await preuveDeploiement(m.pool, app.id, 1, preuve);
@@ -365,6 +582,7 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
       );
       for (const l of r.rows) {
         if (l.type === 'espace') await m.grappe.supprimerEspace(l.reference);
+        else if (l.type === 'compartiment') await statique().sites.detruire(l.reference);
         else {
           const [espace = '', nom = ''] = l.reference.split('/');
           await m.grappe.supprimer(l.type === 'service' ? 'Service' : 'Deployment', espace, nom);
@@ -374,6 +592,11 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
           [app.id, l.type, l.reference],
         );
       }
+      await c.query(
+        `UPDATE routes_passerelle SET actif = false, version = version + 1
+          WHERE statique AND nom IN (SELECT nom_complet FROM routes_application WHERE application_id = $1)`,
+        [app.id],
+      );
       await c.query('DELETE FROM routes_application WHERE application_id = $1', [app.id]);
       await c.query(
         "UPDATE deploiements SET etat = 'ECHEC', maj_le = now() WHERE application_id = $1 AND etat = 'PREPARE'",
@@ -401,6 +624,8 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
         )
       ).rows[0];
       if (d === undefined) throw new ErreurMetier('DEPLOYMENT_NOT_FOUND', 404, 'version introuvable');
+      if (app.classe === 'statique')
+        return mettreAJourStatique(c, x, app, numero, d.empreinte_image.slice('sha256:'.length));
       const src = analyserSource({ image: d.image }, m.registreInterne);
       if (src.type !== 'image') throw new ErreurMetier('SOURCE_INVALID', 422, 'source non image');
       const preuve = await verifierChaine(m.chaine, src.depot, src.empreinte);
@@ -456,6 +681,16 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
       const numero = Number(p['numero']);
       // APP-06 : retour arrière automatique, vers la version qui était en service.
       if (app.etat === 'MISE_A_JOUR') await transaction(m.pool, (t) => changerEtatApplication(t, x, app.id, 'echouer'));
+      if (app.classe === 'statique') {
+        // Le contrôle et l'antivirus précèdent toute écriture : un refus laisse le site en service tel qu'il était.
+        // NON VÉRIFIÉ : un échec en cours de publication (réseau, Garage) ne rétablit pas la version précédente.
+        await c.query(
+          "UPDATE deploiements SET etat = 'ECHEC', maj_le = now() WHERE application_id = $1 AND numero = $2",
+          [app.id, numero],
+        );
+        await changerEtatApplication(c, x, app.id, 'terminer');
+        return;
+      }
       try {
         const prec = (
           await m.pool.query<{ image: string }>(
@@ -485,26 +720,33 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
       const app = await lireApp(m.pool, texte(p['applicationId']));
       const action = texte(p['action']) as ActionApplication;
       const id = app.identifiant_technique;
-      const image = analyserSource(app.manifeste.spec['source'], m.registreInterne);
-      if (image.type !== 'image') throw new ErreurMetier('SOURCE_INVALID', 422, 'source non image');
-      const ref = image.reference;
+      const source = analyserSource(app.manifeste.spec['source'], m.registreInterne);
+      // Un site statique n'a pas de pod (ADR-20) : arrêter, démarrer ou supprimer agit sur ses ROUTES.
+      const estStatique = source.type === 'archive';
+      const ref = source.type === 'image' ? source.reference : '';
       const route = (actif: boolean): Promise<unknown> =>
-        c.query('UPDATE routes_application SET actif = $2, maj_le = now() WHERE application_id = $1', [app.id, actif]);
+        estStatique
+          ? basculerRoutes(c, app.id, actif)
+          : c.query('UPDATE routes_application SET actif = $2, maj_le = now() WHERE application_id = $1', [
+              app.id,
+              actif,
+            ]);
+      const charge = async (o: OptionsCharge, echec?: string): Promise<void> => {
+        if (estStatique) return;
+        await m.grappe.appliquer(objetsCharge(id, app.manifeste, ref, o));
+        if (echec !== undefined && !(await pret(id, ref))) throw new ErreurMetier('DEPLOYMENT_NOT_READY', 504, echec);
+      };
       if (action === 'arreter') {
-        await m.grappe.appliquer(objetsCharge(id, app.manifeste, ref, { ...opt, instances: 0 }));
+        await charge({ ...opt, instances: 0 });
+        if (estStatique) await route(false);
       } else if (action === 'demarrer') {
-        await m.grappe.appliquer(objetsCharge(id, app.manifeste, ref, opt));
-        if (!(await pret(id, ref)))
-          throw new ErreurMetier('DEPLOYMENT_NOT_READY', 504, 'démarrage : sonde non réussie');
+        await charge(opt, 'démarrage : sonde non réussie');
+        if (estStatique) await route(true);
       } else if (action === 'redemarrer') {
-        await m.grappe.appliquer(
-          objetsCharge(id, app.manifeste, ref, {
-            ...opt,
-            redemarrage: String((m.maintenant?.() ?? new Date()).getTime()),
-          }),
+        await charge(
+          { ...opt, redemarrage: String((m.maintenant?.() ?? new Date()).getTime()) },
+          'redémarrage : sonde non réussie',
         );
-        if (!(await pret(id, ref)))
-          throw new ErreurMetier('DEPLOYMENT_NOT_READY', 504, 'redémarrage : sonde non réussie');
       } else if (action === 'desactiver') await route(false);
       else if (action === 'activer') await route(true);
       else {
@@ -513,7 +755,7 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
         if (m.donnees === undefined)
           throw new ErreurMetier('DATA_SERVICE_ABSENT', 422, 'APP-02 : sans sauvegarde finale, rien n’est supprimé');
         await m.donnees.sauvegardeFinale(id);
-        await m.grappe.appliquer(objetsCharge(id, app.manifeste, ref, { ...opt, instances: 0 }));
+        await charge({ ...opt, instances: 0 });
         await route(false);
         await changerEtatApplication(c, x, app.id, 'supprimer');
         await changerEtatApplication(c, x, app.id, 'terminer');
@@ -538,6 +780,8 @@ export async function purgerApplication(m: Moteur, x: Contexte, applicationId: s
   if (maintenant.getTime() < app.maj_le.getTime() + RETENTION_JOURS * 86_400_000)
     throw new ErreurMetier('GUARD_REFUSED', 409, 'transition refusée par la garde « retention_echue »');
   await m.grappe.supprimerEspace(espaceDe(app.identifiant_technique));
+  // Un site statique : son compartiment (données comprises) est détruit avec l'espace, à l'échéance de la rétention.
+  if (app.classe === 'statique' && m.statique !== undefined) await m.statique.sites.detruire(app.identifiant_technique);
   await m.pool.query(
     'UPDATE ressources_application SET retire_le = now() WHERE application_id = $1 AND retire_le IS NULL',
     [app.id],

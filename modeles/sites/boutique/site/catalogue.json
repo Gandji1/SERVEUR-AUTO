@@ -1,0 +1,34 @@
+{
+  "devise": "EUR",
+  "contact": "commandes@exemple.invalid",
+  "produits": [
+    {
+      "id": "p1",
+      "nom": "Carnet",
+      "description": "Carnet à pages blanches, couverture rigide.",
+      "prix": 12.0,
+      "image": "produit-1.svg"
+    },
+    {
+      "id": "p2",
+      "nom": "Tasse",
+      "description": "Tasse en grès émaillé, 30 cl.",
+      "prix": 9.5,
+      "image": "produit-2.svg"
+    },
+    {
+      "id": "p3",
+      "nom": "Sac en toile",
+      "description": "Sac en coton, anses longues.",
+      "prix": 15.0,
+      "image": "produit-3.svg"
+    },
+    {
+      "id": "p4",
+      "nom": "Bougie",
+      "description": "Bougie parfumée, 40 heures.",
+      "prix": 18.0,
+      "image": "produit-4.svg"
+    }
+  ]
+}

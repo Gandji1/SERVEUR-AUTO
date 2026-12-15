@@ -1,0 +1,178 @@
+/* PERSONNALISATION : modifiez uniquement les variables ci-dessous (couleurs, espacements). Aucune police ni
+   ressource externe : la pile de polices est celle du système (APP-18). */
+:root {
+  --couleur-principale: #2f7d4f;
+  --couleur-accent: #d1495b;
+  --couleur-fond: #ffffff;
+  --couleur-texte: #1d2430;
+  --couleur-discrete: #5b6575;
+  --couleur-surface: #f3f5f9;
+  --rayon: 10px;
+  --largeur: 68rem;
+  --police: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --couleur-fond: #10141b;
+    --couleur-texte: #e8ecf3;
+    --couleur-discrete: #9aa5b8;
+    --couleur-surface: #1a212c;
+  }
+}
+* {
+  box-sizing: border-box;
+}
+html {
+  scroll-behavior: smooth;
+}
+body {
+  margin: 0;
+  font-family: var(--police);
+  line-height: 1.6;
+  color: var(--couleur-texte);
+  background: var(--couleur-fond);
+}
+img,
+svg {
+  max-width: 100%;
+  height: auto;
+}
+a {
+  color: var(--couleur-principale);
+}
+.conteneur {
+  width: min(100% - 2rem, var(--largeur));
+  margin-inline: auto;
+}
+.entete {
+  border-bottom: 1px solid var(--couleur-surface);
+}
+.entete .conteneur {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1.5rem;
+  padding-block: 0.8rem;
+}
+.marque {
+  font-weight: 700;
+  font-size: 1.2rem;
+  text-decoration: none;
+  color: var(--couleur-texte);
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.marque img {
+  width: 1.8rem;
+  height: 1.8rem;
+}
+nav a {
+  margin-right: 1rem;
+  text-decoration: none;
+  font-weight: 500;
+}
+nav a[aria-current='page'] {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.heros {
+  padding-block: 4rem;
+  background: var(--couleur-surface);
+}
+.heros h1 {
+  font-size: clamp(2rem, 5vw, 3.2rem);
+  line-height: 1.15;
+  margin: 0 0 1rem;
+}
+.heros p {
+  max-width: 40rem;
+  color: var(--couleur-discrete);
+  font-size: 1.15rem;
+}
+.bouton {
+  display: inline-block;
+  padding: 0.7rem 1.3rem;
+  border-radius: var(--rayon);
+  background: var(--couleur-principale);
+  color: #fff;
+  text-decoration: none;
+  font-weight: 600;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+}
+.bouton.secondaire {
+  background: transparent;
+  color: var(--couleur-principale);
+  border: 2px solid var(--couleur-principale);
+}
+section {
+  padding-block: 3rem;
+}
+h2 {
+  font-size: 1.7rem;
+  margin: 0 0 1rem;
+}
+.grille {
+  display: grid;
+  gap: 1.2rem;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+}
+.carte {
+  background: var(--couleur-surface);
+  border-radius: var(--rayon);
+  padding: 1.3rem;
+}
+.carte h3 {
+  margin-top: 0;
+}
+.carte img {
+  border-radius: calc(var(--rayon) - 4px);
+  display: block;
+  width: 100%;
+}
+.pied {
+  padding-block: 2rem;
+  color: var(--couleur-discrete);
+  border-top: 1px solid var(--couleur-surface);
+  font-size: 0.95rem;
+}
+:focus-visible {
+  outline: 3px solid var(--couleur-accent);
+  outline-offset: 2px;
+}
+.prix {
+  font-weight: 700;
+  color: var(--couleur-principale);
+}
+.carte form {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+.panier table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.panier th,
+.panier td {
+  text-align: left;
+  padding: 0.5rem;
+  border-bottom: 1px solid var(--couleur-surface);
+}
+.total {
+  font-size: 1.3rem;
+  font-weight: 700;
+}
+@media print {
+  .entete nav,
+  .pied {
+    display: none;
+  }
+  body {
+    color: #000;
+    background: #fff;
+  }
+}

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Panier - Boutique Exemple</title>
+    <meta name="description" content="Votre panier." />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="style.css" />
+    <script src="boutique.js" type="module"></script>
+  </head>
+  <body>
+    <header class="entete">
+      <div class="conteneur">
+        <a class="marque" href="index.html"><img src="favicon.svg" alt="" width="28" height="28" />Boutique Exemple</a>
+        <nav aria-label="Navigation principale">
+          <a href="index.html">Catalogue</a><a href="panier.html" aria-current="page">Panier</a>
+        </nav>
+      </div>
+    </header>
+    <main>
+      <section class="conteneur panier">
+        <h1>Votre panier</h1>
+        <table>
+          <thead>
+            <tr>
+              <th>Produit</th>
+              <th>Quantité</th>
+              <th>Montant</th>
+            </tr>
+          </thead>
+          <tbody id="lignes"></tbody>
+        </table>
+        <p class="total">Total : <span id="total"></span></p>
+        <p>
+          <a id="commander" class="bouton" href="index.html">Commander par courriel</a>
+          <button id="vider" type="button" class="bouton secondaire">Vider le panier</button>
+        </p>
+        <p>
+          Le paiement n'est pas géré par ce modèle : la commande part par courriel, le règlement se convient avec vous.
+        </p>
+      </section>
+    </main>
+    <footer class="pied">
+      <div class="conteneur">
+        <p>
+          &copy; Boutique Exemple. Site hébergé sur l'infrastructure souveraine : aucune ressource externe n'est
+          chargée.
+        </p>
+      </div>
+    </footer>
+  </body>
+</html>

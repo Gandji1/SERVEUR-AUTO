@@ -13,6 +13,7 @@ import { isIP } from 'node:net';
 import { certificatPublicInterdit } from '@souverainnet/contracts';
 import type pg from 'pg';
 import { extensionsAlignees as lireExtensionsAlignees } from './extensions.js';
+import { CSP_SITE_STATIQUE } from './site-statique.js';
 
 /** E-10 §5 : délai avant blocage des niveaux CRS supérieurs à 1. */
 export const DELAI_BLOCAGE_NIVEAUX_SUPERIEURS_MS = 14 * 86_400_000;
@@ -35,6 +36,12 @@ export interface RoutePasserelle {
   /** Requêtes par minute et par adresse source. */
   readonly debitParMinute: number;
   readonly actif: boolean;
+  /**
+   * APP-03, ADR-20 : site statique mutualisé. L'amont est le service web de Garage ; ce nom d'hôte (celui du
+   * compartiment du site) lui est présenté à la place du nom public. La passerelle pose alors la CSP stricte
+   * (APP-18) et n'admet que la lecture (GET, HEAD, OPTIONS).
+   */
+  readonly hoteAmont?: string;
 }
 
 export interface DerogationWaf {
@@ -180,6 +187,8 @@ export function controlerRoute(r: RoutePasserelle): string[] {
   if (!Number.isInteger(r.debitParMinute) || r.debitParMinute < 1 || r.debitParMinute > 100_000)
     e.push(`${r.nom} : débit hors 1 à 100000 requêtes par minute`);
   if (Number.isNaN(r.enLigneLe.getTime())) e.push(`${r.nom} : date de mise en ligne invalide`);
+  if (r.hoteAmont !== undefined && !/^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/.test(r.hoteAmont))
+    e.push(`${r.nom} : nom d'hôte amont invalide`);
   return e;
 }
 
@@ -252,6 +261,7 @@ function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
     `${i}${i}X-Content-Type-Options nosniff`,
     `${i}${i}?Referrer-Policy strict-origin-when-cross-origin`,
     `${i}${i}?X-Frame-Options SAMEORIGIN`,
+    ...(r.hoteAmont !== undefined ? [`${i}${i}Content-Security-Policy "${CSP_SITE_STATIQUE}"`] : []),
     `${i}${i}-Server`,
     `${i}}`,
     `${i}log {`,
@@ -270,6 +280,12 @@ function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
     `${i}${i}}`,
     `${i}}`,
     `${i}route {`,
+    ...(r.hoteAmont !== undefined
+      ? [
+          `${i}${i}@ecriture not method GET HEAD OPTIONS`,
+          `${i}${i}respond @ecriture "Site statique : lecture seule" 405`,
+        ]
+      : []),
     ...(r.websocket
       ? []
       : [
@@ -295,6 +311,7 @@ function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
     `${i}${i}${i}\``,
     `${i}${i}}`,
     `${i}${i}reverse_proxy ${r.amont} {`,
+    ...(r.hoteAmont !== undefined ? [`${i}${i}${i}header_up Host ${r.hoteAmont}`] : []),
     `${i}${i}${i}stream_close_delay 5m`,
     `${i}${i}${i}transport http {`,
     `${i}${i}${i}${i}dial_timeout 5s`,
@@ -412,8 +429,9 @@ export async function lireRegistrePasserelle(db: pg.Pool | pg.PoolClient, region
     corps_max_octets: string;
     debit_par_minute: number;
     actif: boolean;
+    hote_amont: string | null;
   }>(
-    `SELECT nom, amont, en_ligne_le, niveau_crs, websocket, corps_max_octets, debit_par_minute, actif
+    `SELECT nom, amont, en_ligne_le, niveau_crs, websocket, corps_max_octets, debit_par_minute, actif, hote_amont
        FROM routes_passerelle WHERE region = $1 ORDER BY nom`,
     [region],
   );
@@ -446,6 +464,7 @@ export async function lireRegistrePasserelle(db: pg.Pool | pg.PoolClient, region
       corpsMaxOctets: Number(x.corps_max_octets),
       debitParMinute: x.debit_par_minute,
       actif: x.actif,
+      ...(x.hote_amont !== null ? { hoteAmont: x.hote_amont } : {}),
     })),
     derogations: d.rows.map((x) => ({
       nom: x.nom,

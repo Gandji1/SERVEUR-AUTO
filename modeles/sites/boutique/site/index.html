@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Boutique Exemple - catalogue</title>
+    <meta name="description" content="Boutique simple : catalogue et panier." />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="style.css" />
+    <script src="boutique.js" type="module"></script>
+  </head>
+  <body>
+    <header class="entete">
+      <div class="conteneur">
+        <a class="marque" href="index.html"><img src="favicon.svg" alt="" width="28" height="28" />Boutique Exemple</a>
+        <nav aria-label="Navigation principale">
+          <a href="index.html" aria-current="page">Catalogue</a><a href="panier.html">Panier</a>
+        </nav>
+      </div>
+    </header>
+    <main>
+      <section class="heros">
+        <div class="conteneur">
+          <h1>Une petite boutique, simple et rapide</h1>
+          <p>
+            Le catalogue se modifie dans le fichier catalogue.json : nom, description, prix et image de chaque produit.
+          </p>
+        </div>
+      </section>
+      <section class="conteneur">
+        <h2>Catalogue</h2>
+        <div id="produits" class="grille"></div>
+        <noscript><p>Le panier demande JavaScript ; sans lui, écrivez-nous pour commander.</p></noscript>
+      </section>
+    </main>
+    <footer class="pied">
+      <div class="conteneur">
+        <p>
+          &copy; Boutique Exemple. Site hébergé sur l'infrastructure souveraine : aucune ressource externe n'est
+          chargée.
+        </p>
+      </div>
+    </footer>
+  </body>
+</html>
