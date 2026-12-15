@@ -50,7 +50,7 @@ export function requeteComplete(
   ip: string,
   nom: string,
   racine: string,
-  o: { methode?: string; chemin?: string; corps?: string },
+  o: { methode?: string; chemin?: string; corps?: string; typeCorps?: string },
 ): Promise<{ statut: number; corps: string; entetes: Record<string, string | string[] | undefined> }> {
   return new Promise((resolve, reject) => {
     let vu: { statut: number; corps: string; entetes: Record<string, string | string[] | undefined> } | null = null;
@@ -61,7 +61,11 @@ export function requeteComplete(
         servername: nom,
         path: o.chemin ?? '/',
         method: o.methode ?? 'GET',
-        headers: { host: nom, 'user-agent': 'banc-essai/1.0' },
+        headers: {
+          host: nom,
+          'user-agent': 'banc-essai/1.0',
+          ...(o.corps ? { 'content-type': o.typeCorps ?? 'application/json' } : {}),
+        },
         ca: racine,
         agent: false,
         timeout: 30_000,
