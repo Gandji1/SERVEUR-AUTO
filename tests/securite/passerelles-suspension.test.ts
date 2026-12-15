@@ -106,7 +106,8 @@ describe('ADM-08 — page d’information d’un locataire suspendu', () => {
     let suspendu = false;
     const appliquees: string[] = [];
     const porte: PortePasserelle = {
-      lire: () => Promise.resolve({ routes: [route({ suspendu })], derogations: [] }),
+      lire: () =>
+        Promise.resolve({ routes: [route({ suspendu })], derogations: [], extensionsAlignees: new Set<string>() }),
       appliquer: (c) => {
         appliquees.push(c);
         return Promise.resolve(0);

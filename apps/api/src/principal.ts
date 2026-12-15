@@ -28,6 +28,8 @@ import { isIP } from 'node:net';
  *                              obligatoires en prod)
  *   SOUVERAIN_DNS_CONFIG       fichier JSON des zones (modèle infra/dns/service-dns.exemple.json) : active la
  *                              réconciliation registre → PowerDNS (T2-02 ; obligatoire en prod)
+ *   SOUVERAIN_PASSERELLES_CONFIG  fichier JSON des passerelles HTTPS par région (cibles d'exécution, autorité ACME) :
+ *                              active le planificateur SEC-10/PKI-07 (régénération et application sans action humaine)
  */
 import { randomBytes, type KeyObject } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -61,6 +63,8 @@ import { politiqueSortie } from './http/sortie.js';
 import { executantsNoeuds, reconcilierNoeuds, SIGNAL_S, type PorteGrappe } from './domaine/noeuds.js';
 import { grappeKubernetes } from './infra/grappe-k8s.js';
 import { powerDns } from './infra/powerdns.js';
+import { passerellesDeLEnvironnement, portePasserelle } from './infra/passerelle-porte.js';
+import { demarrerPlanificateurPasserelles } from './domaine/passerelles.js';
 import {
   demarrerReconciliationDns,
   surveillerSeries,
@@ -558,6 +562,15 @@ export async function demarrer(
     dns === undefined || zonesDns === undefined
       ? (): Promise<void> => Promise.resolve()
       : demarrerReconciliationDns(pool, dns, zonesDns, (m, champs) => config.journal?.('alerte', m, champs));
+  // SEC-10, PKI-07 : le planificateur des passerelles relit le registre toutes les 30 s ; un changement du registre
+  // (route, site désactivé, dérogation) ou l'échéance J+14 régénère et applique la configuration, sans action humaine.
+  const arretsPasserelles = passerellesDeLEnvironnement(env).map((r) =>
+    demarrerPlanificateurPasserelles(
+      portePasserelle({ pool, region: r.region, cibles: r.cibles }),
+      () => r.options,
+      (m, champs) => config.journal?.('alerte', m, { region: r.region, ...champs }),
+    ),
+  );
   const executants = grappe === undefined ? EXECUTANTS : { ...EXECUTANTS, ...executantsNoeuds() };
   const arreterExecutant = demarrerExecutant(pool, executants, (e: unknown) => {
     config.journal?.('alerte', 'exécutant des tâches en échec', { nom: e instanceof Error ? e.name : '' });
@@ -604,6 +617,7 @@ export async function demarrer(
       await arreterExecutant();
       await arreterPublieur();
       await arreterDns();
+      await Promise.all(arretsPasserelles.map((a) => a()));
       await serveur.fermer();
       valkey?.disconnect();
       abonne?.disconnect();
