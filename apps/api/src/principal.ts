@@ -80,6 +80,7 @@ import { registreHttp } from './infra/registre-oci.js';
 import { executantsApplications, nomsHebergesParApplication, type Moteur } from './domaine/applications.js';
 import { analyseOsvHorsLigne, sbomSyft } from './domaine/construction.js';
 import { lireModeleEspace } from './domaine/deploiement.js';
+import { mediasDeLEnvironnement } from './infra/medias-env.js';
 import { powerDns } from './infra/powerdns.js';
 import { passerellesDeLEnvironnement, portePasserelle } from './infra/passerelle-porte.js';
 import { demarrerPlanificateurPasserelles } from './domaine/passerelles.js';
@@ -544,11 +545,14 @@ export async function demarrer(
   const grappe = grappeDeLEnvironnement(env);
   const clesConfiguration = clesConfigurationDeLEnvironnement(env, profil);
   const moteur = moteurDeLEnvironnement(env, profil, pool);
+  // T2-08 : routes de médias (stockage Garage, clamd) ; absentes, elles répondent 503 ; la purge démarre avec le serveur.
+  const medias = mediasDeLEnvironnement(env, pool);
   const config: ConfigApi = {
     profil,
     pool,
     ...(grappe !== undefined ? { grappe } : {}),
     ...(moteur !== undefined ? { moteur } : {}),
+    ...(medias !== undefined ? { medias } : {}),
     ...(clesConfiguration !== undefined ? { clesConfiguration } : {}),
     ...configurationIdentite(env),
     ...(valkey !== undefined && abonne !== undefined ? { valkey, abonneValkey: abonne } : {}),

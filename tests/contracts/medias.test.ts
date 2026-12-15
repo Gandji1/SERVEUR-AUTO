@@ -29,6 +29,15 @@ const limites = (p: Partial<Limites> = {}): Limites => ({
 const JPEG = [0xff, 0xd8, 0xff, 0xe0];
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
+/** En-tête PE minimal réel : « MZ », e_lfanew (0x3C) = 0x80, signature « PE\0\0 » à cet offset. */
+const vraiPe = (): Uint8Array => {
+  const u = new Uint8Array(0x100);
+  u.set([0x4d, 0x5a, 0x90, 0x00]);
+  u[0x3c] = 0x80;
+  u.set([0x50, 0x45, 0x00, 0x00], 0x80);
+  return u;
+};
+
 describe('DAT-11 — type réel, jamais le type déclaré', () => {
   it('DAT-11 : le type est lu dans les octets ; les types admis sont reconnus', () => {
     expect(typeReel(o(...JPEG))).toBe('image/jpeg');
@@ -44,7 +53,7 @@ describe('DAT-11 — type réel, jamais le type déclaré', () => {
   it('DAT-11 : un exécutable est refusé quel que soit le type qu’il déclare', () => {
     const cas: [string, number[]][] = [
       ['ELF', [0x7f, 0x45, 0x4c, 0x46, 0x02]],
-      ['PE', [0x4d, 0x5a, 0x90, 0x00]],
+      ['PE', Array.from(vraiPe())],
       ['Mach-O', [0xcf, 0xfa, 0xed, 0xfe]],
       ['script', [0x23, 0x21, 0x2f, 0x62, 0x69, 0x6e]],
       ['archive Java', [0x50, 0x4b, 0x03, 0x04]],
@@ -55,6 +64,22 @@ describe('DAT-11 — type réel, jamais le type déclaré', () => {
       const r = controlerEnvoi(o(...octets), 'image/png', limites());
       expect(r, nom).toEqual({ refus: { code: 'TYPE_EXECUTABLE', format: nom } });
     }
+  });
+
+  it('DAT-11 : « MZ » seul n’est pas un exécutable (texte « MZ-100 manuel »), un vrai PE l’est', () => {
+    const texte = new TextEncoder().encode('MZ-100 manuel de l’utilisateur');
+    expect(executable(texte)).toBeNull();
+    expect(typeReel(texte)).toBe('text/plain');
+    expect(controlerEnvoi(texte, 'text/plain', limites())).toEqual({ type: 'text/plain' });
+    // « MZ » suivi d'un e_lfanew qui ne désigne pas « PE\0\0 » : pas un PE.
+    const faux = vraiPe();
+    faux.fill(0, 0x80, 0x84);
+    expect(executable(faux)).toBeNull();
+    // e_lfanew hors du tampon : pas un PE, et pas d'erreur.
+    const dehors = vraiPe();
+    dehors[0x3f] = 0xff;
+    expect(executable(dehors)).toBeNull();
+    expect(executable(vraiPe())).toBe('PE');
   });
 
   it('DAT-11 : un type déclaré qui ne correspond pas au type réel est refusé', () => {

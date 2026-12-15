@@ -23,7 +23,7 @@
  * `purgerReservationsAbandonnees` la libère et vide sa quarantaine (tour périodique `demarrerPurgeReservations`).
  */
 import { type AnalyseurAntivirus } from './antivirus.js';
-import { deposerMedia, type DepotObjets, type RefusDepot } from './depot-medias.js';
+import { preparerDepot, type DepotObjets, type RefusDepot } from './depot-medias.js';
 import { type Limites, type RefusEnvoi, type TypeMedia } from './medias.js';
 import { urlPresignee, type CleS3 } from './urls-presignees.js';
 import { ECHEANCE_RESERVATION_MS, type Plafonds, type RegistreUsage } from '../donnees/usage-stockage.js';
@@ -31,6 +31,15 @@ import { ECHEANCE_RESERVATION_MS, type Plafonds, type RegistreUsage } from '../d
 export const PREFIXE_QUARANTAINE = 'q/';
 /** Clé de quarantaine d'une réservation : dérivée de la réservation seule, jamais fournie par un appelant. */
 export const cleQuarantaineDe = (reservation: string): string => `${PREFIXE_QUARANTAINE}${reservation}`;
+
+/**
+ * Préfixe de PUBLICATION, dans la zone servie : l'objet contrôlé y est écrit AVANT la confirmation du quota, puis
+ * copié à sa clé servie APRÈS elle. La clé servie n'est ainsi jamais écrasée (ni, a fortiori, supprimée) par une
+ * promotion qui perd la course contre une purge ou une promotion concurrente. Aucune clé d'objet de l'application
+ * ne peut commencer par ce préfixe (`cleObjetValide`) : il n'est jamais servi.
+ */
+export const PREFIXE_PUBLICATION = '_publication/';
+export const clePublicationDe = (reservation: string): string => `${PREFIXE_PUBLICATION}${reservation}`;
 
 /** Plus petite partie d'un envoi fractionné (S3) : toutes sauf la dernière. */
 export const TAILLE_PARTIE_MIN = 5 * 1024 * 1024;
@@ -119,7 +128,9 @@ export type RefusDemande =
  */
 export function cleObjetValide(cle: string): boolean {
   return (
-    /^[A-Za-z0-9._~/-]{1,1000}$/.test(cle) && cle.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..')
+    !cle.startsWith(PREFIXE_PUBLICATION) &&
+    /^[A-Za-z0-9._~/-]{1,1000}$/.test(cle) &&
+    cle.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..')
   );
 }
 
@@ -216,17 +227,22 @@ export async function demanderEnvoi(d: DemandeEnvoi): Promise<EnvoiAutorise | { 
     reservation: r.reservation,
     cleQuarantaine: cleQ,
     typeDeclare: type,
-    url: urlPresignee({
-      base: a.base,
-      compartiment: a.compartimentQuarantaine,
-      cle: cleQ,
-      region: a.region,
-      acces: a.cleQuarantaine,
-      ...(a.expireS ? { expireS: a.expireS } : {}),
-      methode: 'PUT',
-      entetes: { 'content-type': type, 'content-length': String(d.taille) },
-    }),
+    url: urlEnvoiUnique(a, r.reservation, type, d.taille),
   };
+}
+
+/** URL PUT de l'envoi en une fois d'une réservation (content-type et content-length signés) : rejouable depuis la réservation. */
+export function urlEnvoiUnique(acces: AccesPresigne, reservation: string, type: string, taille: number): string {
+  return urlPresignee({
+    base: acces.base,
+    compartiment: acces.compartimentQuarantaine,
+    cle: cleQuarantaineDe(reservation),
+    region: acces.region,
+    acces: acces.cleQuarantaine,
+    ...(acces.expireS ? { expireS: acces.expireS } : {}),
+    methode: 'PUT',
+    entetes: { 'content-type': type, 'content-length': String(taille) },
+  });
 }
 
 export interface DemandePromotion {
@@ -275,13 +291,16 @@ export async function promouvoir(d: DemandePromotion): Promise<ResultatPromotion
       ? { type: type as TypeMedia, chiffre: res.chiffre }
       : { refus: { code: 'TYPE_INCONNU' } };
   // Réservation déjà confirmée : rien à refaire. Un dépôt rejoué en quarantaine (URL PUT encore valable) est
-  // ignoré et effacé ; l'objet servi et le quota ne sont jamais touchés.
+  // ignoré et effacé ; le quota n'est jamais touché. Seule une publication restée en attente (arrêt entre la
+  // confirmation et l'écriture de la clé servie) s'achève ici, depuis l'objet déjà contrôlé.
   if (res.etat === 'CONFIRMEE') {
     await d.quarantaine.supprimer(cleQ);
+    await publier(d, res);
     return dejaConfirmee();
   }
   if (res.etat === 'LIBEREE') {
     await d.quarantaine.supprimer(cleQ);
+    await d.servi.supprimer(clePublicationDe(res.id)).catch(() => undefined);
     return { refus: { code: 'RESERVATION_CLOSE' } };
   }
   const echec = async (
@@ -319,8 +338,7 @@ export async function promouvoir(d: DemandePromotion): Promise<ResultatPromotion
     if (!d.cleDonnees) return echec({ code: 'CLE_ABSENTE' }); // jamais de sensible écrit en clair
     cleChiffrement = await d.cleDonnees(res.locataire);
   }
-  const r = await deposerMedia({
-    depot: d.servi,
+  const r = await preparerDepot({
     analyseur: d.analyseur,
     cle,
     octets,
@@ -329,19 +347,49 @@ export async function promouvoir(d: DemandePromotion): Promise<ResultatPromotion
     ...(cleChiffrement ? { cleChiffrement } : {}),
   });
   if ('refus' in r) return echec(r.refus);
+  // 1. L'objet contrôlé est écrit en PUBLICATION (clé non servie) : la clé servie n'est pas encore touchée.
+  const cleP = clePublicationDe(res.id);
+  await d.servi.deposer(cleP, r.aEcrire, r.type);
+  // 2. Confirmation du quota (libère, dans la même transaction, l'objet précédent de cette clé).
   if (!(await d.registre.confirmer(res.id, octets.length, r.chiffre))) {
-    // Perdue : la réservation a été confirmée entre-temps (promotion concurrente) ou close (purge). Dans le
-    // premier cas l'objet servi est celui de la réservation confirmée : il n'est JAMAIS supprimé.
+    // Perdue : la réservation a été confirmée entre-temps (promotion concurrente) ou close (purge). Dans tous
+    // les cas la clé servie n'est JAMAIS supprimée : elle porte peut-être un objet confirmé (celui d'une autre
+    // réservation). Seuls la quarantaine et la publication de CETTE réservation sont effacés.
     const apres = await d.registre.lire(res.id);
     await d.quarantaine.supprimer(cleQ);
-    if (apres?.etat === 'CONFIRMEE') return { type: r.type, chiffre: apres.chiffre };
-    await d.servi.supprimer(cle);
+    if (apres?.etat === 'CONFIRMEE') {
+      await publier(d, apres); // la promotion concurrente a peut-être été interrompue : on achève sa publication
+      return { type: r.type, chiffre: apres.chiffre };
+    }
+    await d.servi.supprimer(cleP);
     return { refus: { code: 'RESERVATION_CLOSE' } };
   }
+  // 3. Publication : la clé servie reçoit l'objet confirmé, puis la publication est effacée.
+  await publier(d, res);
   await d.quarantaine.supprimer(cleQ);
   trace({ evenement: 'ENVOI_PROMU', reservation: res.id, cle });
-  return r;
+  return { type: r.type, chiffre: r.chiffre };
 }
+
+/**
+ * Copie l'objet contrôlé (zone de publication) vers sa clé servie, puis efface la publication. Idempotent : sans
+ * publication en attente, rien à faire. N'écrit que si la réservation est encore la dernière confirmée de la clé
+ * (une confirmation plus récente a remplacé cet objet : sa publication est périmée et simplement effacée).
+ */
+async function publier(
+  d: Pick<DemandePromotion, 'registre' | 'servi'>,
+  res: { id: string; locataire: string; application: string; cle: string; type: string | null },
+): Promise<void> {
+  const cleP = clePublicationDe(res.id);
+  const octets = await d.servi.lire(cleP);
+  if (octets === null) return;
+  const courante = await d.registre.lireConfirmee(res.locataire, res.application, res.cle);
+  if (courante?.id === res.id && res.type !== null && TYPES.has(res.type))
+    await d.servi.deposer(res.cle, octets, res.type);
+  await d.servi.supprimer(cleP);
+}
+
+type DepotsParApplication = (r: { locataire: string; application: string }) => DepotQuarantaine;
 
 /**
  * Purge des réservations ABANDONNÉES (jamais promues, échéance passée) : le quota est rendu et la quarantaine
@@ -352,13 +400,15 @@ export async function purgerReservationsAbandonnees(
   quarantaine: (r: { locataire: string; application: string }) => DepotQuarantaine,
   maintenant: Date,
   journal?: (e: Evenement) => void,
+  servi?: DepotsParApplication,
 ): Promise<{ readonly reservation: string; readonly cle: string }[]> {
   const purgees = await registre.purgerExpirees(maintenant);
   for (const p of purgees) {
-    // Un objet resté en quarantaine ne sera jamais servi ; son effacement échoué se rattrape par la règle de cycle de vie.
-    await quarantaine(p)
-      .supprimer(cleQuarantaineDe(p.id))
-      .catch(() => undefined);
+    // Un objet resté en quarantaine ne sera jamais servi ; son effacement échoué (ou un dépôt introuvable : application
+    // non provisionnée) se rattrape par la règle de cycle de vie et ne bloque pas les autres réservations du tour.
+    await (async () => quarantaine(p).supprimer(cleQuarantaineDe(p.id)))().catch(() => undefined);
+    // Publication laissée par une promotion interrompue avant sa confirmation : jamais servie, effacée aussi.
+    if (servi !== undefined) await (async () => servi(p).supprimer(clePublicationDe(p.id)))().catch(() => undefined);
     journal?.({ evenement: 'ENVOI_ABANDONNE', reservation: p.id, cle: p.cle, motif: 'ECHEANCE' });
   }
   return purgees.map((p) => ({ reservation: p.id, cle: p.cle }));
@@ -373,9 +423,10 @@ export async function tourPurgeReservations(
   quarantaine: (r: { locataire: string; application: string }) => DepotQuarantaine,
   horloge: () => Date,
   alerter: (message: string, champs: Record<string, unknown>) => void,
+  servi?: DepotsParApplication,
 ): Promise<number | null> {
   try {
-    const n = (await purgerReservationsAbandonnees(registre, quarantaine, horloge())).length;
+    const n = (await purgerReservationsAbandonnees(registre, quarantaine, horloge(), undefined, servi)).length;
     if (n > 0) alerter('stockage : réservations abandonnées purgées', { nombre: n });
     return n;
   } catch (e) {
@@ -391,10 +442,11 @@ export function demarrerPurgeReservations(
   alerter: (message: string, champs: Record<string, unknown>) => void,
   horloge: () => Date = () => new Date(),
   intervalleMs = 60_000,
+  servi?: DepotsParApplication,
 ): () => Promise<void> {
   let enCours: Promise<unknown> = Promise.resolve();
   const minuterie = setInterval(() => {
-    enCours = enCours.then(() => tourPurgeReservations(registre, quarantaine, horloge, alerter));
+    enCours = enCours.then(() => tourPurgeReservations(registre, quarantaine, horloge, alerter, servi));
   }, intervalleMs);
   minuterie.unref();
   return async () => {

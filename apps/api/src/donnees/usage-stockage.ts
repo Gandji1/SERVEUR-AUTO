@@ -37,6 +37,8 @@ export interface Reservation {
   readonly type: string | null;
   readonly etat: EtatReservation;
   readonly chiffre: boolean;
+  /** Identifiant du seul envoi fractionné autorisé pour cette réservation (`null` : aucun lié). */
+  readonly uploadId: string | null;
 }
 
 export interface ReservationPurgee {
@@ -59,8 +61,18 @@ export interface RegistreUsage {
   lire(reservation: string): Promise<Reservation | null>;
   /** Dernière réservation CONFIRMEE (objet servi) de cette clé pour ce locataire et cette application. */
   lireConfirmee(locataire: string, application: string, cle: string): Promise<Reservation | null>;
-  /** Remplace la réservation par la taille réelle (<= réservée). `false` si elle n'est plus ouverte. */
+  /**
+   * Remplace la réservation par la taille réelle (<= réservée). `false` si elle n'est plus ouverte. Dans la MÊME
+   * transaction, les réservations CONFIRMEE précédentes de la même clé (même locataire, même application) sont
+   * libérées et leurs octets rendus : l'objet qu'elles comptaient est remplacé par celui-ci, l'usage compté reste
+   * égal aux octets servis (jamais deux fois la même clé).
+   */
   confirmer(reservation: string, octetsReels: number, chiffre?: boolean): Promise<boolean>;
+  /**
+   * Lie l'identifiant d'envoi fractionné de la réservation (RESERVEE seulement) : le PREMIER appel le fixe, les
+   * suivants rendent l'identifiant déjà lié. `null` si la réservation n'est pas ouverte.
+   */
+  lierUpload(reservation: string, uploadId: string): Promise<string | null>;
   /**
    * Rend les octets d'une réservation ABANDONNÉE (état RESERVEE). Une réservation CONFIRMEE désigne un objet servi :
    * son quota n'est rendu que si `objetSupprime` atteste que l'objet a réellement été supprimé. Idempotent.
@@ -154,8 +166,9 @@ export class RegistreUsagePg implements RegistreUsage {
       type_declare: string | null;
       etat: EtatReservation;
       chiffre: boolean;
+      upload_id: string | null;
     }>(
-      `SELECT id, organisation_id, application, cle, octets, type_declare, etat, chiffre
+      `SELECT id, organisation_id, application, cle, octets, type_declare, etat, chiffre, upload_id
        FROM reservations_stockage ${filtre}`,
       valeurs,
     );
@@ -170,17 +183,40 @@ export class RegistreUsagePg implements RegistreUsage {
       type: l.type_declare,
       etat: l.etat,
       chiffre: l.chiffre,
+      uploadId: l.upload_id,
     };
+  }
+
+  async lierUpload(reservation: string, uploadId: string): Promise<string | null> {
+    if (!UUID.test(reservation)) return null;
+    const r = await this.pool.query<{ upload_id: string }>(
+      `UPDATE reservations_stockage SET upload_id = COALESCE(upload_id, $2)
+       WHERE id = $1 AND etat = 'RESERVEE' RETURNING upload_id`,
+      [reservation, uploadId],
+    );
+    return r.rows[0]?.upload_id ?? null;
   }
 
   confirmer(reservation: string, octetsReels: number, chiffre = false): Promise<boolean> {
     return transaction(this.pool, async (c) => {
-      const r = await c.query(
+      const r = await c.query<{ organisation_id: string; application: string; cle: string }>(
         `UPDATE reservations_stockage SET etat = 'CONFIRMEE', octets = $2, chiffre = $3
-         WHERE id = $1 AND etat = 'RESERVEE' AND $2 > 0 AND $2 <= octets`,
+         WHERE id = $1 AND etat = 'RESERVEE' AND $2 > 0 AND $2 <= octets
+         RETURNING organisation_id, application, cle`,
         [reservation, octetsReels, chiffre],
       );
-      return r.rowCount === 1;
+      const n = r.rows[0];
+      if (!n) return false;
+      // L'objet confirmé REMPLACE celui des réservations CONFIRMEE précédentes de la même clé : leurs octets sont
+      // rendus dans cette transaction (sinon 1000 octets servis se compteraient 2000).
+      const anciennes = await c.query<{ organisation_id: string; application: string; octets: string }>(
+        `UPDATE reservations_stockage SET etat = 'LIBEREE'
+         WHERE organisation_id = $1 AND application = $2 AND cle = $3 AND etat = 'CONFIRMEE' AND id <> $4
+         RETURNING organisation_id, application, octets`,
+        [n.organisation_id, n.application, n.cle, reservation],
+      );
+      for (const a of anciennes.rows) await this.rendre(c, a);
+      return true;
     });
   }
 

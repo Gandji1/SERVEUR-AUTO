@@ -376,7 +376,8 @@ paths:
       description: >-
         DAT-10, DAT-11, DAT-12 — réserve le quota (usage tenu par le serveur) et délivre une URL présignée de
         courte durée vers la QUARANTAINE ; le client dépose directement sur le stockage, puis demande la promotion.
-        La clé, le type et la taille sont liés à la réservation.
+        La clé, le type et la taille sont liés à la réservation. Rejouée avec la même Idempotency-Key, la demande rend
+        la MÊME réservation (le quota n'est pas compté deux fois) et signe de nouveau les URL tant qu'elle est ouverte.
       parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
       requestBody:
         required: true
@@ -407,9 +408,13 @@ paths:
                   url: { type: string, description: PUT unique (absent si fractionné). }
                   fractionne:
                     type: object
-                    required: [ouverture, taillePartie, nombreParties]
+                    required: [taillePartie, nombreParties]
                     properties:
-                      ouverture: { type: string }
+                      ouverture:
+                        {
+                          type: string,
+                          description: URL d'ouverture de l'envoi (absente si la réservation n'est plus ouverte).,
+                        }
                       taillePartie: { type: integer }
                       nombreParties: { type: integer }
         '404': { $ref: '#/components/responses/Probleme' }
@@ -430,7 +435,9 @@ paths:
       operationId: signerPartieMedia
       description: >-
         DAT-10, DAT-12 — URL de la partie `numero`, de la taille EXACTE imposée par le découpage de la réservation ;
-        hors bornes, aucune URL n'est signée.
+        hors bornes, aucune URL n'est signée. Une réservation n'admet QU'UN envoi fractionné : le premier identifiant
+        présenté lui est lié, tout autre identifiant est refusé (422 PART_REFUSED) ; N envois ouverts ne multiplient
+        donc pas la taille réservée.
       parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
       requestBody:
         required: true
@@ -441,7 +448,7 @@ paths:
               additionalProperties: false
               required: [identifiant, numero, taille]
               properties:
-                identifiant: { type: string, minLength: 1, maxLength: 512 }
+                identifiant: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9._~-]+$' }
                 numero: { type: integer, minimum: 1, maximum: 10000 }
                 taille: { type: integer, minimum: 1 }
       responses:
@@ -478,7 +485,7 @@ paths:
               additionalProperties: false
               required: [identifiant]
               properties:
-                identifiant: { type: string, minLength: 1, maxLength: 512 }
+                identifiant: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9._~-]+$' }
       responses:
         '200':
           description: URL d'achèvement

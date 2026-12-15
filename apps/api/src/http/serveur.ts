@@ -53,6 +53,7 @@ import {
   demanderEnvoi,
   demarrerPurgeReservations,
   promouvoir,
+  urlEnvoiUnique,
   urlsFractionnees,
   type ConfigMedias,
 } from '../domaine/envoi-presigne.js';
@@ -1810,7 +1811,7 @@ class ControleurNoeuds {
  * URL présignée (corps hors API), l'API réserve le quota, contrôle et promeut l'objet, puis le sert. Droits : portées
  * `applications:ecrire` (envoi, promotion) et `applications:lire` (service) ; mêmes limites de débit et même
  * cloisonnement par organisation que les autres routes. Une demande d'envoi rejouée avec la même Idempotency-Key
- * crée une nouvelle réservation (l'URL présignée n'est pas conservée) ; les réservations abandonnées sont purgées.
+ * rend la même réservation (URL re-signées, jamais conservées) ; les réservations abandonnées sont purgées.
  */
 @Controller('api/v1')
 class ControleurMedias {
@@ -1854,43 +1855,61 @@ class ControleurMedias {
     const a = await this.application(req, id);
     const maintenant = (this.config.horloge ?? (() => new Date()))();
     const echeanceMs = m.echeanceMs ?? 3_600_000;
-    const e = await demanderEnvoi({
-      registre: m.registre,
-      acces: m.portes(a).acces,
-      ...a,
-      cle: n.cle,
-      typeDeclare: n.type,
-      taille: n.taille,
-      fichierOctets: m.fichierOctets,
-      plafonds: m.plafonds,
-      ...(n.fractionne === true ? { fractionne: true } : {}),
-      maintenant,
-      echeanceMs,
+    const acces = m.portes(a).acces;
+    // Idempotency-Key honorée : un rejeu rend la MÊME réservation (le quota n'est pas compté deux fois). La réponse
+    // conservée (24 h) ne contient AUCUNE URL présignée (elle serait masquée, ADM-12) : les URL sont re-signées
+    // depuis la réservation, tant qu'elle est ouverte.
+    const r = await idempotent(this.config, req, 'demanderEnvoiMedia', corps, async () => {
+      const e = await demanderEnvoi({
+        registre: m.registre,
+        acces,
+        ...a,
+        cle: n.cle,
+        typeDeclare: n.type,
+        taille: n.taille,
+        fichierOctets: m.fichierOctets,
+        plafonds: m.plafonds,
+        ...(n.fractionne === true ? { fractionne: true } : {}),
+        maintenant,
+        echeanceMs,
+      });
+      if ('refus' in e) {
+        const c = e.refus.code;
+        const statut =
+          c === 'FICHIER_TROP_GRAND' ? 413 : c === 'QUOTA_APPLICATION' || c === 'QUOTA_LOCATAIRE' ? 507 : 422;
+        throw new ErreurMetier(
+          c === 'QUOTA_APPLICATION' || c === 'QUOTA_LOCATAIRE' ? 'STORAGE_QUOTA_EXCEEDED' : 'MEDIA_REFUSED',
+          statut,
+          'envoi refusé',
+          [{ chemin: '/', code: c }],
+        );
+      }
+      return {
+        statut: 201,
+        reponse: {
+          reservation: e.reservation,
+          type: e.typeDeclare,
+          taille: n.taille,
+          expireLe: horodatage(new Date(maintenant.getTime() + echeanceMs)),
+          ...(e.fractionne !== undefined
+            ? { fractionne: { taillePartie: e.fractionne.plan.taillePartie, nombreParties: e.fractionne.plan.nombre } }
+            : {}),
+        },
+      };
     });
-    if ('refus' in e) {
-      const c = e.refus.code;
-      const statut =
-        c === 'FICHIER_TROP_GRAND' ? 413 : c === 'QUOTA_APPLICATION' || c === 'QUOTA_LOCATAIRE' ? 507 : 422;
-      throw new ErreurMetier(
-        c === 'QUOTA_APPLICATION' || c === 'QUOTA_LOCATAIRE' ? 'STORAGE_QUOTA_EXCEEDED' : 'MEDIA_REFUSED',
-        statut,
-        'envoi refusé',
-        [{ chemin: '/', code: c }],
-      );
-    }
-    void rep.code(201);
+    const res = await m.registre.lire(r.reponse.reservation);
+    void rep.code(r.statut);
+    if (r.rejoue) void rep.header('idempotent-replayed', 'true');
+    if (res?.etat !== 'RESERVEE' || res.type === null) return r.reponse;
+    const fractionne = r.reponse.fractionne;
     return {
-      reservation: e.reservation,
-      type: e.typeDeclare,
-      taille: n.taille,
-      expireLe: horodatage(new Date(maintenant.getTime() + echeanceMs)),
-      ...(e.url !== undefined ? { url: e.url } : {}),
-      ...(e.fractionne !== undefined
+      ...r.reponse,
+      ...(fractionne === undefined ? { url: urlEnvoiUnique(acces, res.id, res.type, res.octets) } : {}),
+      ...(fractionne !== undefined
         ? {
             fractionne: {
-              ouverture: e.fractionne.ouverture,
-              taillePartie: e.fractionne.plan.taillePartie,
-              nombreParties: e.fractionne.plan.nombre,
+              ...fractionne,
+              ouverture: urlsFractionnees(acces, res.id, res.type, res.octets).ouverture,
             },
           }
         : {}),
@@ -1917,6 +1936,10 @@ class ControleurMedias {
       res.type === null
     )
       throw new ErreurMetier('NOT_FOUND', 404, 'ressource introuvable');
+    // DAT-12 : UN SEUL envoi fractionné par réservation. Le premier identifiant présenté lui est lié ; tout autre
+    // est refusé, sinon N envois ouverts multiplient la taille réservée par N.
+    if ((await m.registre.lierUpload(res.id, n.identifiant)) !== n.identifiant)
+      throw new ErreurMetier('PART_REFUSED', 422, 'un seul envoi fractionné par réservation');
     try {
       return {
         url: urlsFractionnees(m.portes(a).acces, res.id, res.type, res.octets).partie(
@@ -1952,6 +1975,8 @@ class ControleurMedias {
       res.type === null
     )
       throw new ErreurMetier('NOT_FOUND', 404, 'ressource introuvable');
+    if (res.uploadId !== n.identifiant)
+      throw new ErreurMetier('PART_REFUSED', 422, 'cet envoi fractionné n’est pas celui de la réservation');
     return { url: urlsFractionnees(m.portes(a).acces, res.id, res.type, res.octets).achevement(n.identifiant) };
   }
 
@@ -2161,6 +2186,7 @@ export async function creerServeur(config: ConfigApi): Promise<Serveur> {
           (message, champs) => config.journal?.('alerte', message, champs),
           horloge,
           medias.purgeMs,
+          (r) => medias.portes(r).servi,
         );
   return {
     app,

@@ -32,9 +32,16 @@ export interface DemandeDepot {
   readonly cleChiffrement?: Uint8Array;
 }
 
-export async function deposerMedia(
-  d: DemandeDepot,
-): Promise<{ readonly type: TypeMedia; readonly chiffre: boolean } | { readonly refus: RefusDepot }> {
+/**
+ * Contrôles puis préparation, SANS écriture : rend les octets à écrire (chiffrés si sensible) et le type retenu.
+ * Le chiffrement lie les octets à la clé d'objet `cle` (données authentifiées) : ils ne se déchiffrent qu'à cette clé.
+ * Séparée de l'écriture pour que `promouvoir` n'écrive la clé servie qu'après confirmation du quota.
+ */
+export async function preparerDepot(
+  d: Omit<DemandeDepot, 'depot'>,
+): Promise<
+  { readonly type: TypeMedia; readonly chiffre: boolean; readonly aEcrire: Uint8Array } | { readonly refus: RefusDepot }
+> {
   const c = controlerEnvoi(d.octets, d.typeDeclare, d.limites);
   if ('refus' in c) return c;
   const a = await analyserOuRefuser(d.analyseur, d.octets);
@@ -42,8 +49,17 @@ export async function deposerMedia(
   if (a.etat === 'indisponible') return { refus: { code: 'ANALYSE_INDISPONIBLE', raison: a.raison } };
   const chiffre = d.cleChiffrement !== undefined;
   const aEcrire = d.cleChiffrement ? chiffrerObjet(d.octets, d.cleChiffrement, d.cle) : d.octets;
-  await d.depot.deposer(d.cle, aEcrire, c.type);
-  return { type: c.type, chiffre };
+  return { type: c.type, chiffre, aEcrire };
+}
+
+export async function deposerMedia(
+  d: DemandeDepot,
+): Promise<{ readonly type: TypeMedia; readonly chiffre: boolean } | { readonly refus: RefusDepot }> {
+  const { depot, ...reste } = d;
+  const p = await preparerDepot(reste);
+  if ('refus' in p) return p;
+  await depot.deposer(d.cle, p.aEcrire, p.type);
+  return { type: p.type, chiffre: p.chiffre };
 }
 
 /** Relecture d'un objet ; déchiffré si une clé de données est fournie. `null` si l'objet n'existe pas. */

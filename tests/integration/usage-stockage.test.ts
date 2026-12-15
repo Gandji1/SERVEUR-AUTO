@@ -289,6 +289,103 @@ describe('DAT-11 et DAT-12 — promotion liée à la réservation, idempotente, 
     expect(cleQuarantaineDe(recente.reservation)).toBe(recente.cleQuarantaine);
   });
 
+  it('DAT-12 : remplacer une clé déjà CONFIRMÉE ne compte pas le quota deux fois — l’usage compté égale les octets servis', async () => {
+    const t = await locataire();
+    const q = depot();
+    const s = depot();
+    const premier = await envoi(t, 'm/remplace.png', 1000);
+    q.m.set(premier.cleQuarantaine, PNG(1000, 1));
+    await promo(t, premier.reservation, q, s);
+    expect(await usage(t)).toBe(1000);
+    const second = await envoi(t, 'm/remplace.png', 1000);
+    q.m.set(second.cleQuarantaine, PNG(1000, 2));
+    expect(await promo(t, second.reservation, q, s)).toEqual({ type: 'image/png', chiffre: false });
+    const servis = [...s.m.entries()].filter(([k]) => k === 'm/remplace.png').reduce((a, [, o]) => a + o.length, 0);
+    expect(s.m.get('m/remplace.png')?.[9], 'le nouvel objet n’est pas servi').toBe(2);
+    expect(servis).toBe(1000);
+    expect(await usage(t), 'usage compté ≠ octets servis (quota doublé)').toBe(servis);
+    expect((await registre.lire(premier.reservation))?.etat).toBe('LIBEREE');
+    expect((await registre.lireConfirmee(t, 'app', 'm/remplace.png'))?.id).toBe(second.reservation);
+    // Rejeu de la promotion remplacée : sans effet sur l'objet servi ni sur l'usage.
+    expect(await promo(t, premier.reservation, q, s)).toMatchObject({ refus: { code: 'RESERVATION_CLOSE' } });
+    expect(s.m.get('m/remplace.png')?.[9]).toBe(2);
+    expect(await usage(t)).toBe(1000);
+  });
+
+  it('INV-04 / DAT-12 : une purge qui close la réservation PENDANT l’analyse antivirus ne fait jamais perdre l’objet servi déjà confirmé', async () => {
+    const t = await locataire();
+    const q = depot();
+    const s = depot();
+    const t0 = new Date('2026-12-14T10:00:00Z');
+    // A : objet servi et confirmé de la clé.
+    const a = await envoi(t, 'm/vital.png', 1000);
+    q.m.set(a.cleQuarantaine, PNG(1000, 1));
+    await promo(t, a.reservation, q, s);
+    // B : nouvelle réservation de la même clé, déjà échue au moment de la purge.
+    const b = await envoi(t, 'm/vital.png', 900, { maintenant: t0, echeanceMs: 1000 });
+    q.m.set(b.cleQuarantaine, PNG(900, 2));
+    let purgees = 0;
+    const analyseurPurge = {
+      analyser: async () => {
+        purgees = (await purgerReservationsAbandonnees(registre, () => q, new Date(t0.getTime() + 5000))).length;
+        return { etat: 'sain' as const };
+      },
+    };
+    const r = await promouvoir({
+      registre,
+      quarantaine: q,
+      servi: s,
+      analyseur: analyseurPurge,
+      locataire: t,
+      application: 'app',
+      reservation: b.reservation,
+      fichierOctets: 1_000_000,
+    });
+    expect(purgees, 'la purge n’a pas eu lieu pendant l’analyse').toBe(1);
+    expect(r).toMatchObject({ refus: { code: 'RESERVATION_CLOSE' } });
+    expect(s.m.get('m/vital.png')?.[9], 'l’objet servi confirmé a été écrasé ou supprimé').toBe(1);
+    expect(s.m.get('m/vital.png')).toHaveLength(1000);
+    expect((await registre.lireConfirmee(t, 'app', 'm/vital.png'))?.id).toBe(a.reservation);
+    expect(await usage(t)).toBe(1000);
+    expect([...s.m.keys()], 'objet intermédiaire laissé dans la zone servie').toEqual(['m/vital.png']);
+    expect(q.m.size).toBe(0);
+  });
+
+  it('DAT-12 : un seul envoi fractionné par réservation — le premier identifiant est lié, 5 liaisons concurrentes en laissent exactement un', async () => {
+    const t = await locataire();
+    const e = await envoi(t, 'm/gros.png', 6 * 1024 * 1024, {
+      fractionne: true,
+      fichierOctets: 10 * 1024 * 1024,
+      plafonds: { application: 100 * 1024 * 1024, locataire: 100 * 1024 * 1024 },
+    });
+    const r = await Promise.all(['u1', 'u2', 'u3', 'u4', 'u5'].map((id) => registre.lierUpload(e.reservation, id)));
+    const lie = (await registre.lire(e.reservation))?.uploadId;
+    expect(lie).toMatch(/^u[1-5]$/);
+    expect(r.every((x) => x === lie)).toBe(true);
+    expect(await registre.lierUpload(e.reservation, 'u9')).toBe(lie);
+    expect(await registre.lierUpload('00000000-0000-7000-8000-000000000000', 'u1')).toBeNull();
+  });
+
+  it('DAT-12 : une application non provisionnée (dépôt introuvable) ne bloque pas le nettoyage des autres réservations du tour de purge', async () => {
+    const t = await locataire();
+    const q = depot();
+    const t0 = new Date('2026-12-14T10:00:00Z');
+    const a = await envoi(t, 'm/p1.png', 100, { maintenant: t0, echeanceMs: 1000, application: 'app-inconnue' });
+    const b = await envoi(t, 'm/p2.png', 100, { maintenant: t0, echeanceMs: 1000 });
+    q.m.set(b.cleQuarantaine, PNG(100));
+    const purgees = await purgerReservationsAbandonnees(
+      registre,
+      (r) => {
+        if (r.application === 'app-inconnue') throw new Error('stockage des médias non provisionné');
+        return q;
+      },
+      new Date(t0.getTime() + 5000),
+    );
+    expect(purgees.map((x) => x.reservation).sort()).toEqual([a.reservation, b.reservation].sort());
+    expect(q.m.size, 'la quarantaine de la seconde n’a pas été vidée').toBe(0);
+    expect(await usage(t)).toBe(0);
+  });
+
   it('DAT-12 : le tour de purge ne lève jamais — une panne du registre part en alerte, le tour suivant réessaie', async () => {
     const alertes: string[] = [];
     const casse = Object.create(registre, {

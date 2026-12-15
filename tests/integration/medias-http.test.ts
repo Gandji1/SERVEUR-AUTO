@@ -46,14 +46,16 @@ const depotsDe = (application: string) => {
 };
 
 /** Le registre n'existe qu'une fois le banc monté : la configuration le désigne par délégation. */
-const delegue: RegistreUsage = {
-  reserver: (...a) => registre.reserver(...a),
-  lire: (r) => registre.lire(r),
-  lireConfirmee: (...a) => registre.lireConfirmee(...a),
-  confirmer: (...a) => registre.confirmer(...a),
-  liberer: (...a) => registre.liberer(...a),
-  purgerExpirees: (...a) => registre.purgerExpirees(...a),
-};
+const delegueVers = (get: () => RegistreUsagePg): RegistreUsage => ({
+  reserver: (...a) => get().reserver(...a),
+  lire: (r) => get().lire(r),
+  lireConfirmee: (...a) => get().lireConfirmee(...a),
+  confirmer: (...a) => get().confirmer(...a),
+  lierUpload: (...a) => get().lierUpload(...a),
+  liberer: (...a) => get().liberer(...a),
+  purgerExpirees: (...a) => get().purgerExpirees(...a),
+});
+const delegue = delegueVers(() => registre);
 const medias: ConfigMedias = {
   registre: delegue,
   portes: ({ application }): PortesApplication => ({
@@ -245,7 +247,7 @@ describe('DAT-10, DAT-11, DAT-12 — routes HTTP des médias (serveur réel)', (
       { identifiant: 'ID', numero: 1, taille: 101 },
     ]) {
       const r = await requete(b.serveur, 'POST', route, { jeton: l.jeton, corps });
-      expect(r.statut, JSON.stringify(corps)).toBe(422);
+      expect(r.statut, JSON.stringify([corps, r.corps])).toBe(422);
     }
     const ok = await requete(b.serveur, 'POST', route, {
       jeton: l.jeton,
@@ -269,6 +271,37 @@ describe('DAT-10, DAT-11, DAT-12 — routes HTTP des médias (serveur réel)', (
     expect(uf.pathname).toBe(`/q-${a.technique}/q/${String(e.corps['reservation'])}`);
   });
 
+  it('DAT-12 : une demande d’envoi rejouée avec la même Idempotency-Key rend la MÊME réservation — le quota n’est compté qu’une fois', async () => {
+    const l = await b.locataire();
+    const a = await creerApplication(b, l);
+    const route = `/api/v1/applications/${a.id}/media/uploads`;
+    const corps = { cle: 'media/idem.png', type: 'image/png', taille: 3000 };
+    const premier = await requete(b.serveur, 'POST', route, {
+      jeton: l.jeton,
+      corps,
+      cle: '0190a1b2-0000-7000-8000-000000000001',
+    });
+    expect(premier.statut, JSON.stringify(premier.corps)).toBe(201);
+    const rejeu = await requete(b.serveur, 'POST', route, {
+      jeton: l.jeton,
+      corps,
+      cle: '0190a1b2-0000-7000-8000-000000000001',
+    });
+    expect(rejeu.statut, JSON.stringify(rejeu.corps)).toBe(201);
+    expect(rejeu.entetes['idempotent-replayed']).toBe('true');
+    expect(rejeu.corps['reservation']).toBe(premier.corps['reservation']);
+    expect(String(rejeu.corps['url'])).toContain(`/q-${a.technique}/q/${String(premier.corps['reservation'])}`);
+    expect(await usage(l.organisationId), 'le rejeu a doublé le quota').toBe(3000);
+    // Une autre clé d'idempotence est bien une autre demande.
+    const autre = await requete(b.serveur, 'POST', route, {
+      jeton: l.jeton,
+      corps,
+      cle: '0190a1b2-0000-7000-8000-000000000002',
+    });
+    expect(autre.corps['reservation']).not.toBe(premier.corps['reservation']);
+    expect(await usage(l.organisationId)).toBe(6000);
+  });
+
   it('DAT-12 : quota du locataire appliqué sur la route (507) ; réservation abandonnée purgée par le tour périodique du serveur', async () => {
     const l = await b.locataire();
     const a = await creerApplication(b, l);
@@ -285,6 +318,54 @@ describe('DAT-10, DAT-11, DAT-12 — routes HTTP des médias (serveur réel)', (
     );
     for (let i = 0; i < 50 && (await usage(l.organisationId)) > 0; i++) await new Promise((ok) => setTimeout(ok, 100));
     expect(await usage(l.organisationId), 'le tour de purge du serveur n’a rien libéré').toBe(0);
+  });
+
+  it('DAT-12 : un SEUL envoi fractionné par réservation — 3 identifiants de 5 Mio ne passent pas pour 6 Mio réservés', async () => {
+    let registre2: RegistreUsagePg | undefined;
+    const gros = await banc({
+      config: {
+        medias: {
+          ...medias,
+          registre: delegueVers(() => registre2 as RegistreUsagePg),
+          fichierOctets: 10 * 1024 * 1024,
+          plafonds: { application: 100 * 1024 * 1024, locataire: 100 * 1024 * 1024 },
+          purgeMs: 0,
+        },
+      },
+    });
+    try {
+      registre2 = new RegistreUsagePg(gros.pool);
+      const l = await gros.locataire();
+      const a = await creerApplication(gros, l);
+      const e = await requete(gros.serveur, 'POST', `/api/v1/applications/${a.id}/media/uploads`, {
+        jeton: l.jeton,
+        corps: { cle: 'media/gros.png', type: 'image/png', taille: 6 * 1024 * 1024, fractionne: true },
+      });
+      expect(e.statut, JSON.stringify(e.corps)).toBe(201);
+      expect(e.corps['fractionne']).toMatchObject({ taillePartie: 5 * 1024 * 1024, nombreParties: 2 });
+      const base = `/api/v1/applications/${a.id}/media/uploads/${String(e.corps['reservation'])}`;
+      const partie = (identifiant: string, numero: number, taille: number) =>
+        requete(gros.serveur, 'POST', `${base}/parts`, { jeton: l.jeton, corps: { identifiant, numero, taille } });
+      const fin = (identifiant: string) =>
+        requete(gros.serveur, 'POST', `${base}/completion`, { jeton: l.jeton, corps: { identifiant } });
+      // Aucun identifiant n'est encore lié : un achèvement est refusé.
+      expect((await fin('ID1')).statut).toBe(422);
+      expect((await partie('ID1', 1, 5 * 1024 * 1024)).statut).toBe(200);
+      // Deux autres envois ouverts côté stockage : aucune URL de partie ni d'achèvement ne leur est délivrée.
+      for (const autre of ['ID2', 'ID3']) {
+        const r = await partie(autre, 1, 5 * 1024 * 1024);
+        expect(r.statut, `${autre} : ${JSON.stringify(r.corps)}`).toBe(422);
+        expect((await fin(autre)).statut).toBe(422);
+      }
+      // Le seul envoi lié va au bout.
+      expect((await partie('ID1', 2, 1024 * 1024)).statut).toBe(200);
+      expect((await partie('ID1', 1, 5 * 1024 * 1024)).statut, 'URL re-signable pour le même envoi').toBe(200);
+      const ok = await fin('ID1');
+      expect(ok.statut, JSON.stringify(ok.corps)).toBe(200);
+      expect(new URL(String(ok.corps['url'])).searchParams.get('uploadId')).toBe('ID1');
+    } finally {
+      await gros.fermer();
+    }
   });
 
   it('DAT-11 : sans configuration du stockage, les routes répondent 503 (échec fermé)', async () => {

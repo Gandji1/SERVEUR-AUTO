@@ -46,6 +46,13 @@ champ `sessions` du manifeste ; délais de la charte JUR-01 ; constructeur Git d
 SEC-11 : le MOA a délégué le choix (retour à Kyverno), ratification attendue.
 DNS-18 (d), sous-domaines : tout sous-domaine `xn--` est refusé sous une extension alignée (homographes punycode), ce qui peut
 restreindre des IDN légitimes — à valider par le MOA ; la grammaire d'étiquette (2 à 63 car., ni `--`, une lettre) y est aussi appliquée.
+T2-07 (MariaDB) : une base en « lecture seule » (sanction de quota E-30) conserve DELETE et DROP, pour que le locataire puisse
+redescendre sous le quota ; E-30 dit seulement « lecture seule » — écart à trancher par le MOA (voir infra/platform/mariadb/README.md).
+T2-08 (médias) : (1) plafonds par application, par locataire et par fichier (`SOUVERAIN_MEDIAS_PLAFOND_*`, `SOUVERAIN_MEDIAS_FICHIER_MAX`) :
+aucune valeur n'est posée dans le code, le MOA les fixe ; (2) provisionnement des compartiments `c-<application>` / `q-<application>` et
+de leurs clés Garage (DAT-09, une clé par application et par compartiment) : aucun composant ne les crée encore, l'exploitation fournit le
+fichier `SOUVERAIN_MEDIAS_CLES` — convention de noms et mode de provisionnement à valider ; (3) DAT-14 (coffre de clés de données) :
+non câblé, les objets ne sont pas chiffrés tant qu'aucun coffre n'existe.
 
 ## Procédure d'intégration
 EDMOND pousse `edmond/<ticket>` avec rapport en tête du dernier message de commit. Le PRINCIPAL fusionne, rejoue portes
