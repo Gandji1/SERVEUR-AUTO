@@ -104,6 +104,7 @@ import {
 import { correlationDe, enProbleme, TYPE_PROBLEME } from './problemes.js';
 import { PLATEFORME as FLUX_PLATEFORME, RelaisTempsReel } from './temps-reel.js';
 import { validerCorps } from './validation.js';
+import { creerControleurDerogations } from './derogations-routes.js';
 import { entetesVersion } from './versions.js';
 
 /**
@@ -177,7 +178,7 @@ export function controlerConfig(c: ConfigApi): void {
   if (refus.length > 0) throw new Error(`profil prod refusé : ${refus.join(' ; ')}`);
 }
 
-interface Requete extends FastifyRequest {
+export interface Requete extends FastifyRequest {
   souverain?: { correlation: string; principal?: PrincipalJeton; plateforme?: PrincipalPlateforme };
 }
 
@@ -2021,6 +2022,15 @@ class ControleurMedias {
   }
 }
 
+// SEC-10 : approbation des dérogations (derogations-routes.ts) ; les outils de ce fichier lui sont remis ici.
+const ControleurDerogations = creerControleurDerogations({
+  CONFIG,
+  Plateforme,
+  identifiant,
+  envoyer,
+  idempotentPlateforme,
+});
+
 const CONTROLEURS = [
   ControleurAudit,
   ControleurSecours,
@@ -2033,6 +2043,7 @@ const CONTROLEURS = [
   ControleurNoeuds,
   ControleurApplications,
   ControleurMedias,
+  ControleurDerogations,
 ] as const;
 
 export interface RoutePlateforme {

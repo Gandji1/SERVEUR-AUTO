@@ -100,6 +100,32 @@ paths:
       responses:
         '202': { $ref: '#/components/responses/TacheAcceptee' }
         default: { $ref: '#/components/responses/Probleme' }
+  /waf-derogations/{demandeId}/actions/approuver:
+    parameters:
+      - name: demandeId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    post:
+      tags: [infrastructure]
+      operationId: approuverDerogation
+      description: >-
+        SEC-10 — approuve une demande de dérogation du pare-feu applicatif (droit derogation.approuver, approbation
+        distincte). L'approbateur est le compte authentifié de la requête ; aucun corps n'est accepté. Le niveau et la
+        durée sont ceux de la demande ; la base refuse au-delà du plafond de durée posé par le MOA.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      responses:
+        '201':
+          description: Dérogation créée
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [demandeId, derogationId]
+                properties:
+                  demandeId: { $ref: '#/components/schemas/Uuid' }
+                  derogationId: { $ref: '#/components/schemas/Uuid' }
+        default: { $ref: '#/components/responses/Probleme' }
   /domains/check:
     get:
       tags: [domaines]
