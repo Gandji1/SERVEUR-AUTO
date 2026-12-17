@@ -146,7 +146,8 @@ spec:
       reason: Forbidden
     # SEC-11 : seuls les registres de l'écosystème. Un registre hors écosystème est refusé, pas signalé. Un préfixe à
     # « / » final admet le dépôt dessous ; sans « / », seul le dépôt exact (« <préfixe>@sha256:… ») est admis :
-    # « docker.io/rancher/mirrored-pause » n'admet donc pas « docker.io/rancher/mirrored-pause-evil ».
+    # « docker.io/rancher/mirrored-pause » n'admet donc pas « docker.io/rancher/mirrored-pause-evil » ;
+    # « docker.io/rancher/mirrored-pause/ » (avec « / ») admettrait tout dépôt dessous.
     - expression: >-
         variables.conteneurs.all(c, variables.prefixes.exists(p,
           (p.endsWith('/') && c.image.startsWith(p)) || c.image.startsWith(p + '@')))

@@ -155,4 +155,6 @@ au prochain déploiement de `k3s-config.yaml`.
    signées) : sous Kyverno il doit installer Kyverno (`simulation.sh installer`), signer ses images au Zot et poser
    `souverain-cles-cosign` ; hors de mon périmètre, non modifié. `apps/api/src/domaine/deploiement.ts` nomme l'espace des
    données `donnees` (PostgreSQL) et `souverain-donnees` (MariaDB) : incohérence à trancher ; sa NetworkPolicy
-   `sortie-base` ouvre le port à TOUT l'espace de données (pas de sélecteur de pods) : à resserrer au pod de la base.
+   `sortie-base` est resserrée aux pods qui exposent la base (mutualiseur PgBouncer `cnpg.io/poolerName`,
+   membres MariaDB `app.kubernetes.io/instance`) : prouvé par tests/infra/deploiement-sortie-base.test.ts ; l'effet réel
+   sur le réseau d'une grappe avec base : non vérifié ; une grappe PostgreSQL dédiée (classe or) n'est pas encore désignée.
