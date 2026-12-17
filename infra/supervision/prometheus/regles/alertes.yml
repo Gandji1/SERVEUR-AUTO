@@ -49,3 +49,217 @@ groups:
           ressource: '{{ $labels.ressource }} {{ $labels.mountpoint }}'
           cause_probable: 'Croissance des données ou des journaux, sauvegardes locales non purgées.'
           procedure: docs/exploitation/guides/disque-critique.md
+  - name: erreurs-applicatives
+    rules:
+      - alert: TauxErreurs5xx
+        # TDR §17.1 : > 2 % pendant 5 min. Métrique attendue de Caddy (journal d’accès ou exporteur) : non branchée, non vérifié.
+        expr: >-
+          100 * sum by (ressource, classe) (rate(http_requests_total{job="sites",code=~"5.."}[5m]))
+          / sum by (ressource, classe) (rate(http_requests_total{job="sites"}[5m])) > 2
+        for: 5m
+        labels: { severity: moyenne }
+        annotations:
+          resume: 'Taux d’erreurs 5xx de {{ $value | printf "%.1f" }} % sur {{ $labels.ressource }} depuis plus de 5 min.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Application en défaut, base ou dépendance indisponible, surcharge ou déploiement défectueux.'
+          procedure: docs/exploitation/guides/erreurs-5xx.md
+  - name: quorum-et-replication
+    rules:
+      - alert: QuorumPerdu
+        # TDR §17.1 : immédiat, critique (pas de « for »). Métriques attendues de l’exporteur de grappe : non branchées, non vérifié.
+        expr: quorum_membres_vivants < quorum_membres_requis
+        labels: { severity: critique }
+        annotations:
+          resume: 'Quorum perdu sur {{ $labels.ressource }} : {{ $value }} membre(s) vivant(s).'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Plusieurs membres de la grappe arrêtés ou isolés (énergie, liaison, partition réseau).'
+          procedure: docs/exploitation/guides/quorum.md
+      - alert: QuorumMenace
+        # Menacé = exactement le nombre de membres requis encore vivants.
+        expr: quorum_membres_vivants == quorum_membres_requis
+        labels: { severity: critique }
+        annotations:
+          resume: 'Quorum menacé sur {{ $labels.ressource }} : la perte d’un membre de plus le fait perdre.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Un membre déjà perdu et non remplacé ; marge de tolérance de panne épuisée.'
+          procedure: docs/exploitation/guides/quorum.md
+      - alert: ReplicationEnRetard
+        # TDR §17.1 : > 30 s. Métrique attendue de l’exporteur de base : non branchée, non vérifié.
+        expr: replication_retard_secondes > 30
+        labels: { severity: haute }
+        annotations:
+          resume: 'Réplication de {{ $labels.ressource }} en retard de {{ $value | printf "%.0f" }} s.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Liaison saturée ou coupée, réplique lente, disque de la réplique saturé.'
+          procedure: docs/exploitation/guides/replication.md
+      - alert: ReplicaSynchroneAbsente
+        expr: replication_replicas_synchrones < 1
+        labels: { severity: haute }
+        annotations:
+          resume: 'Aucune réplique synchrone pour {{ $labels.ressource }} : une écriture confirmée n’est plus doublée.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Réplique synchrone arrêtée, déconnectée ou rétrogradée en asynchrone.'
+          procedure: docs/exploitation/guides/replication.md
+  - name: materiel
+    rules:
+      - alert: MemoireNoeud
+        # TDR §17.1 : > 90 % pendant 10 min (exporteur de nœud standard : non branché sur ce banc, non vérifié).
+        expr: 100 * (1 - node_memory_MemAvailable_bytes{job="noeuds"} / node_memory_MemTotal_bytes{job="noeuds"}) > 90
+        for: 10m
+        labels: { severity: moyenne }
+        annotations:
+          resume: 'Mémoire à {{ $value | printf "%.0f" }} % sur {{ $labels.ressource }} depuis plus de 10 min.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Fuite mémoire, charge trop élevée pour le nœud, instances à redistribuer.'
+          procedure: docs/exploitation/guides/memoire.md
+      - alert: TemperatureMateriel
+        # TDR §17.1 : seuil du constructeur moins 10 °C. Métriques attendues de l’exporteur IPMI/capteurs : non branchées, non vérifié.
+        expr: temperature_materiel_celsius{job="noeuds"} > on (ressource, capteur) (temperature_materiel_seuil_constructeur_celsius{job="noeuds"} - 10)
+        labels: { severity: haute }
+        annotations:
+          resume: 'Température de {{ $labels.capteur }} sur {{ $labels.ressource }} : {{ $value | printf "%.0f" }} °C, à moins de 10 °C du seuil du constructeur.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Refroidissement insuffisant, ventilateur en panne, poussière, charge soutenue.'
+          procedure: docs/exploitation/guides/temperature.md
+      - alert: DnsEchecResolution
+        # TDR §17.1 : échec de résolution ou séries divergentes. Métriques attendues de la sonde DNS : non branchées, non vérifié.
+        expr: dns_resolution_succes == 0
+        labels: { severity: haute }
+        annotations:
+          resume: 'Échec de résolution de {{ $labels.nom }} depuis {{ $labels.ressource }}.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Résolveur arrêté, zone non publiée, liaison coupée, erreur de signature.'
+          procedure: docs/exploitation/guides/dns.md
+      - alert: DnsSeriesDivergentes
+        expr: dns_series_divergentes > 0
+        labels: { severity: haute }
+        annotations:
+          resume: 'Séries DNS divergentes entre serveurs pour {{ $labels.ressource }}.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Transfert de zone en retard ou en échec, un serveur non mis à jour.'
+          procedure: docs/exploitation/guides/dns.md
+  - name: energie-et-local
+    rules:
+      - alert: BatterieSous40
+        # TDR §17.1 : < 40 % puis < 20 %. Métrique attendue de l’exporteur d’onduleur (INF-09) : non branchée, non vérifié.
+        expr: batterie_charge_pourcent >= 20 < 40
+        labels: { severity: haute }
+        annotations:
+          resume: 'Batterie à {{ $value | printf "%.0f" }} % sur {{ $labels.ressource }}.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Coupure secteur en cours, onduleur en fin de vie, recharge impossible.'
+          procedure: docs/exploitation/guides/batterie.md
+      - alert: BatterieSous20
+        expr: batterie_charge_pourcent < 20
+        labels: { severity: critique }
+        annotations:
+          resume: 'Batterie à {{ $value | printf "%.0f" }} % sur {{ $labels.ressource }} : arrêt ordonné imminent.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Coupure secteur prolongée, groupe électrogène non démarré, batterie dégradée.'
+          procedure: docs/exploitation/guides/batterie.md
+      - alert: LocalTemperatureHaute
+        # TDR §17.1 : seuil constructeur moins 10 °C ; humidité hors 20-80 % ; eau ou fumée. Capteurs INF-18 : non branchés, non vérifié.
+        expr: local_temperature_celsius > on (ressource) (local_temperature_seuil_constructeur_celsius - 10)
+        labels: { severity: haute }
+        annotations:
+          resume: 'Température du local {{ $labels.ressource }} : {{ $value | printf "%.0f" }} °C.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Climatisation en panne ou à l’arrêt, porte ouverte, charge thermique accrue.'
+          procedure: docs/exploitation/guides/local.md
+      - alert: LocalHumiditeHorsPlage
+        expr: local_humidite_pourcent < 20 or local_humidite_pourcent > 80
+        labels: { severity: haute }
+        annotations:
+          resume: 'Humidité du local {{ $labels.ressource }} : {{ $value | printf "%.0f" }} % (plage admise 20 à 80 %).'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Climatisation ou déshumidificateur défaillant, infiltration, air trop sec.'
+          procedure: docs/exploitation/guides/local.md
+      - alert: LocalEauDetectee
+        expr: local_eau_detectee == 1
+        labels: { severity: critique }
+        annotations:
+          resume: 'Eau détectée dans le local {{ $labels.ressource }}.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Fuite, infiltration, condensat de climatisation.'
+          procedure: docs/exploitation/guides/local.md
+      - alert: LocalFumeeDetectee
+        expr: local_fumee_detectee == 1
+        labels: { severity: critique }
+        annotations:
+          resume: 'Fumée détectée dans le local {{ $labels.ressource }}.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Début d’incendie, composant électrique en surchauffe.'
+          procedure: docs/exploitation/guides/local.md
+      - alert: GroupeElectrogeneEssaiEchoue
+        # TDR §17.1. Métriques attendues du contrôleur du groupe : non branchées, non vérifié.
+        expr: groupe_electrogene_dernier_essai_mensuel_succes == 0
+        labels: { severity: haute }
+        annotations:
+          resume: 'L’essai mensuel du groupe électrogène {{ $labels.ressource }} a échoué.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Batterie de démarrage, carburant, inverseur de source ou démarreur défaillant.'
+          procedure: docs/exploitation/guides/groupe-electrogene.md
+      - alert: GroupeElectrogeneCarburantBas
+        expr: groupe_electrogene_autonomie_carburant_heures < 24
+        labels: { severity: haute }
+        annotations:
+          resume: 'Carburant du groupe {{ $labels.ressource }} : {{ $value | printf "%.0f" }} h d’autonomie.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Livraison de carburant en retard, consommation accrue après un essai ou une coupure.'
+          procedure: docs/exploitation/guides/groupe-electrogene.md
+  - name: sauvegardes-et-amorcage
+    rules:
+      - alert: SauvegardeEchec
+        # BAK-07 : échec, absence depuis 26 h, archivage des journaux en retard de plus de 15 min. Métriques attendues de l’orchestrateur de sauvegarde : non branchées, non vérifié.
+        expr: sauvegarde_dernier_statut == 0
+        labels: { severity: haute }
+        annotations:
+          resume: 'La dernière sauvegarde de {{ $labels.ressource }} a échoué.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Cible de sauvegarde pleine ou injoignable, clé indisponible, source corrompue.'
+          procedure: docs/exploitation/guides/sauvegarde.md
+      - alert: SauvegardeAbsente26h
+        # Une série totalement absente n’est pas détectée ici : non vérifié.
+        expr: time() - sauvegarde_derniere_reussite_timestamp_secondes > 26 * 3600
+        labels: { severity: haute }
+        annotations:
+          resume: 'Aucune sauvegarde réussie de {{ $labels.ressource }} depuis plus de 26 h.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Planification arrêtée, sauvegarde bloquée, horloge dérivée.'
+          procedure: docs/exploitation/guides/sauvegarde.md
+      - alert: ArchivageJournauxEnRetard
+        expr: archivage_journaux_retard_secondes > 900
+        labels: { severity: haute }
+        annotations:
+          resume: 'Archivage des journaux de {{ $labels.ressource }} en retard de {{ $value | printf "%.0f" }} s.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Cible d’archivage lente ou injoignable, volume de journaux anormal.'
+          procedure: docs/exploitation/guides/sauvegarde.md
+      - alert: DomaineAmorcageExpirationProche
+        # AUT-16 : alerte à 90 jours. PKI-11 : certificat sous 30 jours. Métriques attendues de la sonde de domaines/certificats : non branchées, non vérifié.
+        expr: (domaine_amorcage_expiration_timestamp_secondes - time()) / 86400 < 90
+        labels: { severity: haute }
+        annotations:
+          resume: 'Le domaine d’amorçage {{ $labels.ressource }} expire dans {{ $value | printf "%.0f" }} jours.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Renouvellement non effectué chez le bureau d’enregistrement.'
+          procedure: docs/exploitation/guides/domaine-amorcage.md
+      - alert: CertificatAmorcageExpirationProche
+        expr: (certificat_amorcage_expiration_timestamp_secondes - time()) / 86400 < 30
+        labels: { severity: haute }
+        annotations:
+          resume: 'Le certificat d’amorçage {{ $labels.ressource }} expire dans {{ $value | printf "%.0f" }} jours.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Renouvellement automatique en échec (émetteur, validation, passerelle).'
+          procedure: docs/exploitation/guides/domaine-amorcage.md
+  - name: remediation
+    rules:
+      - alert: RemediationDisjoncteurDeclenche
+        # TDR §17.1, AUT-09. Métrique attendue du moteur de remédiation : non branchée, non vérifié.
+        expr: remediation_disjoncteur_ouvert == 1
+        labels: { severity: critique }
+        annotations:
+          resume: 'Disjoncteur de remédiation déclenché sur {{ $labels.ressource }} : actions automatiques gelées.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Plus de 20 % des ressources de la région touchées en 10 min (AUT-09) : panne étendue.'
+          procedure: docs/exploitation/guides/remediation-disjoncteur.md

@@ -20,4 +20,28 @@ Banc : `banc/banc.sh creer|detruire` (conteneurs réels, réseaux Docker sépar�
 - Grafana : non déployé, pas d'affichage de tableau de bord.
 - Durées de conservation réelles (30 j, 1 an) : seule la configuration chargée est prouvée ; rapport sur 30 jours réels non produit.
 - Délai de 5 jours ouvrés du compte rendu après un vrai incident.
-- Alertes du TDR §17.1 sans source de mesure sur ce banc : non couvertes.
+- Règles du TDR §17.1 ajoutées par OBS-01 (tableau ci-dessous) : prouvées uniquement par `promtool test rules`
+  (`tests/infra/alertes-obs01.test.ts`, image Prometheus du banc) sur des séries injectées ; **source de la métrique non
+  branchée : non vérifié** pour chacune, hors disque et `up`. Les guides critiques correspondants ne sont pas rejoués
+  sur le banc (leur bloc `essai` est une commande neutre).
+- Une série totalement absente (sauvegarde jamais réussie, capteur muet) ne déclenche pas `SauvegardeAbsente26h` : non vérifié.
+
+## Métriques attendues des exporteurs (OBS-01, TDR §17.1)
+Noms choisis ici ; chaque ligne est une « métrique attendue de l'exporteur X », pas une métrique produite aujourd'hui.
+Toutes portent l'étiquette `ressource`.
+
+| Alerte (gravité) | Métrique attendue | Exporteur | Source |
+|---|---|---|---|
+| `TauxErreurs5xx` (moyenne) | `http_requests_total{job="sites",code,classe}` | Caddy / journal d'accès | non branchée : non vérifié |
+| `QuorumPerdu`, `QuorumMenace` (critique) | `quorum_membres_vivants`, `quorum_membres_requis` | exporteur de grappe | non branchée : non vérifié |
+| `ReplicationEnRetard`, `ReplicaSynchroneAbsente` (haute) | `replication_retard_secondes`, `replication_replicas_synchrones` | exporteur de base | non branchée : non vérifié |
+| `MemoireNoeud` (moyenne) | `node_memory_MemAvailable_bytes`, `node_memory_MemTotal_bytes` | exporteur de nœud | non branchée sur le banc : non vérifié |
+| `TemperatureMateriel` (haute) | `temperature_materiel_celsius`, `temperature_materiel_seuil_constructeur_celsius` (`capteur`) | exporteur IPMI / capteurs | non branchée : non vérifié |
+| `DnsEchecResolution`, `DnsSeriesDivergentes` (haute) | `dns_resolution_succes` (`nom`), `dns_series_divergentes` | sonde DNS | non branchée : non vérifié |
+| `BatterieSous40` (haute), `BatterieSous20` (critique) | `batterie_charge_pourcent` | exporteur d'onduleur (INF-09) | non branchée : non vérifié |
+| `SauvegardeEchec`, `SauvegardeAbsente26h`, `ArchivageJournauxEnRetard` (haute, BAK-07) | `sauvegarde_dernier_statut`, `sauvegarde_derniere_reussite_timestamp_secondes`, `archivage_journaux_retard_secondes` | orchestrateur de sauvegarde | non branchée : non vérifié |
+| `LocalTemperatureHaute`, `LocalHumiditeHorsPlage` (haute) | `local_temperature_celsius`, `local_temperature_seuil_constructeur_celsius`, `local_humidite_pourcent` | capteurs du local (INF-18) | non branchée : non vérifié |
+| `LocalEauDetectee`, `LocalFumeeDetectee` (critique) | `local_eau_detectee`, `local_fumee_detectee` (0/1) | capteurs du local (INF-18) | non branchée : non vérifié |
+| `GroupeElectrogeneEssaiEchoue`, `GroupeElectrogeneCarburantBas` (haute) | `groupe_electrogene_dernier_essai_mensuel_succes` (0/1), `groupe_electrogene_autonomie_carburant_heures` | contrôleur du groupe | non branchée : non vérifié |
+| `DomaineAmorcageExpirationProche`, `CertificatAmorcageExpirationProche` (haute) | `domaine_amorcage_expiration_timestamp_secondes`, `certificat_amorcage_expiration_timestamp_secondes` | sonde de domaines et certificats (AUT-16, PKI-11) | non branchée : non vérifié |
+| `RemediationDisjoncteurDeclenche` (critique) | `remediation_disjoncteur_ouvert` (0/1) | moteur de remédiation (AUT-09) | non branchée : non vérifié |

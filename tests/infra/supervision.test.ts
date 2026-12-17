@@ -442,7 +442,18 @@ describe('OBS-06 — un guide d’intervention par alerte critique, testé', () 
     // Alertes critiques dont le guide est rejoué plus haut (disque 87 % ; supervision arrêtée). Une nouvelle
     // alerte critique sans essai de son guide fait échouer ce test.
     const rejoues = ['DisqueSeuil85', 'SupervisionInjoignable'];
-    expect(critiques.map((r) => r.alert).sort()).toEqual([...rejoues].sort());
+    // T3-05 / OBS-01 : alertes critiques du TDR §17.1 dont la règle est prouvée par promtool
+    // (tests/infra/alertes-obs01.test.ts) mais dont le guide N'EST PAS rejoué sur le banc (métrique non branchée) :
+    // non vérifié. Liste fermée : toute autre alerte critique doit être rejouée ou ajoutée ici sciemment.
+    const nonRejoues = [
+      'BatterieSous20',
+      'LocalEauDetectee',
+      'LocalFumeeDetectee',
+      'QuorumMenace',
+      'QuorumPerdu',
+      'RemediationDisjoncteurDeclenche',
+    ];
+    expect(critiques.map((r) => r.alert).sort()).toEqual([...rejoues, ...nonRejoues].sort());
     for (const r of critiques) {
       const t = readFileSync(join(GUIDES, (r.annotations['procedure'] ?? '').split('/').pop() ?? ''), 'utf8');
       for (const s of ['## Symptôme', '## Vérifications', '## Action', '## Retour à la normale', '## Compte rendu']) {
