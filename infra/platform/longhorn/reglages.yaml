@@ -1,0 +1,21 @@
+# CLU-09 (E-27, ADR-08) : les 3 répliques d'un même volume Longhorn occupent des nœuds distincts et, lorsque des
+# zones physiques existent (§7.1, ligne « sto »), des zones distinctes. Version figée : versions.lock [longhorn]
+# (v1.12.2). Réglages à appliquer APRÈS l'installation de Longhorn ; jamais pour les bases (DAT-15 : disque local).
+# Valeurs « false » = anti-affinité STRICTE (une réplique ne se place pas sur un nœud/une zone déjà occupé).
+# Non vérifié sur banc : ni l'existence de ces clés dans v1.12.2 ni le placement réel n'ont été exécutés.
+# La StorageClass « longhorn » n'est PAS déclarée ici : elle est créée par l'installation (chart, valeurs.yaml) ;
+# la déclarer deux fois ferait écraser l'une par l'autre à chaque application.
+apiVersion: longhorn.io/v1beta2
+kind: Setting
+metadata: { name: replica-soft-anti-affinity, namespace: longhorn-system }
+value: 'false'
+---
+apiVersion: longhorn.io/v1beta2
+kind: Setting
+metadata: { name: replica-zone-soft-anti-affinity, namespace: longhorn-system }
+# DÉCISION MOA (non tranchée, ENG-11) : « true » = Longhorn préfère une zone libre et ne partage une zone qu'à défaut
+# (une région à moins de 3 zones reste servie : lecture du TDR « lorsqu'elles existent », retenue ici) ; « false » =
+# strict (refuse de créer le volume à 3 répliques s'il y a moins de 3 zones). Le comportement réel de Longhorn
+# v1.12.2 n'est pas vérifié (image absente du miroir, banc sans Longhorn) : seule la répartition des pods par
+# l'ordonnanceur de Kubernetes l'est (tests/grappe/placement-zones.test.ts).
+value: 'true'

@@ -26,6 +26,7 @@ import {
   type PorteEspaces,
 } from './deploiement.js';
 import { ErreurMetier } from './erreurs.js';
+import { exigerDebitAdmis } from './mesures-montantes.js';
 import { attribuer, changerNom, reserver } from './noms.js';
 import type { Contexte } from './organisations.js';
 import {
@@ -289,6 +290,12 @@ export async function demanderCreation(
     if (taille > (m.statique.limites ?? LIMITES_ARCHIVE_DEFAUT).tailleMax)
       throw new ErreurMetier('ARCHIVE_INVALID', 422, 'APP-03 : archive trop grande');
   }
+  // PRF-04 : le plafond de débit demandé est jugé sur la capacité montante mesurée de la région (E-35).
+  await exigerDebitAdmis(
+    c,
+    String(man.spec['region']),
+    (man.spec['limits'] as { bandwidthMbps?: number } | undefined)?.bandwidthMbps,
+  );
   const [etiquette, ...reste] = man.spec.domain.split('.');
   const extension = reste.join('.');
   if (etiquette !== man.metadata.name)

@@ -1,0 +1,8 @@
+# Valeurs de l'installation Longhorn (chart, version figée : versions.lock [longhorn]). L'installation crée UNE
+# seule StorageClass « longhorn » (TDR §6.4, l. 551 : 3 répliques) ; aucun autre manifeste du dépôt ne la déclare
+# (tests/infra/capacite.test.ts). Réservée aux volumes applicatifs : les bases utilisent « local-path » (DAT-15, INV-06).
+# Non vérifié : les noms de clés du chart v1.12.2 n'ont pas été confrontés au chart (installation absente du banc).
+persistence:
+  defaultClass: true
+  defaultClassReplicaCount: 3
+  reclaimPolicy: Delete

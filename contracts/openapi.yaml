@@ -319,7 +319,13 @@ paths:
     post:
       tags: [applications]
       operationId: creerApplication
-      description: APP-01 — tâche asynchrone à étapes idempotentes ; le manifeste est validé (APP-04, APP-16).
+      description: |
+        APP-01 — tâche asynchrone à étapes idempotentes ; le manifeste est validé (APP-04, APP-16).
+        PRF-04, E-35 — si le manifeste déclare `limits.bandwidthMbps`, la somme des plafonds déclarés de la région
+        (`spec.region`) ne dépasse pas sa capacité montante mesurée restante après perte de la plus grande liaison.
+        Refus 422 : `UPLINK_CAPACITY_EXCEEDED` (somme au-delà de la capacité) ; `UPLINK_CAPACITY_UNMEASURED`
+        (aucune mesure pour la région : refus protecteur, lecture à ratifier par le MOA). Sans plafond déclaré,
+        rien n'est évalué.
       parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
       requestBody:
         required: true
@@ -652,6 +658,69 @@ paths:
                         dernierSignal: { oneOf: [{ $ref: '#/components/schemas/Horodatage' }, { type: 'null' }] }
                         secretsARenouveler: { type: boolean }
                   suivant: { type: 'null' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /uplink-capacity:
+    get:
+      tags: [infrastructure]
+      operationId: lireCapaciteMontante
+      description: PRF-04 — capacité montante mesurée par région (dernier lot de chaque liaison). Une région sans mesure n'apparaît pas.
+      responses:
+        '200':
+          description: Capacités
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [elements, suivant]
+                properties:
+                  elements:
+                    type: array
+                    items:
+                      type: object
+                      required: [region, liaisons, totalMbps, apresPerteMbps, mesureLe]
+                      properties:
+                        region: { type: string }
+                        liaisons:
+                          type: array
+                          items:
+                            type: object
+                            required: [liaison, mbps]
+                            properties:
+                              liaison: { type: string }
+                              mbps: { type: integer, minimum: 0 }
+                        totalMbps: { type: integer, minimum: 0 }
+                        apresPerteMbps: { type: integer, minimum: 0 }
+                        mesureLe: { $ref: '#/components/schemas/Horodatage' }
+                  suivant: { type: 'null' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /uplink-measurements:
+    post:
+      tags: [infrastructure]
+      operationId: deposerMesuresMontantes
+      description: PRF-04 — dépose les sorties `iperf3 --json` d'une liaison ; une sortie en échec est refusée (422), jamais stockée.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [region, liaison, sorties]
+              properties:
+                region: { $ref: '#/components/schemas/Etiquette' }
+                liaison: { $ref: '#/components/schemas/Etiquette' }
+                sorties: { type: array, minItems: 1, maxItems: 20, items: { type: object } }
+      responses:
+        '201':
+          description: Séries enregistrées
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [series]
+                properties:
+                  series: { type: integer, minimum: 1 }
         default: { $ref: '#/components/responses/Probleme' }
   /agent/inscription:
     post:
@@ -1013,6 +1082,11 @@ paths:
         DNS-02, DNS-17, D1 — super-administrateur seulement. Refus 422 EXTENSION_REFUSED : collision avec la
         racine publique d'Internet (instantané IANA versionné), nom à usage spécial ; 409 EXTENSION_EXISTS.
         D34 : 422 EXTENSION_NOT_AUTHORIZED si l'extension est absente de la dernière liste signée chargée.
+        PKI-06, E-18 : 422 EXTENSION_CHAIN_REQUIRED (détails : un élément par autorité fautive, code
+        NAME_CONSTRAINT) tant que la chaîne publiée active (SOUVERAIN_CHAINE_PUBLIEE : racine et intermédiaires)
+        n'a pas, pour CHAQUE autorité, une contrainte de noms conforme qui couvre l'extension : publier d'abord un
+        nouvel intermédiaire. Sans chaîne publiée configurée, la création est refusée de la même façon, dans tous
+        les profils (aucun contournement d'essai) ; la vérification précède les autres contrôles.
       parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
       requestBody:
         required: true
@@ -1031,6 +1105,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Extension' }
+        '422': { $ref: '#/components/responses/Probleme' }
         default: { $ref: '#/components/responses/Probleme' }
   /extensions/configuration:
     post:

@@ -3,7 +3,7 @@
  * applique les actions demandées ; la configuration d'identité vient de l'environnement.
  */
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type pg from 'pg';
@@ -16,6 +16,7 @@ import { creerTache, lireTache } from '../../apps/api/src/domaine/taches.js';
 import { transaction } from '../../apps/api/src/donnees/base.js';
 import {
   AUDIENCE_API,
+  chainePublieeDeLEnvironnement,
   CLIENT_PANNEAU,
   clesConfigurationDeLEnvironnement,
   configurationCollecte,
@@ -27,6 +28,7 @@ import {
   dnsDeLEnvironnement,
   EXECUTANTS,
 } from '../../apps/api/src/principal.js';
+import { ouvrirAtelier } from '../securite/pki-outils.js';
 import { baseDeTest } from './base.js';
 import type { PorteDns } from '../../apps/api/src/domaine/reconciliation-dns.js';
 
@@ -351,5 +353,30 @@ describe('ADM-09 — collecte de la consommation branchée sur le point d’entr
     );
     expect(prod?.dossierJournal).toBe(journal);
     expect(prod?.metriques).toBeDefined();
+  });
+});
+
+describe('PKI-06 — chaîne publiée lue depuis l’environnement', () => {
+  it('PKI-06 : PEM ou chemin de fichier ; absente, rien n’est configuré ; clé privée ou valeur sans certificat refusées', () => {
+    const atelier = ouvrirAtelier();
+    try {
+      atelier.lancer('racine', ['racine']);
+      const pem = readFileSync(atelier.pem('racine'), 'utf8');
+      expect(chainePublieeDeLEnvironnement({})).toBeUndefined();
+      expect(chainePublieeDeLEnvironnement({ SOUVERAIN_CHAINE_PUBLIEE: '  ' })).toBeUndefined();
+      expect(chainePublieeDeLEnvironnement({ SOUVERAIN_CHAINE_PUBLIEE: pem })).toEqual([pem]);
+      expect(chainePublieeDeLEnvironnement({ SOUVERAIN_CHAINE_PUBLIEE: atelier.pem('racine') })).toEqual([pem]);
+      const cle = join(atelier.dossier, 'racine', 'cle.pem');
+      expect(() => chainePublieeDeLEnvironnement({ SOUVERAIN_CHAINE_PUBLIEE: cle })).toThrow('clé privée');
+      expect(() =>
+        chainePublieeDeLEnvironnement({ SOUVERAIN_CHAINE_PUBLIEE: `${pem}\n${readFileSync(cle, 'utf8')}` }),
+      ).toThrow('clé privée');
+      writeFileSync(join(atelier.dossier, 'vide.pem'), 'rien');
+      expect(() =>
+        chainePublieeDeLEnvironnement({ SOUVERAIN_CHAINE_PUBLIEE: join(atelier.dossier, 'vide.pem') }),
+      ).toThrow('aucun certificat');
+    } finally {
+      atelier.nettoyer();
+    }
   });
 });
