@@ -54,6 +54,9 @@ const delegueVers = (get: () => RegistreUsagePg): RegistreUsage => ({
   lierUpload: (...a) => get().lierUpload(...a),
   liberer: (...a) => get().liberer(...a),
   purgerExpirees: (...a) => get().purgerExpirees(...a),
+  publierSousVerrou: (...a) => get().publierSousVerrou(...a),
+  marquerPubliee: (...a) => get().marquerPubliee(...a),
+  publicationsEnAttente: (...a) => get().publicationsEnAttente(...a),
 });
 const delegue = delegueVers(() => registre);
 const medias: ConfigMedias = {

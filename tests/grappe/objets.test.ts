@@ -610,6 +610,9 @@ class RegistreUsagePgDelegue implements RegistreUsage {
   lierUpload: RegistreUsage['lierUpload'] = (...a) => this.r.lierUpload(...a);
   liberer: RegistreUsage['liberer'] = (...a) => this.r.liberer(...a);
   purgerExpirees: RegistreUsage['purgerExpirees'] = (...a) => this.r.purgerExpirees(...a);
+  publierSousVerrou: RegistreUsage['publierSousVerrou'] = (...a) => this.r.publierSousVerrou(...a);
+  marquerPubliee: RegistreUsage['marquerPubliee'] = (...a) => this.r.marquerPubliee(...a);
+  publicationsEnAttente: RegistreUsage['publicationsEnAttente'] = (...a) => this.r.publicationsEnAttente(...a);
 }
 
 describe('T2-08 — DAT-10/DAT-11/DAT-12 : envoi présigné → quarantaine → contrôle serveur → promotion (Garage réel)', () => {

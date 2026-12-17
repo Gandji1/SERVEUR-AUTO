@@ -15,6 +15,8 @@ import type {
 
 interface Ligne extends Reservation {
   echeance: Date;
+  /** Publication à achever depuis cette date (comme `a_publier_depuis` de RegistreUsagePg) ; `null` : rien à achever. */
+  aPublierDepuis: Date | null;
 }
 
 export interface RegistreMemoire extends RegistreUsage {
@@ -25,6 +27,7 @@ export interface RegistreMemoire extends RegistreUsage {
 export function registreMemoire(plafondLocataire = Number.MAX_SAFE_INTEGER): RegistreMemoire {
   const lignes = new Map<string, Ligne>();
   let n = 0;
+  const verrous = new Map<string, Promise<void>>();
   const total = (): number =>
     [...lignes.values()].filter((l) => l.etat !== 'LIBEREE').reduce((a, l) => a + l.octets, 0);
   return {
@@ -52,6 +55,7 @@ export function registreMemoire(plafondLocataire = Number.MAX_SAFE_INTEGER): Reg
         chiffre: false,
         uploadId: null,
         echeance: o.echeance ?? new Date(Date.now() + 3_600_000),
+        aPublierDepuis: null,
       });
       return Promise.resolve({ reservation: id });
     },
@@ -78,7 +82,7 @@ export function registreMemoire(plafondLocataire = Number.MAX_SAFE_INTEGER): Reg
           a.cle === l.cle
         )
           lignes.set(autre, { ...a, etat: 'LIBEREE' });
-      lignes.set(id, { ...l, etat: 'CONFIRMEE', octets, chiffre });
+      lignes.set(id, { ...l, etat: 'CONFIRMEE', octets, chiffre, aPublierDepuis: new Date() });
       return Promise.resolve(true);
     },
     lierUpload(id: string, uploadId: string): Promise<string | null> {
@@ -99,10 +103,45 @@ export function registreMemoire(plafondLocataire = Number.MAX_SAFE_INTEGER): Reg
       const r: ReservationPurgee[] = [];
       for (const [id, l] of lignes)
         if (l.etat === 'RESERVEE' && l.echeance.getTime() <= maintenant.getTime()) {
-          lignes.set(id, { ...l, etat: 'LIBEREE' });
+          lignes.set(id, { ...l, etat: 'LIBEREE', aPublierDepuis: maintenant });
           r.push({ id, locataire: l.locataire, application: l.application, cle: l.cle });
         }
       return Promise.resolve(r);
+    },
+    // Même contrat que RegistreUsagePg : un verrou par clé (file d'attente de promesses) tenu pendant tout le travail.
+    async publierSousVerrou(locataire, application, cle, travail): Promise<void> {
+      const k = JSON.stringify([locataire, application, cle]);
+      const precedent = verrous.get(k) ?? Promise.resolve();
+      let libere: () => void = () => undefined;
+      const mien = new Promise<void>((ok) => (libere = ok));
+      verrous.set(
+        k,
+        precedent.then(() => mien),
+      );
+      await precedent;
+      try {
+        const courante = [...lignes.values()]
+          .reverse()
+          .find(
+            (l) =>
+              l.locataire === locataire && l.application === application && l.cle === cle && l.etat === 'CONFIRMEE',
+          );
+        await travail(courante ?? null);
+      } finally {
+        libere();
+      }
+    },
+    marquerPubliee(id: string): Promise<void> {
+      const l = lignes.get(id);
+      if (l) lignes.set(id, { ...l, aPublierDepuis: null });
+      return Promise.resolve();
+    },
+    publicationsEnAttente(avant: Date, limite = 200): Promise<Reservation[]> {
+      return Promise.resolve(
+        [...lignes.values()]
+          .filter((l) => l.aPublierDepuis !== null && l.aPublierDepuis.getTime() <= avant.getTime())
+          .slice(0, limite),
+      );
     },
   };
 }

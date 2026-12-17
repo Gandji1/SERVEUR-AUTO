@@ -21,12 +21,24 @@
  *
  * PURGE : une réservation jamais promue (envoi abandonné) garde son quota jusqu'à son échéance, puis
  * `purgerReservationsAbandonnees` la libère et vide sa quarantaine (tour périodique `demarrerPurgeReservations`).
+ *
+ * PUBLICATION (INV-04) : la copie vers la clé servie est SÉRIALISÉE par clé (`RegistreUsage.publierSousVerrou`) et
+ * ne s'effectue que si la réservation est encore la dernière CONFIRMEE : l'objet servi est celui de la dernière
+ * confirmation. Une publication non attestée (arrêt entre confirmation et copie) est achevée par un rejeu client ou
+ * par la réconciliation de la purge (`reconcilierPublications`).
  */
 import { type AnalyseurAntivirus } from './antivirus.js';
 import { preparerDepot, type DepotObjets, type RefusDepot } from './depot-medias.js';
 import { type Limites, type RefusEnvoi, type TypeMedia } from './medias.js';
 import { urlPresignee, type CleS3 } from './urls-presignees.js';
-import { ECHEANCE_RESERVATION_MS, type Plafonds, type RegistreUsage } from '../donnees/usage-stockage.js';
+import {
+  ECHEANCE_RESERVATION_MS,
+  type Plafonds,
+  type RegistreUsage,
+  type Reservation,
+} from '../donnees/usage-stockage.js';
+
+type DepotsParApplication = (r: { locataire: string; application: string }) => DepotQuarantaine;
 
 export const PREFIXE_QUARANTAINE = 'q/';
 /** Clé de quarantaine d'une réservation : dérivée de la réservation seule, jamais fournie par un appelant. */
@@ -292,15 +304,14 @@ export async function promouvoir(d: DemandePromotion): Promise<ResultatPromotion
       : { refus: { code: 'TYPE_INCONNU' } };
   // Réservation déjà confirmée : rien à refaire. Un dépôt rejoué en quarantaine (URL PUT encore valable) est
   // ignoré et effacé ; le quota n'est jamais touché. Seule une publication restée en attente (arrêt entre la
-  // confirmation et l'écriture de la clé servie) s'achève ici, depuis l'objet déjà contrôlé.
+  // confirmation et l'écriture de la clé servie) s'achève ici, depuis l'objet déjà contrôlé. La publication passe
+  // AVANT l'effacement de la quarantaine : une panne de ce dépôt n'empêche jamais l'achèvement.
   if (res.etat === 'CONFIRMEE') {
-    await d.quarantaine.supprimer(cleQ);
-    await publier(d, res);
+    await acheverPublication(d, res);
     return dejaConfirmee();
   }
   if (res.etat === 'LIBEREE') {
-    await d.quarantaine.supprimer(cleQ);
-    await d.servi.supprimer(clePublicationDe(res.id)).catch(() => undefined);
+    await acheverPublication(d, res);
     return { refus: { code: 'RESERVATION_CLOSE' } };
   }
   const echec = async (
@@ -354,42 +365,93 @@ export async function promouvoir(d: DemandePromotion): Promise<ResultatPromotion
   if (!(await d.registre.confirmer(res.id, octets.length, r.chiffre))) {
     // Perdue : la réservation a été confirmée entre-temps (promotion concurrente) ou close (purge). Dans tous
     // les cas la clé servie n'est JAMAIS supprimée : elle porte peut-être un objet confirmé (celui d'une autre
-    // réservation). Seuls la quarantaine et la publication de CETTE réservation sont effacés.
+    // réservation). Seuls la quarantaine et la publication de CETTE réservation sont effacées.
     const apres = await d.registre.lire(res.id);
-    await d.quarantaine.supprimer(cleQ);
     if (apres?.etat === 'CONFIRMEE') {
-      await publier(d, apres); // la promotion concurrente a peut-être été interrompue : on achève sa publication
+      // La promotion concurrente a peut-être été interrompue : on achève sa publication.
+      await acheverPublication(d, apres);
       return { type: r.type, chiffre: apres.chiffre };
     }
+    await d.quarantaine.supprimer(cleQ);
     await d.servi.supprimer(cleP);
     return { refus: { code: 'RESERVATION_CLOSE' } };
   }
-  // 3. Publication : la clé servie reçoit l'objet confirmé, puis la publication est effacée.
-  await publier(d, res);
-  await d.quarantaine.supprimer(cleQ);
+  // 3. Publication : la clé servie reçoit l'objet confirmé, puis la publication et la quarantaine sont effacées.
+  await acheverPublication(d, { ...res, etat: 'CONFIRMEE' });
   trace({ evenement: 'ENVOI_PROMU', reservation: res.id, cle });
   return { type: r.type, chiffre: r.chiffre };
 }
 
+type DepotsPublication = Pick<DemandePromotion, 'registre' | 'quarantaine' | 'servi'>;
+type ReservationAAcheve = Pick<Reservation, 'id' | 'locataire' | 'application' | 'cle' | 'type' | 'etat'>;
+
+/**
+ * Achève la publication d'une réservation, dans cet ordre : (1) copie de l'objet contrôlé vers la clé servie
+ * (réservation CONFIRMEE) ou effacement de sa publication (réservation close) ; (2) effacement de la quarantaine ;
+ * (3) attestation dans le registre. Idempotent : chaque étape est rejouable. Une panne à l'étape 2 laisse la
+ * réservation « à publier » (réconciliée par la purge) sans avoir retardé la clé servie.
+ */
+async function acheverPublication(d: DepotsPublication, res: ReservationAAcheve): Promise<void> {
+  if (res.etat === 'CONFIRMEE') await publier(d, res);
+  else await d.servi.supprimer(clePublicationDe(res.id));
+  await d.quarantaine.supprimer(cleQuarantaineDe(res.id));
+  await d.registre.marquerPubliee(res.id);
+}
+
 /**
  * Copie l'objet contrôlé (zone de publication) vers sa clé servie, puis efface la publication. Idempotent : sans
- * publication en attente, rien à faire. N'écrit que si la réservation est encore la dernière confirmée de la clé
- * (une confirmation plus récente a remplacé cet objet : sa publication est périmée et simplement effacée).
+ * publication en attente, rien à faire. SÉRIALISÉ par clé (`publierSousVerrou`) : la dernière confirmée est relue
+ * SOUS le verrou et l'écriture a lieu sous ce même verrou, donc une promotion plus ancienne qui écrit en retard
+ * ne peut plus écraser une confirmation plus récente (INV-04). N'écrit que si la réservation est encore la dernière
+ * confirmée de la clé : sinon sa publication est périmée et simplement effacée.
  */
 async function publier(
   d: Pick<DemandePromotion, 'registre' | 'servi'>,
-  res: { id: string; locataire: string; application: string; cle: string; type: string | null },
+  res: Pick<Reservation, 'id' | 'locataire' | 'application' | 'cle' | 'type'>,
 ): Promise<void> {
   const cleP = clePublicationDe(res.id);
-  const octets = await d.servi.lire(cleP);
-  if (octets === null) return;
-  const courante = await d.registre.lireConfirmee(res.locataire, res.application, res.cle);
-  if (courante?.id === res.id && res.type !== null && TYPES.has(res.type))
-    await d.servi.deposer(res.cle, octets, res.type);
-  await d.servi.supprimer(cleP);
+  await d.registre.publierSousVerrou(res.locataire, res.application, res.cle, async (courante) => {
+    const octets = await d.servi.lire(cleP);
+    if (octets === null) return;
+    if (courante?.id === res.id && res.type !== null && TYPES.has(res.type))
+      await d.servi.deposer(res.cle, octets, res.type);
+    await d.servi.supprimer(cleP);
+  });
 }
 
-type DepotsParApplication = (r: { locataire: string; application: string }) => DepotQuarantaine;
+/** Délai de grâce avant qu'une publication non attestée soit réconciliée par la purge (une promotion en cours n'est pas disputée). */
+export const GRACE_PUBLICATION_MS = 300_000;
+
+/**
+ * Réconciliation de fond : achève les publications CONFIRMEE restées en attente (arrêt du processus entre la
+ * confirmation et la copie : la clé servie était absente ou ancienne) et nettoie les publications orphelines des
+ * réservations closes. Rend le nombre de publications achevées. Un échec isolé (dépôt hors service, application non
+ * provisionnée) laisse la ligne en attente pour le tour suivant et ne bloque pas les autres.
+ * LIMITES : (1) pendant le délai de grâce (5 min) après un arrêt, la clé servie reste absente ou ancienne si le client
+ * ne rejoue pas `promouvoir` (le rejeu achève aussitôt) ; (2) un dépôt servi durablement hors service laisse la ligne
+ * en attente (alerte à chaque tour) ; (3) aucun balayage des objets `_publication/` sans ligne en base : la publication
+ * n'est écrite qu'après la réservation, et la purge marque les réservations qu'elle ferme.
+ */
+export async function reconcilierPublications(
+  registre: RegistreUsage,
+  quarantaine: DepotsParApplication,
+  servi: DepotsParApplication,
+  maintenant: Date,
+  graceMs = GRACE_PUBLICATION_MS,
+): Promise<{ readonly achevees: number; readonly echecs: number }> {
+  const attente = await registre.publicationsEnAttente(new Date(maintenant.getTime() - graceMs));
+  let achevees = 0;
+  let echecs = 0;
+  for (const r of attente) {
+    try {
+      await acheverPublication({ registre, quarantaine: quarantaine(r), servi: servi(r) }, r);
+      achevees++;
+    } catch {
+      echecs++;
+    }
+  }
+  return { achevees, echecs };
+}
 
 /**
  * Purge des réservations ABANDONNÉES (jamais promues, échéance passée) : le quota est rendu et la quarantaine
@@ -426,8 +488,15 @@ export async function tourPurgeReservations(
   servi?: DepotsParApplication,
 ): Promise<number | null> {
   try {
-    const n = (await purgerReservationsAbandonnees(registre, quarantaine, horloge(), undefined, servi)).length;
+    const maintenant = horloge();
+    const n = (await purgerReservationsAbandonnees(registre, quarantaine, maintenant, undefined, servi)).length;
     if (n > 0) alerter('stockage : réservations abandonnées purgées', { nombre: n });
+    if (servi !== undefined) {
+      const r = await reconcilierPublications(registre, quarantaine, servi, maintenant);
+      if (r.achevees > 0) alerter('stockage : publications achevées par la réconciliation', { nombre: r.achevees });
+      if (r.echecs > 0)
+        alerter('stockage : publications non achevées, nouvel essai au prochain tour', { nombre: r.echecs });
+    }
     return n;
   } catch (e) {
     alerter('stockage : purge des réservations en échec', { erreur: e instanceof Error ? e.message : String(e) });

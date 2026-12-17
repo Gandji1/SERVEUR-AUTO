@@ -81,9 +81,32 @@ export interface RegistreUsage {
   liberer(reservation: string, objetSupprime?: boolean): Promise<boolean>;
   /** Abandonne les réservations RESERVEE dont l'échéance est passée (horloge fournie) et rend leur quota. */
   purgerExpirees(maintenant: Date, limite?: number): Promise<ReservationPurgee[]>;
+  /**
+   * PUBLICATION d'une clé servie, SÉRIALISÉE par clé (INV-04) : `travail` s'exécute seul pour cette clé (verrou
+   * consultatif PostgreSQL tenu pendant tout le travail, y compris l'écriture dans le dépôt) et reçoit la dernière
+   * réservation CONFIRMEE de la clé, lue SOUS le verrou. Une confirmation concurrente n'est pas bloquée : sa propre
+   * publication attend, puis s'exécute APRÈS la précédente. L'objet servi est donc toujours celui de la dernière
+   * confirmation, jamais celui d'une promotion plus ancienne qui écrirait en retard.
+   */
+  publierSousVerrou(
+    locataire: string,
+    application: string,
+    cle: string,
+    travail: (courante: Reservation | null) => Promise<void>,
+  ): Promise<void>;
+  /** Atteste que la publication de la réservation est achevée (copie faite, ou publication périmée effacée). Idempotent. */
+  marquerPubliee(reservation: string): Promise<void>;
+  /**
+   * Réservations dont la publication reste à achever (confirmées, ou fermées par une purge) depuis avant `avant`.
+   * Le délai de grâce évite de disputer une promotion encore en cours.
+   */
+  publicationsEnAttente(avant: Date, limite?: number): Promise<Reservation[]>;
 }
 
 class RefusQuotaApplication extends Error {}
+
+const SQL_CONFIRMEE = `WHERE organisation_id = $1 AND application = $2 AND cle = $3 AND etat = 'CONFIRMEE'
+       ORDER BY cree_le DESC, id DESC LIMIT 1`;
 
 export class RegistreUsagePg implements RegistreUsage {
   constructor(private readonly pool: pg.Pool) {}
@@ -149,15 +172,23 @@ export class RegistreUsagePg implements RegistreUsage {
   }
 
   lireConfirmee(locataire: string, application: string, cle: string): Promise<Reservation | null> {
-    return this.selection(
-      `WHERE organisation_id = $1 AND application = $2 AND cle = $3 AND etat = 'CONFIRMEE'
-       ORDER BY cree_le DESC, id DESC LIMIT 1`,
-      [locataire, application, cle],
-    );
+    return this.selectionDe(this.pool, SQL_CONFIRMEE, [locataire, application, cle]);
   }
 
   private async selection(filtre: string, valeurs: unknown[]): Promise<Reservation | null> {
-    const r = await this.pool.query<{
+    return this.selectionDe(this.pool, filtre, valeurs);
+  }
+
+  private async selectionDe(
+    q: Pick<pg.Pool, 'query'>,
+    filtre: string,
+    valeurs: unknown[],
+  ): Promise<Reservation | null> {
+    return (await this.selections(q, filtre, valeurs))[0] ?? null;
+  }
+
+  private async selections(q: Pick<pg.Pool, 'query'>, filtre: string, valeurs: unknown[]): Promise<Reservation[]> {
+    const r = await q.query<{
       id: string;
       organisation_id: string;
       application: string;
@@ -172,9 +203,7 @@ export class RegistreUsagePg implements RegistreUsage {
        FROM reservations_stockage ${filtre}`,
       valeurs,
     );
-    const l = r.rows[0];
-    if (!l) return null;
-    return {
+    return r.rows.map((l) => ({
       id: l.id,
       locataire: l.organisation_id,
       application: l.application,
@@ -184,7 +213,51 @@ export class RegistreUsagePg implements RegistreUsage {
       etat: l.etat,
       chiffre: l.chiffre,
       uploadId: l.upload_id,
-    };
+    }));
+  }
+
+  async publierSousVerrou(
+    locataire: string,
+    application: string,
+    cle: string,
+    travail: (courante: Reservation | null) => Promise<void>,
+  ): Promise<void> {
+    // Transaction en READ COMMITTED (et non SERIALIZABLE) : l'instantané de chaque requête est pris APRÈS l'obtention
+    // du verrou, donc la lecture de la dernière confirmée est celle d'après la publication précédente.
+    const c = await this.pool.connect();
+    let rompue = false;
+    try {
+      await c.query('BEGIN');
+      try {
+        await c.query("SET LOCAL lock_timeout = '30s'");
+        await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+          JSON.stringify([locataire, application, cle]),
+        ]);
+        const courante = await this.selectionDe(c, SQL_CONFIRMEE, [locataire, application, cle]);
+        await travail(courante);
+        await c.query('COMMIT');
+      } catch (e) {
+        await c.query('ROLLBACK').catch(() => {
+          rompue = true;
+        });
+        throw e;
+      }
+    } finally {
+      c.release(rompue);
+    }
+  }
+
+  async marquerPubliee(reservation: string): Promise<void> {
+    if (!UUID.test(reservation)) return;
+    await this.pool.query('UPDATE reservations_stockage SET a_publier_depuis = NULL WHERE id = $1', [reservation]);
+  }
+
+  publicationsEnAttente(avant: Date, limite = 200): Promise<Reservation[]> {
+    return this.selections(
+      this.pool,
+      'WHERE a_publier_depuis IS NOT NULL AND a_publier_depuis <= $1 ORDER BY a_publier_depuis LIMIT $2',
+      [avant, limite],
+    );
   }
 
   async lierUpload(reservation: string, uploadId: string): Promise<string | null> {
@@ -200,7 +273,7 @@ export class RegistreUsagePg implements RegistreUsage {
   confirmer(reservation: string, octetsReels: number, chiffre = false): Promise<boolean> {
     return transaction(this.pool, async (c) => {
       const r = await c.query<{ organisation_id: string; application: string; cle: string }>(
-        `UPDATE reservations_stockage SET etat = 'CONFIRMEE', octets = $2, chiffre = $3
+        `UPDATE reservations_stockage SET etat = 'CONFIRMEE', octets = $2, chiffre = $3, a_publier_depuis = now()
          WHERE id = $1 AND etat = 'RESERVEE' AND $2 > 0 AND $2 <= octets
          RETURNING organisation_id, application, cle`,
         [reservation, octetsReels, chiffre],
@@ -245,7 +318,7 @@ export class RegistreUsagePg implements RegistreUsage {
         cle: string;
         octets: string;
       }>(
-        `UPDATE reservations_stockage SET etat = 'LIBEREE'
+        `UPDATE reservations_stockage SET etat = 'LIBEREE', a_publier_depuis = $1
          WHERE id IN (SELECT id FROM reservations_stockage WHERE etat = 'RESERVEE' AND echeance <= $1
                       ORDER BY echeance LIMIT $2 FOR UPDATE SKIP LOCKED)
          RETURNING id, organisation_id, application, cle, octets`,
