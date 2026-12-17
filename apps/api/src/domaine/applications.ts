@@ -71,7 +71,7 @@ export interface PorteStatique {
 /** Clé, en quarantaine, de l'archive désignée par son empreinte SHA-256 (APP-03). */
 export const cleArchive = (sha256: string): string => `q/archives/${sha256}`;
 
-const refuserSite = (r: RefusSite): ErreurMetier => {
+export const refuserSite = (r: RefusSite): ErreurMetier => {
   if (r.code === 'VIRUS')
     return new ErreurMetier(
       'ARCHIVE_INFECTED',
@@ -514,7 +514,7 @@ async function preuveDeploiement(pool: pg.Pool, applicationId: string, numero: n
  * n'a été écrit dans le compartiment servi. Une archive refusée sur le fond (virus, type, forme) est retirée de la
  * quarantaine ; un antivirus indisponible la laisse en place (refus REPRENABLE, 503).
  */
-async function controlerArchive(
+export async function controlerArchive(
   st: PorteStatique,
   sha256: string,
 ): Promise<{
@@ -600,13 +600,19 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
         [app.id, n, ns, port],
       );
       // La passerelle lit CE registre (passerelles.ts) : sa configuration est générée, jamais écrite à la main.
-      await c.query(
-        `INSERT INTO routes_passerelle (nom, region, amont, hote_amont, statique, websocket, actif)
-           VALUES ($1, $2, $3, $4, true, false, true)
+      const r = await c.query(
+        `INSERT INTO routes_passerelle (nom, region, amont, hote_amont, statique, websocket, actif, application_id)
+           VALUES ($1, $2, $3, $4, true, false, true, $5)
          ON CONFLICT (nom) DO UPDATE SET amont = $3, hote_amont = $4, statique = true, actif = true, version = routes_passerelle.version + 1
-           WHERE NOT routes_passerelle.actif`,
-        [n, region, amont, hote],
+           WHERE routes_passerelle.application_id = $5`,
+        [n, region, amont, hote, app.id],
       );
+      if (r.rowCount !== 1)
+        throw new ErreurMetier(
+          'GATEWAY_ROUTE_CONFLICT',
+          409,
+          `la passerelle a déjà une route pour ${n}, qui n'est pas à cette application`,
+        );
     }
     await c.query(
       'UPDATE deploiements SET sbom_sha256 = $3, analyse_vulnerabilites = $4, maj_le = now() WHERE application_id = $1 AND numero = $2',

@@ -287,6 +287,24 @@ describe('T2-13 — ADR-20 : route de passerelle mutualisée vers le service web
     expect(o).not.toContain('@ecriture');
   });
 
+  it('ADR-20 : lecture seule — analyse stricte de la ligne « respond @ecriture … 405 » et de l’ensemble EXACT de méthodes', () => {
+    const lignes = generer({ ...base, hoteAmont: 's-exemple-0a1b2c3d.web.souverain.internal' }).caddyfile.split('\n');
+    const matcheurs = lignes.filter((l) => /^\s*@ecriture\s/.test(l));
+    const reponses = lignes.filter((l) => /^\s*respond\s+@ecriture\s/.test(l));
+    expect(matcheurs).toHaveLength(1);
+    expect(reponses).toHaveLength(1);
+    const m = /^\s*@ecriture not method ((?:[A-Z]+ ?)+)$/.exec(matcheurs[0] ?? '');
+    expect(m, 'matcheur « @ecriture not method … » mal formé').not.toBeNull();
+    // Ensemble exact des méthodes qui échappent au 405 : ni POST, ni PUT, ni PATCH, ni DELETE.
+    expect((m?.[1] ?? '').trim().split(' ').sort()).toEqual(['GET', 'HEAD', 'OPTIONS']);
+    expect(reponses[0]).toMatch(/^\s*respond @ecriture "Site statique : lecture seule" 405$/);
+    // Le 405 est évalué AVANT le reverse_proxy (sinon l'écriture atteindrait l'amont).
+    const iRespond = lignes.indexOf(reponses[0] ?? '');
+    const iProxy = lignes.findIndex((l) => /^\s*reverse_proxy\s/.test(l));
+    expect(iProxy).toBeGreaterThan(iRespond);
+    expect(iRespond).toBeGreaterThan(lignes.indexOf(matcheurs[0] ?? ''));
+  });
+
   it('ADR-20 / E-14 : un hôte amont hostile (retour à la ligne, accolade) écarte la route ; l’amont reste une IP littérale', () => {
     for (const h of ['x\n}\nevil {', 'a b', 'x{y}', '-x.y', 'x.y;z']) {
       const r = generer({ ...base, hoteAmont: h });
