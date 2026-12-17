@@ -37,6 +37,15 @@ const refus = (entrees: EntreeArchive[]): string => {
   return 'refus' in r ? r.refus.code : 'ACCEPTE';
 };
 
+/** Plus petit en-tête PE reconnaissable : « MZ », e_lfanew à l'offset 0x3C vers la signature « PE\0\0 ». */
+function entetePe(): Buffer {
+  const o = Buffer.alloc(0x48);
+  o.write('MZ', 0, 'latin1');
+  o.writeUInt32LE(0x40, 0x3c);
+  o.write('PE\0\0', 0x40, 'latin1');
+  return o;
+}
+
 describe('T2-13 — APP-03, SEC-13 : contrôle des fichiers d’un site (chaque refus a son test)', () => {
   it('APP-03 : un site sain (index.html, feuille, image réelle, sous-dossier) est accepté, types déduits de l’extension', () => {
     const r = controlerSite([INDEX, entree('css/style.css', 'body{}'), entree('img/logo.png', PNG)]);
@@ -64,7 +73,9 @@ describe('T2-13 — APP-03, SEC-13 : contrôle des fichiers d’un site (chaque 
       [INDEX, entree('outil.txt', Buffer.from([0x7f, 0x45, 0x4c, 0x46, 1]))],
       'EXECUTABLE',
     ],
-    ['exécutable PE (MZ)', [INDEX, entree('prog.txt', Buffer.from([0x4d, 0x5a, 0x90]))], 'EXECUTABLE'],
+    // En-tête PE réel : « MZ », e_lfanew (0x3C) pointant vers « PE\0\0 » ; un simple « MZ » n'en est plus un
+    // (« MZ-100 manuel de service » est un texte légitime, voir tests/contracts/medias.test.ts).
+    ['exécutable PE (MZ + PE\\0\\0)', [INDEX, entree('prog.txt', entetePe())], 'EXECUTABLE'],
     ['script à shebang', [INDEX, entree('run.txt', '#!/bin/sh\nrm -rf /')], 'EXECUTABLE'],
     ['archive imbriquée (PK)', [INDEX, entree('lot.txt', Buffer.from([0x50, 0x4b, 0x03, 0x04]))], 'EXECUTABLE'],
     [
