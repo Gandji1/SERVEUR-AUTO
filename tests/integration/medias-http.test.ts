@@ -347,7 +347,7 @@ describe('DAT-10, DAT-11, DAT-12 — routes HTTP des médias (serveur réel)', (
     const id = String(e.corps['reservation']);
     const d = depotsDe(a.technique);
     d.quarantaine.m.set(`q/${id}`, PNG(1000, 8));
-    const deposer = d.servi.deposer;
+    const deposer = d.servi.deposer.bind(d.servi);
     d.servi.deposer = (c, o, t) =>
       c === 'media/reconcilie.png' ? Promise.reject(new Error('processus arrêté')) : deposer(c, o, t);
     const p = await requete(b.serveur, 'POST', `/api/v1/applications/${a.id}/media/uploads/${id}/actions/promouvoir`, {
