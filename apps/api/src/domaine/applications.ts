@@ -175,6 +175,18 @@ const lireApp = async (q: Pick<pg.Pool, 'query'>, id: string, verrou = ''): Prom
 
 const lireAppVerrouillee = (c: Client, id: string): Promise<LigneApp> => lireApp(c, id, ' FOR UPDATE');
 
+/**
+ * ADM-08 : refuse ce qui remettrait en service une application d'un locataire suspendu. Lecture sans verrou : un
+ * verrou sur l'organisation, pris après celui de l'application, croiserait l'ordre de la suspension (organisation
+ * puis applications) ; la course qui reste (suspension validée juste après cette lecture) est tranchée par la machine,
+ * qui refuse l'exécution d'une action devenue impossible (l'application est alors SUSPENDUE).
+ */
+async function exigerOrganisationActive(c: Client, organisationId: string): Promise<void> {
+  const org = await c.query<{ etat: string }>('SELECT etat FROM organisations WHERE id = $1', [organisationId]);
+  if (org.rows[0]?.etat !== 'ACTIVE')
+    throw new ErreurMetier('ORGANIZATION_SUSPENDED', 403, 'ADM-08 : organisation suspendue, action refusée');
+}
+
 /** Transition de la machine « application » sous verrou de ligne : version, événement et audit (ADM-13). */
 export async function changerEtatApplication(
   c: Client,
@@ -188,6 +200,8 @@ export async function changerEtatApplication(
   if (l === undefined) throw new ErreurMetier('APPLICATION_NOT_FOUND', 404, 'application introuvable');
   const r = appliquer(MACHINES.application, l.etat, evenement);
   if (!r.ok) throw new ErreurMetier('TRANSITION_FORBIDDEN', 409, r.detail);
+  // ADM-08 : reprendre une application en échec la remettrait en service dans un locataire suspendu.
+  if (evenement === 'reprendre') await exigerOrganisationActive(c, l.organisation_id);
   const u = await c.query<{ version: string }>(
     `UPDATE applications SET etat = $2, version = version + 1, maj_le = now(),
             manifeste = coalesce($3::jsonb, manifeste) WHERE id = $1 RETURNING version`,
@@ -339,6 +353,7 @@ export async function demanderMiseAJour(
   d: DemandeMiseAJour,
 ): Promise<{ tacheId: string }> {
   const app = await lireAppVerrouillee(c, applicationId);
+  await exigerOrganisationActive(c, app.organisation_id);
   const source = analyserSource(d.source, m.registreInterne);
   const statique = app.classe === 'statique';
   if (source.type !== (statique ? 'archive' : 'image'))
@@ -416,6 +431,8 @@ export async function demanderAction(
   // Une seule opération en vol : l'état n'est changé qu'à la fin de la tâche, donc une seconde demande validée sur
   // le même état serait jouée sur la grappe avant d'être refusée (constat : désactiver puis arrêter → 0 instance).
   await exigerAucuneOperationEnCours(c, app.id);
+  // ADM-08 : un locataire suspendu ne relance rien ; seule la suppression, qui suit APP-02, reste permise.
+  if (action !== 'supprimer') await exigerOrganisationActive(c, app.organisation_id);
   if (action === 'supprimer' && nomSaisi !== app.nom)
     throw new ErreurMetier(
       'NAME_CONFIRMATION_REQUIRED',

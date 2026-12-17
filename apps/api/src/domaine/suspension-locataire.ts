@@ -20,6 +20,20 @@ import { analyserSource } from './source-deploiement.js';
  *
  * Réactivation : chaque application SUSPENDUE reprend EXACTEMENT son état d'avant (ARRETEE reste ARRETEE,
  * DESACTIVEE reste DESACTIVEE) ; ses instances ne sont relancées que si elle tournait.
+ *
+ * Applications en cours d'opération au moment de la suspension (limite connue, éprouvée par les tests) :
+ *  - PROVISIONNEMENT, MISE_A_JOUR, RETOUR_ARRIERE : la machine ne les suspend pas. L'ACCÈS est coupé tout de suite
+ *    (la page d'information dépend de l'état de l'ORGANISATION, pas de celui de l'application). L'opération en vol
+ *    s'achève (EN_SERVICE) ; ses instances tournent alors jusqu'au prochain tour de `reconcilierSuspensions` (15 s
+ *    par défaut dans principal.ts), qui suspend l'application (rattrapage) et met ses réplicas à 0.
+ *  - ECHEC : non suspendue, rien n'est à arrêter (la compensation a retiré ce qui avait été créé) ; seule la
+ *    suppression (APP-02) est livrée. La reprise (événement `reprendre`, ECHEC → PROVISIONNEMENT) n'a aucune route
+ *    aujourd'hui, mais `changerEtatApplication` la refuse déjà tant que l'organisation est suspendue (403).
+ *  - Entre la fin de l'opération et le rattrapage (au plus un tour), l'application est EN_SERVICE dans une organisation
+ *    suspendue : `demanderAction` (hors suppression) et `demanderMiseAJour` refusent alors (403
+ *    ORGANIZATION_SUSPENDED) de la relancer ; l'accès reste coupé par la page d'information.
+ *  - Réactivation : une application jamais suspendue (opération en vol) n'est pas touchée, et la suspension close
+ *    n'est plus rattrapée.
  */
 
 /** États que la machine « application » sait suspendre. */
@@ -164,13 +178,22 @@ export async function reconcilierSuspensions(
   );
   for (const a of aRattraper.rows) {
     try {
-      await transaction(m.pool, async (c) => {
+      const faite = await transaction(m.pool, async (c) => {
+        // Le registre peut avoir changé depuis la lecture : la suspension doit être TOUJOURS ouverte (verrou pris
+        // avant celui de l'application, dans l'ordre de `reactiverApplications`). Sinon l'application resterait
+        // suspendue, rattachée à une suspension close, dans une organisation redevenue ACTIVE.
+        const ouverte = await c.query(
+          'SELECT 1 FROM suspensions_locataire WHERE id = $1 AND reactivee_le IS NULL FOR UPDATE',
+          [a.suspension],
+        );
+        if (ouverte.rowCount === 0) return false;
         const l = await c.query<LigneApp>('SELECT id, etat FROM applications WHERE id = $1 FOR UPDATE', [a.id]);
         const app = l.rows[0];
-        if (app !== undefined && (ETATS_SUSPENDABLES as readonly string[]).includes(app.etat))
-          await suspendreUne(c, x, a.suspension, app);
+        if (app === undefined || !(ETATS_SUSPENDABLES as readonly string[]).includes(app.etat)) return false;
+        await suspendreUne(c, x, a.suspension, app);
+        return true;
       });
-      rattrapees++;
+      if (faite) rattrapees++;
     } catch (e) {
       erreurs.push(e);
     }

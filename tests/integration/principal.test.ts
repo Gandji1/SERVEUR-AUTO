@@ -20,6 +20,7 @@ import {
   clesConfigurationDeLEnvironnement,
   configurationCollecte,
   configurationIdentite,
+  consommationDeLEnvironnement,
   demarrerExecutant,
   demarrerPublieur,
   demarrerSurveillanceSeries,
@@ -280,5 +281,75 @@ describe('DNS-15 — minuterie de surveillance du point d’entrée', () => {
     const n = alertes.length;
     await new Promise((r) => setTimeout(r, 60));
     expect(alertes.length, 'arrêtée : plus aucun relevé').toBe(n);
+  });
+});
+
+describe('ADM-09 — collecte de la consommation branchée sur le point d’entrée', () => {
+  const dossier = (): string => mkdtempSync(join(tmpdir(), 'c6-conso-'));
+  const compteDeService = (): string => {
+    const d = dossier();
+    writeFileSync(join(d, 'ca.crt'), 'ca-essai');
+    writeFileSync(join(d, 'token'), 'jeton-essai\n');
+    return d;
+  };
+
+  it('ADM-09 : en production, sans journal des passerelles ou sans API de la grappe, le démarrage est refusé (échec fermé)', () => {
+    const journal = dossier();
+    expect(() => consommationDeLEnvironnement({ KUBERNETES_SERVICE_HOST: '10.0.0.1' }, 'prod', pool)).toThrow(
+      'SOUVERAIN_CONSOMMATION_JOURNAL',
+    );
+    expect(() => consommationDeLEnvironnement({ SOUVERAIN_CONSOMMATION_JOURNAL: journal }, 'prod', pool)).toThrow(
+      'KUBERNETES_SERVICE_HOST',
+    );
+    expect(() =>
+      consommationDeLEnvironnement(
+        { SOUVERAIN_CONSOMMATION_JOURNAL: '', KUBERNETES_SERVICE_HOST: '10.0.0.1' },
+        'prod',
+        pool,
+      ),
+    ).toThrow('SOUVERAIN_CONSOMMATION_JOURNAL');
+  });
+
+  it('ADM-09 : le dossier du journal doit exister, et l’intervalle être un entier de 5 s à 24 h', () => {
+    const absent = join(tmpdir(), 'c6-conso-absent');
+    expect(() => consommationDeLEnvironnement({ SOUVERAIN_CONSOMMATION_JOURNAL: absent }, 'dev', pool)).toThrow(
+      'introuvable',
+    );
+    for (const v of ['4', '86401', '12.5', 'abc', '-1'])
+      expect(() =>
+        consommationDeLEnvironnement(
+          { SOUVERAIN_CONSOMMATION_JOURNAL: dossier(), SOUVERAIN_CONSOMMATION_INTERVALLE_S: v },
+          'dev',
+          pool,
+        ),
+      ).toThrow('SOUVERAIN_CONSOMMATION_INTERVALLE_S');
+  });
+
+  it('ADM-09 : hors production, rien de configuré ne veut dire aucune collecte (et aucune valeur inventée)', () => {
+    expect(consommationDeLEnvironnement({}, 'dev', pool)).toBeUndefined();
+  });
+
+  it('ADM-09 : journal seul → trafic seulement ; avec la grappe → mémoire et processeur aussi ; 300 s par défaut', () => {
+    const journal = dossier();
+    const c = consommationDeLEnvironnement({ SOUVERAIN_CONSOMMATION_JOURNAL: journal }, 'dev', pool);
+    expect(c).toMatchObject({ dossierJournal: journal, intervalleMs: 300_000 });
+    expect(c?.metriques).toBeUndefined();
+    const g = consommationDeLEnvironnement(
+      { KUBERNETES_SERVICE_HOST: '10.0.0.1', SOUVERAIN_CONSOMMATION_INTERVALLE_S: '60' },
+      'dev',
+      pool,
+      compteDeService(),
+    );
+    expect(g?.intervalleMs).toBe(60_000);
+    expect(g?.dossierJournal).toBeUndefined();
+    expect(g?.metriques).toBeDefined();
+    const prod = consommationDeLEnvironnement(
+      { SOUVERAIN_CONSOMMATION_JOURNAL: journal, KUBERNETES_SERVICE_HOST: 'fd00::1' },
+      'prod',
+      pool,
+      compteDeService(),
+    );
+    expect(prod?.dossierJournal).toBe(journal);
+    expect(prod?.metriques).toBeDefined();
   });
 });

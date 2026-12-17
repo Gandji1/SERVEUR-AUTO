@@ -1,7 +1,9 @@
 import { createReadStream } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { pipeline } from 'node:stream';
+import { createGunzip } from 'node:zlib';
 import type pg from 'pg';
 import { espaceDe } from './deploiement.js';
 
@@ -21,6 +23,17 @@ import { espaceDe } from './deploiement.js';
  *    réponse (`size`) de chaque requête de la fenêtre, attribués par nom de site. Les en-têtes, le handshake TLS et
  *    les requêtes dont l'hôte n'est celui d'aucune application ne sont pas comptés (ces dernières sont dénombrées
  *    dans `detail.non_attribuees`).
+ * Rattachement à un intervalle (lecture, export, relevé) : une mesure appartient à ]début, fin] par la FIN de sa
+ * période (`periode_fin`) : une fenêtre de trafic [d, f) se lit donc avec la même borne f, et une mesure qui
+ * s'achève exactement à `début` appartient à l'intervalle précédent. Des intervalles contigus se partagent donc les mesures sans en compter une deux fois ;
+ * `lireMesures` et `releveConsommation` appliquent la même règle (`DANS_INTERVALLE`).
+ * Trafic : les fenêtres lues dans le journal ne se chevauchent JAMAIS (une fenêtre qui en recoupe une autre déjà
+ * mesurée est refusée : les mêmes lignes seraient comptées deux fois) ; seul le rejeu EXACT d'une fenêtre est admis
+ * (sans effet : clé unique). Limites connues : (1) la vérification est faite avant l'écriture, sans verrou propre : la
+ * collecte de fond la rend exclusive par un verrou consultatif (consommation-fond.ts), un appel manuel concurrent ne
+ * l'est pas ; (2) une fenêtre court de la fin de la précédente à « maintenant − grâce » : après une période sans
+ * aucune ligne (donc sans mesure), elle couvre aussi cette période calme, et une fenêtre qui enjambe la borne d'un
+ * intervalle de facturation est rattachée à l'intervalle où elle se termine (écart au plus d'une période de collecte).
  * NON MESURÉ (non vérifié) : volumes persistants (kubelet), stockage des bases de données, sortie réseau des pods
  * (vue de la passerelle seulement : le trafic d'un site ne passant pas par une passerelle n'est pas vu).
  */
@@ -182,12 +195,34 @@ export function analyserLigneAcces(ligne: string): LigneAcces | null {
   };
 }
 
-/** Lignes du journal d'un dossier : `acces.log` et ses fichiers de rotation (`acces-*.log`). */
-export async function* lignesDuJournal(dossier: string): AsyncGenerator<string> {
-  const fichiers = (await readdir(dossier)).filter((f) => /^acces.*\.log$/.test(f)).sort();
-  for (const f of fichiers)
-    for await (const l of createInterface({ input: createReadStream(join(dossier, f)), crlfDelay: Infinity }))
-      if (l.trim() !== '') yield l;
+/** Écart d'horloge toléré entre l'écrivain du journal et ce processus (volume partagé entre nœuds). */
+const MARGE_HORLOGE_MS = 60_000;
+
+/**
+ * Lignes du journal d'un dossier : `acces.log` et ses fichiers de rotation, en clair (`acces-*.log`) ou compressés
+ * (`acces-*.log.gz`, ce que Caddy produit à la rotation). `depuis` : un fichier dont la dernière écriture précède
+ * cet instant ne peut contenir aucune ligne de la fenêtre, il n'est pas lu (la rotation date l'archive de l'instant
+ * de la rotation, qui suit sa dernière ligne). Sans `depuis`, tous les fichiers sont lus.
+ */
+export async function* lignesDuJournal(dossier: string, depuis?: Date): AsyncGenerator<string> {
+  const fichiers = (await readdir(dossier)).filter((f) => /^acces.*\.log(\.gz)?$/.test(f)).sort();
+  for (const f of fichiers) {
+    const chemin = join(dossier, f);
+    // Un fichier purgé entre la liste et la lecture (PKI-08) n'existe plus : il n'a plus de ligne à compter.
+    let derniere: number;
+    try {
+      derniere = (await stat(chemin)).mtimeMs;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw e;
+    }
+    if (depuis !== undefined && derniere < depuis.getTime() - MARGE_HORLOGE_MS) continue;
+    // `pipeline` propage aussi une erreur de lecture du fichier au flux décompressé (rien ne reste en suspens).
+    const flux = f.endsWith('.gz')
+      ? pipeline(createReadStream(chemin), createGunzip(), () => undefined)
+      : createReadStream(chemin);
+    for await (const l of createInterface({ input: flux, crlfDelay: Infinity })) if (l.trim() !== '') yield l;
+  }
 }
 
 export interface BilanTrafic {
@@ -207,6 +242,16 @@ export async function collecterTrafic(
   debut: Date,
   fin: Date,
 ): Promise<BilanTrafic> {
+  if (!(debut.getTime() < fin.getTime())) throw new Error('fenêtre de trafic vide ou inversée');
+  // Aucune ligne du journal ne doit être comptée deux fois : refuse une fenêtre qui en recoupe une autre.
+  const recoupe = await pool.query(
+    `SELECT 1 FROM mesures_consommation
+      WHERE grandeur = 'trafic' AND source = $1 AND periode_debut < $3 AND periode_fin > $2
+        AND NOT (periode_debut = $2 AND periode_fin = $3) LIMIT 1`,
+    [SOURCE_TRAFIC, debut, fin],
+  );
+  if ((recoupe.rowCount ?? 0) > 0)
+    throw new Error('fenêtre de trafic : recoupe une fenêtre déjà mesurée (double comptage refusé)');
   const routes = await pool.query<{ nom_complet: string; organisation_id: string; nom: string }>(
     `SELECT ra.nom_complet, a.organisation_id, a.nom FROM routes_application ra JOIN applications a ON a.id = ra.application_id`,
   );
@@ -267,8 +312,29 @@ export interface Mesure {
   readonly detail: Readonly<Record<string, unknown>>;
 }
 
-/** Mesures d'UN locataire dont la période recoupe [debut, fin] : jamais celles d'un autre. */
-export async function lireMesures(pool: pg.Pool, organisationId: string, debut: Date, fin: Date): Promise<Mesure[]> {
+/** Règle unique d'appartenance à l'intervalle ]$2, $3] : la FIN de la période de la mesure. */
+const DANS_INTERVALLE = 'periode_fin > $2 AND periode_fin <= $3';
+
+/** Fin de la dernière fenêtre de trafic mesurée (toutes organisations : le journal est commun), ou `null`. */
+export async function derniereFinTrafic(pool: pg.Pool): Promise<Date | null> {
+  const r = await pool.query<{ fin: Date | null }>(
+    "SELECT max(periode_fin) AS fin FROM mesures_consommation WHERE grandeur = 'trafic' AND source = $1",
+    [SOURCE_TRAFIC],
+  );
+  return r.rows[0]?.fin ?? null;
+}
+
+/**
+ * Mesures d'UN locataire de l'intervalle ]debut, fin] (règle `DANS_INTERVALLE`) : jamais celles d'un autre.
+ * `limite` : nombre maximal de lignes ; au-delà, rend `limite + 1` lignes pour que l'appelant le détecte.
+ */
+export async function lireMesures(
+  pool: pg.Pool,
+  organisationId: string,
+  debut: Date,
+  fin: Date,
+  limite?: number,
+): Promise<Mesure[]> {
   const r = await pool.query<{
     application: string;
     grandeur: Grandeur;
@@ -281,9 +347,9 @@ export async function lireMesures(pool: pg.Pool, organisationId: string, debut: 
   }>(
     `SELECT application, grandeur, unite, valeur::text, periode_debut, periode_fin, source, detail
        FROM mesures_consommation
-      WHERE organisation_id = $1 AND periode_fin >= $2 AND periode_debut <= $3
-      ORDER BY periode_fin, application, grandeur, source`,
-    [organisationId, debut, fin],
+      WHERE organisation_id = $1 AND ${DANS_INTERVALLE}
+      ORDER BY periode_fin, application, grandeur, source${limite === undefined ? '' : ' LIMIT $4'}`,
+    limite === undefined ? [organisationId, debut, fin] : [organisationId, debut, fin, limite + 1],
   );
   return r.rows.map((l) => ({
     application: l.application,
@@ -369,7 +435,7 @@ export async function releveConsommation(
     `SELECT application, grandeur, unite, count(*)::text AS n, sum(valeur)::text AS somme,
             round(avg(valeur))::text AS moyenne, max(valeur)::text AS maximum
        FROM mesures_consommation
-      WHERE organisation_id = $1 AND periode_fin >= $2 AND periode_fin < $3
+      WHERE organisation_id = $1 AND ${DANS_INTERVALLE}
       GROUP BY application, grandeur, unite ORDER BY application, grandeur`,
     [organisationId, debut, fin],
   );

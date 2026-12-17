@@ -85,6 +85,7 @@ import {
   validerSession,
   type ConfigConnexion,
 } from '../domaine/sessions.js';
+import { exporterCsv, exporterJson, lireMesures, releveConsommation } from '../domaine/consommation.js';
 import { reactiverApplications, suspendreApplications } from '../domaine/suspension-locataire.js';
 import { changerEtatOrganisation, creerOrganisation, type Contexte } from '../domaine/organisations.js';
 import { autoriser, type Attribution, type Condition, type Role } from '@souverainnet/contracts';
@@ -540,6 +541,9 @@ function envoyer(
   return r.reponse;
 }
 
+/** ADM-09 : nombre maximal de mesures d'un export (au-delà : 413, l'appelant réduit la fenêtre). */
+const LIGNES_EXPORT_MAX = 20_000;
+
 const memeOrganisation = (x: { principal: PrincipalJeton }, organisationId: string): void => {
   // Cloisonnement : une autre organisation est introuvable, pas interdite (aucune fuite d'existence).
   identifiant(organisationId);
@@ -574,6 +578,51 @@ class ControleurOrganisations {
       quotas: o.quotas,
       creeLe: horodatage(o.cree_le),
     };
+  }
+
+  /**
+   * ADM-09 : consommation mesurée de l'organisation du jeton, sur ]depuis, jusqua] (rattachement par la fin de la
+   * période). Cloisonnée : l'organisation du chemin doit être celle du jeton, sinon 404. Droit `facturation.lire`.
+   */
+  @Get('organizations/:organisationId/consumption')
+  @Exige('consommation:lire')
+  async consommation(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Param('organisationId') id: string,
+    @Query() q: Record<string, unknown>,
+  ): Promise<unknown> {
+    memeOrganisation(contexteDe(req), id);
+    for (const nom of Object.keys(q))
+      if (!['depuis', 'jusqua', 'format'].includes(nom))
+        throw new ErreurMetier('FILTER_UNKNOWN', 400, `paramètre non pris en charge : ${nom.slice(0, 64)}`);
+    const date = (nom: 'depuis' | 'jusqua'): Date => {
+      const v = q[nom];
+      const d = typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.]+(Z|[+-]\d{2}:\d{2})$/.test(v) ? new Date(v) : null;
+      if (d === null || Number.isNaN(d.getTime()))
+        throw new ErreurMetier('VALIDATION_FAILED', 400, `${nom} : horodatage ISO 8601 obligatoire`);
+      return d;
+    };
+    const [depuis, jusqua] = [date('depuis'), date('jusqua')];
+    if (!(depuis.getTime() < jusqua.getTime()))
+      throw new ErreurMetier('VALIDATION_FAILED', 400, 'depuis doit précéder jusqua');
+    if (jusqua.getTime() - depuis.getTime() > 366 * 86_400_000)
+      throw new ErreurMetier('VALIDATION_FAILED', 400, 'fenêtre de 366 jours au plus');
+    const format = q['format'] ?? 'json';
+    if (format !== 'json' && format !== 'csv' && format !== 'releve')
+      throw new ErreurMetier('VALIDATION_FAILED', 400, 'format : json, csv ou releve');
+    if (format === 'releve')
+      return { organisation: id, lignes: await releveConsommation(this.config.pool, id, depuis, jusqua) };
+    const mesures = await lireMesures(this.config.pool, id, depuis, jusqua, LIGNES_EXPORT_MAX);
+    if (mesures.length > LIGNES_EXPORT_MAX)
+      throw new ErreurMetier('EXPORT_TOO_LARGE', 413, 'trop de mesures : réduire la fenêtre');
+    if (format === 'csv') {
+      void rep.header('content-type', 'text/csv; charset=utf-8');
+      void rep.header('content-disposition', 'attachment; filename="consommation.csv"');
+      return exporterCsv(mesures);
+    }
+    void rep.header('content-type', 'application/json; charset=utf-8');
+    return exporterJson(id, mesures);
   }
 
   @Get('organizations/:organisationId/api-tokens')
