@@ -137,12 +137,23 @@ export async function collecterMemoireProcesseur(
   return ecrites;
 }
 
-/** Stockage : octets des réservations confirmées du registre d'usage (DAT-12), par application, à l'instant donné. */
+/**
+ * Stockage : octets des réservations confirmées du registre d'usage (DAT-12), par application, à l'instant donné.
+ *
+ * UNE SEULE CLÉ d'application dans ce registre (INV-05, FIN-02) : le NOM de l'application, celui que portent la
+ * mémoire, le processeur et le trafic. Le registre d'usage du stockage, lui, désigne l'application par son identifiant
+ * technique (c'est aussi le nom de ses compartiments) ; la traduction se fait ICI, en un seul endroit, par
+ * jointure sur l'organisation et l'identifiant technique. Une réservation dont l'application n'a plus de ligne
+ * (impossible par les routes) garde sa clé d'origine plutôt que de disparaître du relevé.
+ */
 export async function collecterStockage(pool: pg.Pool, maintenant: () => Date = () => new Date()): Promise<number> {
   const t = maintenant();
   const r = await pool.query<{ organisation_id: string; application: string; octets: string; objets: string }>(
-    `SELECT organisation_id, application, sum(octets)::text AS octets, count(*)::text AS objets
-       FROM reservations_stockage WHERE etat = 'CONFIRMEE' GROUP BY organisation_id, application ORDER BY 1, 2`,
+    `SELECT s.organisation_id, coalesce(a.nom, s.application) AS application,
+            sum(s.octets)::text AS octets, count(*)::text AS objets
+       FROM reservations_stockage s
+       LEFT JOIN applications a ON a.organisation_id = s.organisation_id AND a.identifiant_technique = s.application
+      WHERE s.etat = 'CONFIRMEE' GROUP BY s.organisation_id, coalesce(a.nom, s.application) ORDER BY 1, 2`,
   );
   let ecrites = 0;
   for (const l of r.rows)
