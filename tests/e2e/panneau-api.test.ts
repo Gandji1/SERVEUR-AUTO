@@ -20,8 +20,11 @@ import { demarrerExecutant, demarrerPublieur, EXECUTANTS } from '../../apps/api/
 import { connect } from 'node:net';
 import { banc, type Banc } from '../integration/api-base.js';
 import { autoriserExtensions } from '../integration/liste-signee.js';
+import { chaineEssai } from '../securite/pki-outils.js';
 
 const KC = inject('keycloakUrl');
+// PKI-06 : chaîne publiée d'essai (éphémère) couvrant l'extension créée depuis le panneau.
+const CHAINE = chaineEssai(['essaiweb']);
 const REALM = `plateforme-web-${randomBytes(4).toString('hex')}`;
 const WEB = new URL('../../apps/web', import.meta.url).pathname;
 // Dossier propre à ce fichier : les essais en parallèle ne se partagent pas une construction.
@@ -155,6 +158,7 @@ beforeAll(async () => {
   const issuer = `${KC}/realms/${REALM}`;
   b = await banc({
     config: {
+      chainePubliee: CHAINE.chaine,
       oidc: new VerificateurOidc([
         { issuer, realm: 'plateforme', audience: 'souverain-api', clients: ['souverain-panneau'], acr: ['1'] },
       ]),
@@ -211,6 +215,7 @@ beforeAll(async () => {
   navigateur = await chromium.launch({ args: ['--no-proxy-server'] });
 }, 240_000);
 afterAll(async () => {
+  CHAINE.nettoyer();
   await navigateur.close();
   await arreterExecutant();
   await arreterPublieur();

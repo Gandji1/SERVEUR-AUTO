@@ -39,7 +39,8 @@ export interface GabaritPod {
   readonly topologySpreadConstraints: readonly {
     readonly maxSkew: number;
     readonly topologyKey: string;
-    readonly whenUnsatisfiable: 'ScheduleAnyway';
+    readonly whenUnsatisfiable: 'DoNotSchedule';
+    readonly nodeTaintsPolicy: 'Honor';
     readonly labelSelector: { readonly matchLabels: Readonly<Record<string, string>> };
   }[];
   readonly resources: {
@@ -50,8 +51,12 @@ export interface GabaritPod {
 
 /**
  * CLU-09 : deux instances d'une même application ne partagent jamais un nœud (exclusion STRICTE, par le nom
- * d'hôte) ; elles s'étalent en outre sur les zones physiques quand elles existent (préférence : un nœud sans
- * étiquette de zone ne bloque rien). CLU-10 : réservations et limites recopiées du manifeste ; CLU-11 : la
+ * d'hôte) ; elles s'étalent en outre sur les zones physiques : « DoNotSchedule » avec un écart maximal de 1
+ * impose des zones DISTINCTES tant qu'il y a des zones libres (3 instances, 3 zones : une par zone) et tolère
+ * moins de zones que d'instances (2 zones : au plus 2 + 1 ; 1 zone : aucun blocage). « nodeTaintsPolicy: Honor » :
+ * une zone dont tous les nœuds sont injoignables ne compte plus, sans quoi l'instance perdue ne serait jamais
+ * remplacée. Un nœud SANS étiquette de zone n'est pas éligible (le TDR l'exige à l'inscription : CLU-01).
+ * Ordonnancement réel : tests/grappe/placement-zones.test.ts. CLU-10 : réservations et limites recopiées du manifeste ; CLU-11 : la
  * priorité suit la classe. La classe statique n'a pas de pod propre.
  */
 export function gabaritPod(m: Manifeste): GabaritPod {
@@ -72,7 +77,13 @@ export function gabaritPod(m: Manifeste): GabaritPod {
       },
     },
     topologySpreadConstraints: [
-      { maxSkew: 1, topologyKey: CLE_ZONE, whenUnsatisfiable: 'ScheduleAnyway', labelSelector: selecteur },
+      {
+        maxSkew: 1,
+        topologyKey: CLE_ZONE,
+        whenUnsatisfiable: 'DoNotSchedule',
+        nodeTaintsPolicy: 'Honor',
+        labelSelector: selecteur,
+      },
     ],
     resources: { requests: { ...requests }, limits: { ...r.limits } },
   };

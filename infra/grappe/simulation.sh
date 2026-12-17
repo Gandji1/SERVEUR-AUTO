@@ -66,6 +66,7 @@ admission() {
 # (SOUVERAIN_GRAPPE=<nom>) en prend d'autres, sinon k3d échoue (« Pool overlaps »).
 SOUS_RESEAU=${SOUVERAIN_SOUS_RESEAU:-172.28.0.0/16}
 VIP=${SOUVERAIN_VIP:-172.28.0.250}
+export SOUVERAIN_VIP=$VIP
 vip() {
   docker build -q -t souverain-keepalived:essai infra/grappe/keepalived >/dev/null
   ips=$(for i in 0 1 2; do docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "k3d-$NOM-server-$i"; done)

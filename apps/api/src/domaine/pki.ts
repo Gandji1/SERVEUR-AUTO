@@ -269,6 +269,21 @@ export function refusActivationExtension(extension: string, chaine: readonly X50
 }
 
 /**
+ * Lit une chaîne publiée donnée en PEM (un certificat par entrée, ou un lot d'entrées). Refuse toute clé privée
+ * (ENG-10) et toute entrée sans certificat : une chaîne illisible ne doit jamais passer pour une chaîne vide.
+ */
+export function lireChainePem(pems: readonly string[]): X509Certificate[] {
+  const certs: X509Certificate[] = [];
+  for (const pem of pems) {
+    if (/PRIVATE KEY-----/.test(pem)) throw new Error('chaîne publiée : une clé privée ne doit jamais y figurer');
+    const blocs = pem.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g);
+    if (blocs === null) throw new Error('chaîne publiée : aucun certificat PEM');
+    for (const b of blocs) certs.push(new X509Certificate(b));
+  }
+  return certs;
+}
+
+/**
  * Voie de création d'extension sous contrainte : refus 422 `EXTENSION_CHAIN_REQUIRED` tant que la chaîne publiée ne
  * couvre pas l'extension, puis création par l'unique voie existante (`creerExtension`, D34 inchangée).
  * `chaine` = chaîne actuellement publiée aux clients (PEM de la racine et des intermédiaires actifs).
@@ -309,6 +324,7 @@ export const SEUILS_ALERTE_JOURS: Readonly<Record<RoleCertificat, number>> = {
 export interface EtatEcheance {
   readonly sujet: string;
   readonly role: RoleCertificat;
+  readonly empreinte: string;
   readonly finValidite: Date;
   readonly restantMs: number;
   readonly etat: 'ok' | 'alerte' | 'expire';
@@ -323,7 +339,7 @@ export function evaluerEcheance(
   const fin = new Date(cert.validTo);
   const restantMs = fin.getTime() - maintenant.getTime();
   const etat = restantMs <= 0 ? 'expire' : restantMs < seuils[role] * JOUR_MS ? 'alerte' : 'ok';
-  return { sujet: cert.subject, role, finValidite: fin, restantMs, etat };
+  return { sujet: cert.subject, role, empreinte: cert.fingerprint256, finValidite: fin, restantMs, etat };
 }
 
 export type EmettreAlerte = (niveau: 'alerte' | 'erreur', message: string, champs: Record<string, unknown>) => void;
@@ -341,7 +357,13 @@ export function alerterEcheances(
     emettre(
       e.etat === 'expire' ? 'erreur' : 'alerte',
       `certificat ${e.role} ${e.etat === 'expire' ? 'expiré' : 'proche de l’expiration'}`,
-      { sujet: e.sujet, role: e.role, finValidite: e.finValidite.toISOString(), seuilJours: seuils[e.role] },
+      {
+        sujet: e.sujet,
+        role: e.role,
+        finValidite: e.finValidite.toISOString(),
+        seuilJours: seuils[e.role],
+        empreinte: e.empreinte,
+      },
     );
   }
   return etats;

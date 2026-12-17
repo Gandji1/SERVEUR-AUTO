@@ -40,10 +40,19 @@ export interface CapaciteMontante {
 }
 
 export function capaciteMontanteRegion(mesures: readonly MesureLiaison[]): CapaciteMontante {
+  return capaciteDepuisDebits(
+    mesures.map((m) => ({ liaison: m.liaison, debitsMbps: m.sorties.map(debitMontantIperf3) })),
+  );
+}
+
+/** Même agrégation à partir des débits déjà extraits (ceux que le plan de contrôle conserve, jamais la sortie brute). */
+export function capaciteDepuisDebits(
+  mesures: readonly { readonly liaison: string; readonly debitsMbps: readonly number[] }[],
+): CapaciteMontante {
   if (mesures.length === 0) throw new RangeError('aucune liaison mesurée');
   const liaisons = mesures.map((m) => {
-    if (m.sorties.length === 0) throw new RangeError(`liaison ${m.liaison} : aucune série`);
-    return { liaison: m.liaison, mbps: Math.floor(Math.min(...m.sorties.map(debitMontantIperf3))) };
+    if (m.debitsMbps.length === 0) throw new RangeError(`liaison ${m.liaison} : aucune série`);
+    return { liaison: m.liaison, mbps: Math.floor(Math.min(...m.debitsMbps)) };
   });
   const totalMbps = liaisons.reduce((s, l) => s + l.mbps, 0);
   return { liaisons, totalMbps, apresPerteMbps: totalMbps - Math.max(...liaisons.map((l) => l.mbps)) };

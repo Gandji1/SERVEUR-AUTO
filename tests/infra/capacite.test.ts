@@ -1,10 +1,9 @@
 /**
  * T2-12 — configuration de capacité et de placement : CLU-09, CLU-10, CLU-11, PRF-04. Ces essais contrôlent la
- * COHÉRENCE des fichiers (jamais l'ordonnancement réel d'une grappe) : le comportement sur la grappe reste
- * « non vérifié sur banc » (le banc k3d n'a pas été utilisé pour ce ticket).
+ * COHÉRENCE des fichiers ; l'ordonnancement réel de CLU-09 est exécuté par tests/grappe/placement-zones.test.ts.
  */
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, readFileSync } from 'node:fs';
+import { accessSync, constants, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseAllDocuments } from 'yaml';
@@ -22,6 +21,10 @@ function au<T>(d: unknown, chemin: string): T {
   for (const k of chemin.split('.')) c = typeof c === 'object' && c !== null ? (c as Doc)[k] : undefined;
   return c as T;
 }
+const fichiersYaml = (dossier: string): string[] =>
+  readdirSync(dossier, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? fichiersYaml(join(dossier, e.name)) : /\.ya?ml$/.test(e.name) ? [join(dossier, e.name)] : [],
+  );
 const docs = (c: string): Doc[] => parseAllDocuments(lire(c)).map((d) => d.toJSON() as Doc);
 const unique = (c: string, kind: string): Doc => {
   const l = docs(c).filter((d) => d['kind'] === kind);
@@ -161,5 +164,50 @@ describe('PRF-04 — dispositif de mesure de la capacité montante', () => {
     expect(lancer('Region', 'a', '10.0.0.1', 'srv')).toBe(64); // majuscule
     expect(lancer('mere', 'a', '10.0.0.1', 'srv', 'x')).toBe(64); // séries non entières
     expect(lancer('mere', 'a b', '10.0.0.1', 'srv')).toBe(64);
+  });
+});
+
+describe('CLU-09 — répliques de volume Longhorn et répartition par zone', () => {
+  const reglages = docs('infra/platform/longhorn/reglages.yaml');
+  const valeur = (nom: string): unknown => reglages.find((d) => au(d, 'metadata.name') === nom)?.['value'];
+
+  it('CLU-09 : Longhorn interdit deux répliques d’un volume sur le même nœud (anti-affinité stricte)', () => {
+    expect(valeur('replica-soft-anti-affinity')).toBe('false');
+  });
+
+  it('CLU-09 : répartition par zone de Longhorn : « true » (préférence, repli faute de zones) ; décision MOA en attente', () => {
+    // Valeur exacte retenue : « true ». « false » (strict) refuserait un volume dans une région à moins de 3 zones,
+    // ce que « lorsqu'elles existent » (TDR) n'impose pas. Changer cette valeur est une décision du MOA.
+    expect(valeur('replica-zone-soft-anti-affinity')).toBe('true');
+  });
+
+  it('CLU-09 : une seule déclaration de la StorageClass « longhorn » (celle de l’installation), à 3 répliques ; aucune base n’en dépend (DAT-15)', () => {
+    const declarations = fichiersYaml(join(R, 'infra'))
+      .filter((f) => /kind:\s*StorageClass/.test(readFileSync(f, 'utf8')))
+      .flatMap((f) => parseAllDocuments(readFileSync(f, 'utf8')).map((x) => x.toJSON() as Doc | null))
+      .filter((d) => d?.['kind'] === 'StorageClass' && au(d, 'metadata.name') === 'longhorn');
+    expect(declarations, 'StorageClass « longhorn » déclarée dans le dépôt : l’installation la crée').toHaveLength(0);
+    expect(reglages.some((d) => d['kind'] === 'StorageClass')).toBe(false);
+    const valeurs = docs('infra/platform/longhorn/valeurs.yaml')[0];
+    expect(au(valeurs, 'persistence.defaultClassReplicaCount')).toBe(3);
+    for (const f of [
+      'infra/platform/cnpg/grappe-mutualisee.yaml',
+      'infra/platform/cnpg/grappe-dediee.yaml',
+      'infra/platform/mariadb/grappe-mutualisee.yaml',
+    ])
+      expect(lire(f), f).not.toMatch(/storageClass(Name)?:\s*longhorn/);
+  });
+
+  it('CLU-09 : les bases (PostgreSQL, MariaDB) sont aussi réparties par ZONE (DoNotSchedule), pas seulement par nœud', () => {
+    const cibles: Array<[string, Doc]> = [
+      ['cnpg mutualisée', unique('infra/platform/cnpg/grappe-mutualisee.yaml', 'Cluster')],
+      ['cnpg dédiée', unique('infra/platform/cnpg/grappe-dediee.yaml', 'Cluster')],
+      ['mariadb', unique('infra/platform/mariadb/grappe-mutualisee.yaml', 'MariaDB')],
+    ];
+    for (const [nom, d] of cibles) {
+      const c = au<Doc[] | undefined>(d, 'spec.topologySpreadConstraints') ?? [];
+      const z = c.find((x) => x['topologyKey'] === 'topology.kubernetes.io/zone');
+      expect(z, nom).toMatchObject({ maxSkew: 1, whenUnsatisfiable: 'DoNotSchedule', nodeTaintsPolicy: 'Honor' });
+    }
   });
 });

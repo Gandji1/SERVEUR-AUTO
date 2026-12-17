@@ -346,9 +346,14 @@ describe('CLU-10 — réservations et limites déclarées ; CLU-09 et CLU-11 —
     ]);
   });
 
-  it('CLU-09 : étalement sur les zones physiques, sans bloquer quand elles n’existent pas', () => {
+  it('CLU-09 : étalement sur les zones physiques : écart de 1 au plus, jamais de partage de zone évitable', () => {
     const [c] = gabaritPod(manifeste('argent')).topologySpreadConstraints;
-    expect(c).toMatchObject({ topologyKey: CLE_ZONE, maxSkew: 1, whenUnsatisfiable: 'ScheduleAnyway' });
+    expect(c).toMatchObject({
+      topologyKey: CLE_ZONE,
+      maxSkew: 1,
+      whenUnsatisfiable: 'DoNotSchedule',
+      nodeTaintsPolicy: 'Honor',
+    });
   });
 
   it('CLU-10 : réservations et limites du manifeste recopiées ; réservation absente = limite (α = 1)', () => {

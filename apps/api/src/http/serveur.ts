@@ -58,7 +58,8 @@ import {
   type ConfigMedias,
 } from '../domaine/envoi-presigne.js';
 import { servirMedia } from '../domaine/service-medias.js';
-import { chargerListeExtensions, creerExtension, listerExtensions } from '../domaine/extensions.js';
+import { chargerListeExtensions, listerExtensions } from '../domaine/extensions.js';
+import { creerExtensionSousContrainte, lireChainePem } from '../domaine/pki.js';
 import {
   adhesion,
   creerJetonInscription,
@@ -68,6 +69,7 @@ import {
   type ActionNoeud,
   type PorteGrappe,
 } from '../domaine/noeuds.js';
+import { capacitesMontantes, enregistrerMesures } from '../domaine/mesures-montantes.js';
 import { activer, sessionSecours } from '../domaine/secours.js';
 import {
   consommerRetour,
@@ -146,6 +148,12 @@ export interface ConfigApi {
   readonly horloge?: () => Date;
   /** DNS-01 (D34) : clés publiques Ed25519 de confiance de la liste signée des extensions ; absent : aucun chargement. */
   readonly clesConfiguration?: readonly KeyObject[];
+  /**
+   * PKI-06, E-18 : chaîne publiée active (racine et intermédiaires, PEM, jamais de clé privée). POST /extensions
+   * ne crée une extension que si chaque autorité de cette chaîne la couvre ; sans chaîne configurée (absente ou
+   * vide), la création est refusée (422 EXTENSION_CHAIN_REQUIRED), dans tous les profils : aucun contournement.
+   */
+  readonly chainePubliee?: readonly string[];
   /** CLU-04, E-20 : accès à la grappe de la région (jetons d'amorçage, nœuds) ; absent : aucune adhésion. */
   readonly grappe?: PorteGrappe;
   /** T2-11 : moteur de déploiement (APP-01 à APP-06) ; absent : les routes `/applications` répondent 503. */
@@ -1135,8 +1143,10 @@ class ControleurPlateforme {
     @Body() corps: unknown,
   ): Promise<unknown> {
     const n = validerCorps('creerExtension', corps) as { nom: string };
+    // PKI-06 : la chaîne publiée est lue à chaque appel (une chaîne illisible refuse, elle ne passe jamais pour vide).
+    const chaine = this.config.chainePubliee === undefined ? [] : lireChainePem(this.config.chainePubliee);
     const r = await idempotentPlateforme(this.config, req, 'creerExtension', corps, async (c, x) => {
-      const e = await creerExtension(c, x, n.nom, x.plateforme.utilisateurId);
+      const e = await creerExtensionSousContrainte(c, x, n.nom, x.plateforme.utilisateurId, chaine);
       return {
         statut: 201,
         reponse: { id: e.id, nom: e.nom, etat: e.etat, creeLe: horodatage(e.creeLe), voisines: e.voisines },
@@ -2116,6 +2126,37 @@ const ControleurChangements = creerControleurChangements({
   identifiant,
 });
 
+/**
+ * PRF-04 : débits montants mesurés par région (infra/reseau/mesure-montante.sh). Le panneau lit la capacité ICI ;
+ * une région sans mesure n'apparaît pas (jamais de 0). Dépôt réservé à la gestion des régions.
+ */
+@Controller('api/v1')
+class ControleurMesuresMontantes {
+  constructor(@Inject(CONFIG) private readonly config: ConfigApi) {}
+
+  @Get('uplink-capacity')
+  @Plateforme('noeud.lire')
+  async lire(): Promise<unknown> {
+    const l = await capacitesMontantes(this.config.pool);
+    return { elements: l.map((r) => ({ ...r, mesureLe: horodatage(r.mesureLe) })), suivant: null };
+  }
+
+  @Post('uplink-measurements')
+  @Plateforme('region.gerer')
+  async deposer(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    const m = validerCorps('deposerMesuresMontantes', corps) as { region: string; liaison: string; sorties: unknown[] };
+    const r = await idempotentPlateforme(this.config, req, 'deposerMesuresMontantes', corps, async (c) => ({
+      statut: 201,
+      reponse: { series: await enregistrerMesures(c, m.region, m.liaison, m.sorties) },
+    }));
+    return envoyer(rep, r);
+  }
+}
+
 const CONTROLEURS = [
   ControleurAudit,
   ControleurSecours,
@@ -2130,6 +2171,7 @@ const CONTROLEURS = [
   ControleurMedias,
   ControleurDerogations,
   ControleurChangements,
+  ControleurMesuresMontantes,
 ] as const;
 
 export interface RoutePlateforme {

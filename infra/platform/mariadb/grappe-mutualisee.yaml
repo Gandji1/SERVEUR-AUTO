@@ -14,6 +14,16 @@ spec:
     enabled: true
   affinity:
     antiAffinityEnabled: true
+  # CLU-09 : par ZONE (en plus du nœud ci-dessus). « DoNotSchedule » avec maxSkew 1 : des zones distinctes tant
+  # qu'il en reste de libres (3 instances, 3 zones : une par zone) ; avec moins de zones que d'instances, l'écart
+  # reste ≤ 1, et une région à zone unique n'est jamais bloquée. « Honor » : une zone dont les nœuds sont tous
+  # injoignables ne compte plus (sinon l'instance perdue ne serait jamais remplacée). Essai : tests/grappe/placement-zones.test.ts.
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: topology.kubernetes.io/zone
+      whenUnsatisfiable: DoNotSchedule
+      nodeTaintsPolicy: Honor
+      labelSelector: { matchLabels: { 'app.kubernetes.io/instance': mariadb-mutualisee } }
   storage:
     size: 2Gi
     storageClassName: local-path

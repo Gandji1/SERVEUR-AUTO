@@ -41,6 +41,14 @@ export interface SessionOuverte {
   readonly courante: boolean;
 }
 
+/** PRF-04 : capacité montante MESURÉE d'une région (valeurs du serveur, issues des mesures stockées). */
+export interface CapaciteRegionVue {
+  readonly region: string;
+  readonly totalMbps: number;
+  readonly apresPerteMbps: number;
+  readonly liaisons: readonly { readonly liaison: string; readonly mbps: number }[];
+}
+
 /** Toutes les opérations sont asynchrones : la source API les exécute sur le serveur, qui fait foi. */
 export interface Source {
   readonly nom: 'demonstration' | 'api';
@@ -50,6 +58,8 @@ export interface Source {
   changerEtatClient(id: string, vers: EtatClient): Promise<void>;
   extensions(): Promise<Extension[]>;
   creerExtension(nom: string): Promise<Extension>;
+  /** PRF-04 : régions mesurées (API seulement) ; une région sans mesure n'y figure pas. */
+  capaciteMontante?(): Promise<CapaciteRegionVue[]>;
   /** ADM-05 : sessions du compte connecté (API seulement). */
   sessions?(): Promise<SessionOuverte[]>;
   revoquerSession?(id: string): Promise<void>;
