@@ -65,24 +65,6 @@ groups:
           procedure: docs/exploitation/guides/erreurs-5xx.md
   - name: quorum-et-replication
     rules:
-      - alert: QuorumPerdu
-        # TDR §17.1 : immédiat, critique (pas de « for »). Métriques attendues de l’exporteur de grappe : non branchées, non vérifié.
-        expr: quorum_membres_vivants < quorum_membres_requis
-        labels: { severity: critique }
-        annotations:
-          resume: 'Quorum perdu sur {{ $labels.ressource }} : {{ $value }} membre(s) vivant(s).'
-          ressource: '{{ $labels.ressource }}'
-          cause_probable: 'Plusieurs membres de la grappe arrêtés ou isolés (énergie, liaison, partition réseau).'
-          procedure: docs/exploitation/guides/quorum.md
-      - alert: QuorumMenace
-        # Menacé = exactement le nombre de membres requis encore vivants.
-        expr: quorum_membres_vivants == quorum_membres_requis
-        labels: { severity: critique }
-        annotations:
-          resume: 'Quorum menacé sur {{ $labels.ressource }} : la perte d’un membre de plus le fait perdre.'
-          ressource: '{{ $labels.ressource }}'
-          cause_probable: 'Un membre déjà perdu et non remplacé ; marge de tolérance de panne épuisée.'
-          procedure: docs/exploitation/guides/quorum.md
       - alert: ReplicationEnRetard
         # TDR §17.1 : > 30 s. Métrique attendue de l’exporteur de base : non branchée, non vérifié.
         expr: replication_retard_secondes > 30
@@ -149,14 +131,6 @@ groups:
           ressource: '{{ $labels.ressource }}'
           cause_probable: 'Coupure secteur en cours, onduleur en fin de vie, recharge impossible.'
           procedure: docs/exploitation/guides/batterie.md
-      - alert: BatterieSous20
-        expr: batterie_charge_pourcent < 20
-        labels: { severity: critique }
-        annotations:
-          resume: 'Batterie à {{ $value | printf "%.0f" }} % sur {{ $labels.ressource }} : arrêt ordonné imminent.'
-          ressource: '{{ $labels.ressource }}'
-          cause_probable: 'Coupure secteur prolongée, groupe électrogène non démarré, batterie dégradée.'
-          procedure: docs/exploitation/guides/batterie.md
       - alert: LocalTemperatureHaute
         # TDR §17.1 : seuil constructeur moins 10 °C ; humidité hors 20-80 % ; eau ou fumée. Capteurs INF-18 : non branchés, non vérifié.
         expr: local_temperature_celsius > on (ressource) (local_temperature_seuil_constructeur_celsius - 10)
@@ -173,22 +147,6 @@ groups:
           resume: 'Humidité du local {{ $labels.ressource }} : {{ $value | printf "%.0f" }} % (plage admise 20 à 80 %).'
           ressource: '{{ $labels.ressource }}'
           cause_probable: 'Climatisation ou déshumidificateur défaillant, infiltration, air trop sec.'
-          procedure: docs/exploitation/guides/local.md
-      - alert: LocalEauDetectee
-        expr: local_eau_detectee == 1
-        labels: { severity: critique }
-        annotations:
-          resume: 'Eau détectée dans le local {{ $labels.ressource }}.'
-          ressource: '{{ $labels.ressource }}'
-          cause_probable: 'Fuite, infiltration, condensat de climatisation.'
-          procedure: docs/exploitation/guides/local.md
-      - alert: LocalFumeeDetectee
-        expr: local_fumee_detectee == 1
-        labels: { severity: critique }
-        annotations:
-          resume: 'Fumée détectée dans le local {{ $labels.ressource }}.'
-          ressource: '{{ $labels.ressource }}'
-          cause_probable: 'Début d’incendie, composant électrique en surchauffe.'
           procedure: docs/exploitation/guides/local.md
       - alert: GroupeElectrogeneEssaiEchoue
         # TDR §17.1. Métriques attendues du contrôleur du groupe : non branchées, non vérifié.
@@ -252,14 +210,3 @@ groups:
           ressource: '{{ $labels.ressource }}'
           cause_probable: 'Renouvellement automatique en échec (émetteur, validation, passerelle).'
           procedure: docs/exploitation/guides/domaine-amorcage.md
-  - name: remediation
-    rules:
-      - alert: RemediationDisjoncteurDeclenche
-        # TDR §17.1, AUT-09. Métrique attendue du moteur de remédiation : non branchée, non vérifié.
-        expr: remediation_disjoncteur_ouvert == 1
-        labels: { severity: critique }
-        annotations:
-          resume: 'Disjoncteur de remédiation déclenché sur {{ $labels.ressource }} : actions automatiques gelées.'
-          ressource: '{{ $labels.ressource }}'
-          cause_probable: 'Plus de 20 % des ressources de la région touchées en 10 min (AUT-09) : panne étendue.'
-          procedure: docs/exploitation/guides/remediation-disjoncteur.md

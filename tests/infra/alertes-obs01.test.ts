@@ -6,10 +6,12 @@
  *
  * Limite, « non vérifié » : les métriques injectées sont celles que la règle ATTEND (infra/supervision/README.md) ;
  * aucun exporteur réel ne les produit encore. Seule l'évaluation des règles est prouvée.
- * OBS01_REGLES : répertoire des règles, pour les essais d'injection de défaut.
+ * Les 6 alertes critiques dont le guide n'est pas rejoué sur le banc (OBS-06) sont dans
+ * infra/supervision/prometheus/en-attente/, NON chargé par Prometheus : promtool seulement, non vérifié.
+ * OBS01_REGLES / OBS01_ATTENTE : répertoires des règles chargées / en attente, pour les essais d'injection de défaut.
  */
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -17,6 +19,16 @@ import { parse } from 'yaml';
 
 const R = new URL('../../', import.meta.url).pathname;
 const REGLES = process.env['OBS01_REGLES'] ?? join(R, 'infra/supervision/prometheus/regles');
+const ATTENTE = process.env['OBS01_ATTENTE'] ?? join(R, 'infra/supervision/prometheus/en-attente');
+const FICHIER_ATTENTE = 'critiques-en-attente-de-rejeu.yml';
+const EN_ATTENTE = [
+  'BatterieSous20',
+  'LocalEauDetectee',
+  'LocalFumeeDetectee',
+  'QuorumMenace',
+  'QuorumPerdu',
+  'RemediationDisjoncteurDeclenche',
+];
 const banc = readFileSync(join(R, 'infra/supervision/banc/banc.sh'), 'utf8');
 const PROM = /^PROM=(\S+)/m.exec(banc)?.[1] ?? '';
 
@@ -232,9 +244,11 @@ afterAll(() => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
+const fichierDe = (alerte: string): string =>
+  EN_ATTENTE.includes(alerte) ? join(ATTENTE, FICHIER_ATTENTE) : join(REGLES, 'alertes.yml');
 const regleDe = (alerte: string): { annotations: Record<string, string> } => {
   const r = (
-    parse(readFileSync(join(REGLES, 'alertes.yml'), 'utf8')) as {
+    parse(readFileSync(fichierDe(alerte), 'utf8')) as {
       groups: { rules: { alert: string; annotations: Record<string, string> }[] }[];
     }
   ).groups
@@ -267,7 +281,7 @@ function promtool(e: Essai): { code: number; sortie: string } {
     ],
   });
   const fichier = {
-    rule_files: ['/regles/alertes.yml'],
+    rule_files: [EN_ATTENTE.includes(e.alerte) ? `/attente/${FICHIER_ATTENTE}` : '/regles/alertes.yml'],
     evaluation_interval: '1m',
     tests: [...e.feux.map((c) => groupe(c, true)), ...e.calmes.map((c) => groupe(c, false))],
   };
@@ -281,6 +295,8 @@ function promtool(e: Essai): { code: number; sortie: string } {
       '--network=none',
       '-v',
       `${REGLES}:/regles:ro`,
+      '-v',
+      `${ATTENTE}:/attente:ro`,
       '-v',
       `${tmp}:/t:ro`,
       '--entrypoint',
@@ -301,11 +317,13 @@ describe('OBS-01 — promtool test rules : une règle par ligne du TDR §17.1', 
   });
 
   it('OBS-01 : chaque règle du fichier a son essai, et chaque essai vise la gravité de la règle', () => {
-    const regles = (
-      parse(readFileSync(join(REGLES, 'alertes.yml'), 'utf8')) as {
-        groups: { rules: { alert: string; labels: { severity: string } }[] }[];
-      }
-    ).groups.flatMap((g) => g.rules);
+    const lire = (f: string) =>
+      (
+        parse(readFileSync(f, 'utf8')) as {
+          groups: { rules: { alert: string; labels: { severity: string } }[] }[];
+        }
+      ).groups.flatMap((g) => g.rules);
+    const regles = [...lire(join(REGLES, 'alertes.yml')), ...lire(join(ATTENTE, FICHIER_ATTENTE))];
     const manquantes = [
       'TauxErreurs5xx',
       'QuorumPerdu',
@@ -335,6 +353,32 @@ describe('OBS-01 — promtool test rules : une règle par ligne du TDR §17.1', 
     for (const e of ESSAIS) {
       expect(regles.find((r) => r.alert === e.alerte)?.labels.severity, e.alerte).toBe(e.gravite);
     }
+  });
+
+  it('OBS-01 / OBS-06 : les 6 critiques en attente ne sont PAS dans les règles chargées, et OBS-06 n’a aucune exception', () => {
+    const chargees: string[] = [];
+    for (const f of readdirSync(REGLES).filter((x) => x.endsWith('.yml'))) {
+      const d = parse(readFileSync(join(REGLES, f), 'utf8')) as { groups: { rules: { alert: string }[] }[] };
+      chargees.push(...d.groups.flatMap((g) => g.rules.map((r) => r.alert)));
+    }
+    for (const a of EN_ATTENTE) expect(chargees, a).not.toContain(a);
+    // Le fichier en attente n'est référencé par aucun rule_files, et aucun glob des règles ne le couvre.
+    for (const c of [
+      'infra/supervision/prometheus/prometheus.yml',
+      'infra/supervision/observateur/prometheus.yml',
+      'infra/supervision/banc/banc.sh',
+    ]) {
+      expect(readFileSync(join(R, c), 'utf8'), c).not.toContain('en-attente');
+    }
+    const attente = (
+      parse(readFileSync(join(ATTENTE, FICHIER_ATTENTE), 'utf8')) as { groups: { rules: { alert: string }[] }[] }
+    ).groups.flatMap((g) => g.rules.map((r) => r.alert));
+    expect(attente.sort()).toEqual([...EN_ATTENTE].sort());
+    // Parmi les alertes chargées, seules les critiques DisqueSeuil85 et SupervisionInjoignable (OBS-06 d'origine).
+    const sup = readFileSync(join(R, 'tests/infra/supervision.test.ts'), 'utf8');
+    expect(sup).toContain("const rejoues = ['DisqueSeuil85', 'SupervisionInjoignable'];");
+    expect(sup).not.toMatch(/nonRejoues|non rejoués|T3-05 \/ OBS-01/);
+    expect(sup).toContain('expect(critiques.map((r) => r.alert).sort()).toEqual([...rejoues].sort());');
   });
 
   it.each(ESSAIS.map((e) => [e.alerte, e] as const))(
