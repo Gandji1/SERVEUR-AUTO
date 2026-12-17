@@ -42,7 +42,8 @@ import { isIP } from 'node:net';
  *   L'API Kubernetes est celle de la grappe (compte de service du pod) ; aucun service de données (PorteDonnees) ni
  *   magasin d'archives n'est branché : suppression et migration restent refusées, l'archive ZIP reste fermée.
  *   SOUVERAIN_PASSERELLES_CONFIG  fichier JSON des passerelles HTTPS par région (cibles d'exécution, autorité ACME) :
- *                              active le planificateur SEC-10/PKI-07 (régénération et application sans action humaine)
+ *                              active le planificateur SEC-10/PKI-07 (régénération et application sans action humaine) ;
+ *                              obligatoire en prod. PASSERELLE_ACME_INTERNES : répertoires ACME internes (DNS-18)
  */
 import { randomBytes, type KeyObject } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -82,8 +83,7 @@ import { analyseOsvHorsLigne, sbomSyft } from './domaine/construction.js';
 import { lireModeleEspace } from './domaine/deploiement.js';
 import { mediasDeLEnvironnement } from './infra/medias-env.js';
 import { powerDns } from './infra/powerdns.js';
-import { passerellesDeLEnvironnement, portePasserelle } from './infra/passerelle-porte.js';
-import { demarrerPlanificateurPasserelles } from './domaine/passerelles.js';
+import { demarrerPasserelles } from './infra/passerelle-porte.js';
 import {
   demarrerReconciliationDns,
   surveillerSeries,
@@ -502,6 +502,8 @@ export interface Intervalles {
   readonly alertesMs: number;
   /** DNS-15 : relevé des numéros de série (30 s par défaut). */
   readonly seriesMs?: number;
+  /** SEC-10, PKI-07 : tour du planificateur des passerelles (30 s par défaut). */
+  readonly passerellesMs?: number;
 }
 
 export async function demarrer(
@@ -670,12 +672,12 @@ export async function demarrer(
       : demarrerReconciliationDns(pool, dns, zonesDns, (m, champs) => config.journal?.('alerte', m, champs));
   // SEC-10, PKI-07 : le planificateur des passerelles relit le registre toutes les 30 s ; un changement du registre
   // (route, site désactivé, dérogation) ou l'échéance J+14 régénère et applique la configuration, sans action humaine.
-  const arretsPasserelles = passerellesDeLEnvironnement(env).map((r) =>
-    demarrerPlanificateurPasserelles(
-      portePasserelle({ pool, region: r.region, cibles: r.cibles }),
-      () => r.options,
-      (m, champs) => config.journal?.('alerte', m, { region: r.region, ...champs }),
-    ),
+  const arreterPasserelles = demarrerPasserelles(
+    env,
+    profil,
+    pool,
+    (m, champs) => config.journal?.('alerte', m, champs),
+    intervalles.passerellesMs ?? 30_000,
   );
   const executants = {
     ...(grappe === undefined ? EXECUTANTS : { ...EXECUTANTS, ...executantsNoeuds() }),
@@ -727,7 +729,7 @@ export async function demarrer(
       await arreterExecutant();
       await arreterPublieur();
       await arreterDns();
-      await Promise.all(arretsPasserelles.map((a) => a()));
+      await arreterPasserelles();
       await serveur.fermer();
       valkey?.disconnect();
       abonne?.disconnect();

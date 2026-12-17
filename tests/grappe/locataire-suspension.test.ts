@@ -124,6 +124,7 @@ const attendre = async (quoi: string, ms: number, cond: () => boolean | Promise<
 };
 
 let pool: pg.Pool;
+let proprietaire: pg.Pool;
 let fermerBase: () => Promise<void>;
 let zot: ZotEssai;
 let acces: AccesApi;
@@ -344,6 +345,7 @@ beforeAll(async () => {
   });
   const b = await baseDeTest();
   pool = b.pool;
+  proprietaire = b.proprietaire;
   fermerBase = b.fermer;
   org = await transaction(pool, (c) => creerOrganisation(c, ctx(), IDENT_ORG, 'org c3'));
   extension = `c3x${sfx}`;
@@ -661,8 +663,9 @@ describe('ADM-08 — suspension d’un locataire réel sans destruction', () => 
     });
     await new Promise<void>((ok) => amont.listen(0, '0.0.0.0', ok));
     amontAdresse = `${passerelleReseau}:${String((amont.address() as { port: number }).port)}`;
-    await pool.query(
-      "INSERT INTO routes_passerelle (nom, region, amont, en_ligne_le, niveau_crs) VALUES ($1, $2, $3, now() - interval '30 days', 1)",
+    // Le rôle applicatif ne date pas la mise en ligne (0040) : un site ancien est installé par le propriétaire des tables.
+    await proprietaire.query(
+      "INSERT INTO routes_passerelle (nom, region, amont, en_ligne_le) VALUES ($1, $2, $3, now() - interval '30 days')",
       [domaine, REGION, amontAdresse],
     );
     const r0 = await lireRegistrePasserelle(pool, REGION);

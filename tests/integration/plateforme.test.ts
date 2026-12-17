@@ -565,6 +565,7 @@ describe('ADM-01 — matrice rôles × routes de la plateforme, éprouvée contr
     'POST /api/v1/nodes/:noeudId/actions/vidanger': 'noeud.maintenance',
     'POST /api/v1/nodes/:noeudId/actions/annuler': 'noeud.maintenance',
     'POST /api/v1/nodes/:noeudId/actions/retirer': 'noeud.retirer',
+    'POST /api/v1/waf-derogations/:demandeId/actions/approuver': 'derogation.approuver',
   };
 
   it('ADM-01 : chaque route de plateforme est gardée par l’action attendue, et aucune route n’échappe à la liste', () => {
