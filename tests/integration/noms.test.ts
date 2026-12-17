@@ -1358,8 +1358,48 @@ describe('T2-01 — corrections : transfert expiré ou refusé, région, verrous
     );
     expect(d.titulaire_id).toBe(autre);
     expect(d.generation).toBe(3);
+    // Rejeu d'une preuve ANTÉRIEURE vers le MÊME receveur : le nom revient chez le cédant d'origine par acte d'office,
+    // puis un UPDATE direct vers `x` s'appuie sur l'ancienne ligne ACCEPTE (cédant → x, tranchée dans une autre
+    // transaction) : refusé, seule une preuve tranchée dans la transaction courante vaut.
+    const retour = await transaction(pool, (c) =>
+      transfererDOffice(
+        c,
+        ctx(),
+        n.id,
+        titulaireId,
+        'retour au titulaire d’origine, décision du 2026-12-03',
+        'super_administrateur',
+      ),
+    );
+    expect(retour.titulaire_id).toBe(titulaireId);
+    await expect(
+      pool.query('UPDATE noms SET titulaire_id = $2, generation = generation + 1 WHERE id = $1', [n.id, x]),
+    ).rejects.toThrow(/sans transfert accepté/);
+    expect(await titulaireDe(n.id)).toBe(titulaireId);
     // La probe ne change rien au reste : écriture sans changement de titulaire (version) toujours admise.
     await expect(pool.query('UPDATE noms SET version = version + 1 WHERE id = $1', [n.id])).resolves.toBeTruthy();
+  });
+
+  it('DNS-07 : la preuve de transfert est liée au NOM : un acte d’office sur un nom ne déplace pas un autre nom de la même transaction', async () => {
+    const x = await orgReceveuse();
+    const n1 = await nomActif();
+    const n2 = await nomActif();
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await transfererDOffice(client, ctx(), n1.id, x, 'décision de justice du 2026-12-04', 'super_administrateur');
+      // Même cédant, même receveur, même transaction : seule la ligne de transfert du nom n1 existe.
+      await expect(
+        client.query('UPDATE noms SET titulaire_id = $2, generation = generation + 1 WHERE id = $1', [n2.id, x]),
+      ).rejects.toThrow(/sans transfert accepté ou acte d.office/);
+    } finally {
+      await client.query('ROLLBACK').catch(() => undefined);
+      client.release();
+    }
+    expect(
+      (await pool.query<{ titulaire_id: string }>('SELECT titulaire_id FROM noms WHERE id = $1', [n2.id])).rows[0]
+        ?.titulaire_id,
+    ).toBe(titulaireId);
   });
 
   /** Tables du registre déduites du CATALOGUE : toutes celles qui portent le déclencheur de région. */

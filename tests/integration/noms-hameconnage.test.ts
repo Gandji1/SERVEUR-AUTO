@@ -169,7 +169,20 @@ describe('T2-03 — extensions alignées', () => {
       transaction(pool, (c) =>
         ajouterEnregistrement(c, ctx(), titulaireId, { nomId: n, sousDomaine, type: 'A', valeur: '41.79.1.2' }, PLAGES),
       );
-    for (const sd of ['xn--pypal-4ve', 'www.xn--pypal-4ve', 'a--b', 'x', 'www.x', 'a'.repeat(64), '12'])
+    for (const sd of [
+      'xn--pypal-4ve',
+      'www.xn--pypal-4ve',
+      'a--b',
+      'x',
+      'www.x',
+      'a'.repeat(64),
+      '12',
+      // La faute n'est pas toujours sur la dernière étiquette : chaque étiquette est contrôlée.
+      'a--b.www',
+      'xn--pypal-4ve.www',
+      'x.www',
+      'www.x.www',
+    ])
       await expect(ajouter(nom.id, sd), sd).rejects.toMatchObject({ code: 'LABEL_INVALID', statut: 422 });
     // Les mêmes valeurs au second niveau sont refusées de la même façon (cohérence).
     for (const e of ['xn--pypal-4ve', 'a--b', 'x'])
