@@ -323,6 +323,54 @@ describe('DAT-10, DAT-11, DAT-12 — routes HTTP des médias (serveur réel)', (
     expect(await usage(l.organisationId), 'le tour de purge du serveur n’a rien libéré').toBe(0);
   });
 
+  it('DAT-12 : le tour de purge du serveur reçoit le dépôt de la zone servie — la publication `_publication/<id>` d’une réservation abandonnée est effacée', async () => {
+    const l = await b.locataire();
+    const a = await creerApplication(b, l);
+    const e = await envoyer(l, a.id, { cle: 'media/abandon.png', type: 'image/png', taille: 1000 });
+    expect(e.statut, JSON.stringify(e.corps)).toBe(201);
+    const id = String(e.corps['reservation']);
+    const d = depotsDe(a.technique);
+    d.servi.m.set(`_publication/${id}`, PNG(1000, 4)); // laissée par une promotion interrompue avant sa confirmation
+    await b.proprietaire.query(
+      "UPDATE reservations_stockage SET echeance = now() - interval '1 minute' WHERE id = $1",
+      [id],
+    );
+    for (let i = 0; i < 50 && d.servi.m.has(`_publication/${id}`); i++) await new Promise((ok) => setTimeout(ok, 100));
+    expect(d.servi.m.has(`_publication/${id}`), 'la purge du serveur ne reçoit pas le dépôt servi').toBe(false);
+  });
+
+  it('INV-04 / DAT-12 : arrêt entre la confirmation et la copie — la route répond en erreur, le tour de fond du serveur rend ensuite l’objet servi (réconciliation)', async () => {
+    const l = await b.locataire();
+    const a = await creerApplication(b, l);
+    const e = await envoyer(l, a.id, { cle: 'media/reconcilie.png', type: 'image/png', taille: 1000 });
+    expect(e.statut, JSON.stringify(e.corps)).toBe(201);
+    const id = String(e.corps['reservation']);
+    const d = depotsDe(a.technique);
+    d.quarantaine.m.set(`q/${id}`, PNG(1000, 8));
+    const deposer = d.servi.deposer;
+    d.servi.deposer = (c, o, t) =>
+      c === 'media/reconcilie.png' ? Promise.reject(new Error('processus arrêté')) : deposer(c, o, t);
+    const p = await requete(b.serveur, 'POST', `/api/v1/applications/${a.id}/media/uploads/${id}/actions/promouvoir`, {
+      jeton: l.jeton,
+    });
+    d.servi.deposer = deposer;
+    expect(p.statut).toBeGreaterThanOrEqual(500);
+    expect(await lireBrut(l.jeton, `/api/v1/applications/${a.id}/media?cle=media/reconcilie.png`)).toMatchObject({
+      statut: 404,
+    });
+    // Le délai de grâce (5 min) est écoulé : le tour périodique du serveur achève la publication.
+    await b.proprietaire.query(
+      "UPDATE reservations_stockage SET a_publier_depuis = now() - interval '10 minutes' WHERE id = $1",
+      [id],
+    );
+    for (let i = 0; i < 50 && !d.servi.m.has('media/reconcilie.png'); i++)
+      await new Promise((ok) => setTimeout(ok, 100));
+    const r = await lireBrut(l.jeton, `/api/v1/applications/${a.id}/media?cle=media/reconcilie.png`);
+    expect(r.statut, 'le tour de fond n’a pas rendu l’objet servi').toBe(200);
+    expect(r.corps[9]).toBe(8);
+    expect([...d.servi.m.keys()].filter((k) => k.startsWith('_publication/'))).toEqual([]);
+  });
+
   it('DAT-12 : un SEUL envoi fractionné par réservation — 3 identifiants de 5 Mio ne passent pas pour 6 Mio réservés', async () => {
     let registre2: RegistreUsagePg | undefined;
     const gros = await banc({
