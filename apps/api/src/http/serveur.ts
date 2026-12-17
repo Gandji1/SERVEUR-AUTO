@@ -103,6 +103,7 @@ import {
   controlerTrousseau,
 } from './pagination.js';
 import { correlationDe, enProbleme, TYPE_PROBLEME } from './problemes.js';
+import { creerControleurChangements } from './routes-changements.js';
 import { PLATEFORME as FLUX_PLATEFORME, RelaisTempsReel } from './temps-reel.js';
 import { validerCorps } from './validation.js';
 import { creerControleurDerogations } from './derogations-routes.js';
@@ -2056,6 +2057,16 @@ const ControleurDerogations = creerControleurDerogations({
   idempotentPlateforme,
 });
 
+/** EXP-05, EXP-06 : routes des changements (fichier à part : routes-changements.ts). */
+const ControleurChangements = creerControleurChangements({
+  CONFIG,
+  Plateforme,
+  contextePlateforme,
+  idempotentPlateforme,
+  envoyer,
+  identifiant,
+});
+
 const CONTROLEURS = [
   ControleurAudit,
   ControleurSecours,
@@ -2069,6 +2080,7 @@ const CONTROLEURS = [
   ControleurApplications,
   ControleurMedias,
   ControleurDerogations,
+  ControleurChangements,
 ] as const;
 
 export interface RoutePlateforme {

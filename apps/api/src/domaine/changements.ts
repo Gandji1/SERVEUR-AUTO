@@ -132,10 +132,26 @@ const CONTRAINTES: Readonly<Record<string, readonly [string, number, string]>> =
     'le demandeur ne peut pas approuver son changement (ENG-10)',
   ],
   approbations_changement_une_par_personne: ['CHANGE_ALREADY_APPROVED', 409, 'cette personne a déjà approuvé'],
+  approbations_changement_identifiee: ['CHANGE_APPROVER_UNKNOWN', 403, 'approbateur non identifié (ENG-10)'],
+  approbations_changement_compte: [
+    'CHANGE_APPROVER_NOT_HUMAN',
+    403,
+    'l’approbateur n’est pas un compte humain actif de la plateforme (ENG-10)',
+  ],
+  approbations_changement_role: [
+    'CHANGE_APPROVER_ROLE_REQUIRED',
+    403,
+    'le rôle super_administrateur manque à l’approbateur (EXP-06)',
+  ],
   changements_preuve: ['CHANGE_PREPRODUCTION_REQUIRED', 409, 'preuve de passage en pré-production absente (EXP-05)'],
   changements_approbation: ['CHANGE_APPROVAL_REQUIRED', 409, 'approbation humaine insuffisante (EXP-06, ENG-10)'],
   changements_fenetre: ['CHANGE_OUTSIDE_WINDOW', 409, 'hors de la fenêtre du changement (EXP-06)'],
   changements_gel: ['CHANGE_FREEZE', 409, 'période de gel : aucun changement non urgent (EXP-06)'],
+  preuves_preproduction_grappe_check: [
+    'CHANGE_PREPRODUCTION_CLUSTER_INVALID',
+    422,
+    'la preuve doit venir d’une grappe de pré-production, jamais de la grappe d’essai partagée ni d’une production (ENG-10)',
+  ],
   preuves_preproduction_empreinte: ['CHANGE_PROOF_MISMATCH', 409, 'la preuve porte sur un autre contenu (EXP-05)'],
   preuves_preproduction_retour_identique: [
     'CHANGE_ROLLBACK_NOT_IDENTICAL',
@@ -217,9 +233,9 @@ async function journaliser(
   changementId: string | null,
   f: Fait,
 ): Promise<void> {
-  await c.query(
+  const j = await c.query<{ rang: string; empreinte: string }>(
     `INSERT INTO journal_changements (changement_id, ressource, auteur, action, etat_avant, etat_apres, details)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING rang, encode(empreinte, 'hex') AS empreinte`,
     [
       changementId,
       ressource,
@@ -230,11 +246,19 @@ async function journaliser(
       JSON.stringify(f.details ?? {}),
     ],
   );
+  // ANCRE (EXP-06) : le rang et l'empreinte de l'entrée vont au journal d'audit, scellé et chaîné à part (ADM-06,
+  // lui-même copié hors site par ancre-audit). Les clés journal_* sont posées APRÈS les détails : l'appelant ne
+  // peut pas les fournir. Voir verifierJournalChangements.
   await auditer(c, {
     auteur: x.auteur,
     action: `changement.${f.action}`,
     ressource,
-    apres: { etat: f.etatApres ?? null, ...(f.details ?? {}) },
+    apres: {
+      etat: f.etatApres ?? null,
+      ...(f.details ?? {}),
+      journal_rang: Number(j.rows[0]?.rang),
+      journal_empreinte: j.rows[0]?.empreinte ?? '',
+    },
     ...(x.adresse ? { adresse: x.adresse } : {}),
   });
 }
@@ -418,14 +442,27 @@ export function echouerEssaiPreproduction(c: Client, x: Contexte, id: string, mo
   return charger(c, id).then((l) => transiter(c, x, l, 'echouer_essai', {}, { motif }));
 }
 
+/** Compte réel qui approuve : l'API y met le compte authentifié de la requête, jamais un champ du corps. */
+export interface Approbateur {
+  readonly approbateurId: string;
+  /**
+   * Route d'approbation RENFORCÉE (droit changement.approuver_renforce, condition double_approbation) : seule voie
+   * d'un changement qui exige deux approbateurs. La route simple le refuse.
+   */
+  readonly renforcee?: boolean;
+}
+
 /**
  * ENG-10, EXP-06 : approbation par une session humaine distincte du demandeur. Un changement qui exige deux
- * approbateurs (urgence, risque élevé ou critique) passe à APPROUVEE à la seconde approbation seulement.
+ * approbateurs (urgence, risque élevé ou critique) passe à APPROUVEE à la seconde approbation seulement, et
+ * seulement par la voie renforcée. Le compte, son rôle super_administrateur ACTUEL et le sujet enregistré sont lus
+ * et posés par la base (migration 0046) : le texte « oidc:<sujet> » n'est jamais fourni par l'appelant.
  */
 export async function approuverChangement(
   c: Client,
   x: Contexte,
   id: string,
+  a: Approbateur,
 ): Promise<{ approbations: number; requises: number; etat: EtatChangement }> {
   const l = await charger(c, id);
   const refus = controlerApprobation(l.demandeur, x.auteur);
@@ -439,19 +476,33 @@ export async function approuverChangement(
     throw new ErreurMetier('CHANGE_SELF_APPROVAL', 403, 'le demandeur ne peut pas approuver son changement (ENG-10)');
   if (l.etat !== 'PREPROD_REUSSIE')
     throw new ErreurMetier('CHANGE_TRANSITION_FORBIDDEN', 409, `approbation impossible depuis ${l.etat}`);
-  await avecTraduction(() =>
-    c.query(
-      "INSERT INTO approbations_changement (changement_id, approuve_par, role_approbateur) VALUES ($1, $2, 'super_administrateur')",
-      [id, x.auteur],
+  const requises = approbationsRequises(l.urgent, l.risque);
+  if (requises === 2 && a.renforcee !== true)
+    throw new ErreurMetier(
+      'CHANGE_ENHANCED_APPROVAL_REQUIRED',
+      409,
+      'urgence ou risque élevé : approbation renforcée (deux approbateurs distincts) exigée',
+    );
+  const r = await avecTraduction(() =>
+    c.query<{ approuve_par: string }>(
+      'INSERT INTO approbations_changement (changement_id, approbateur_id) VALUES ($1, $2) RETURNING approuve_par',
+      [id, a.approbateurId],
     ),
   );
+  const pose = r.rows[0]?.approuve_par ?? '';
+  // Le compte désigné et l'auteur de la requête sont la même personne (la base a lu le sujet du compte).
+  if (normalise(pose) !== normalise(x.auteur))
+    throw new ErreurMetier(
+      'CHANGE_APPROVER_MISMATCH',
+      403,
+      'le compte approbateur n’est pas celui de la session (ENG-10)',
+    );
   await journaliser(c, x, `changement/${id}`, id, {
     action: 'approbation',
     etatAvant: l.etat,
     etatApres: l.etat,
-    details: { approuve_par: x.auteur },
+    details: { approuve_par: pose },
   });
-  const requises = approbationsRequises(l.urgent, l.risque);
   const n = await c.query<{ n: number }>(
     'SELECT count(*)::int AS n FROM approbations_changement WHERE changement_id = $1',
     [id],
@@ -558,11 +609,22 @@ export async function declarerGel(c: Client, x: Contexte, p: Periode, motif: str
   return id;
 }
 
-export type AnomalieJournalChangements = { readonly rang: number; readonly motif: 'chaine' | 'contenu' };
+export type AnomalieJournalChangements = {
+  readonly rang: number;
+  readonly motif: 'chaine' | 'contenu' | 'ancre';
+};
 
 /**
  * EXP-06 : vérification indépendante du journal : rangs consécutifs, chaînage des empreintes, contenu scellé égal
- * aux colonnes. Renvoie la première anomalie, ou null.
+ * aux colonnes, puis ANCRES (motif « ancre »). Renvoie la première anomalie, ou null.
+ *
+ * ANCRE : chaque entrée consigne son rang et son empreinte dans le journal d'audit (journal_audit), lui-même scellé
+ * et chaîné à part (ADM-06) et copié hors site (ancre-audit). La chaîne seule ne voit pas la suppression de la
+ * DERNIÈRE ligne (aucune entrée suivante ne la référence) ; l'ancre la voit : elle désigne une ligne absente ou
+ * dont l'empreinte a changé. LIMITE CONNUE : un propriétaire de la base qui supprimerait la dernière ligne des DEUX
+ * journaux (changements et audit, triggers levés) n'est vu que par la copie hors site du journal d'audit
+ * (verifierAncre) ; la chaîne n'est pas à clé (SHA-256 sans secret) : qui réécrit TOUT le journal depuis un rang et
+ * rechaîne produit une chaîne valide, que seule cette copie hors site contredit.
  */
 export async function verifierJournalChangements(pool: pg.Pool): Promise<AnomalieJournalChangements | null> {
   const r = await pool.query<{
@@ -609,5 +671,120 @@ export async function verifierJournalChangements(pool: pg.Pool): Promise<Anomali
     precedente = l.empreinte;
     attendu += 1;
   }
+  const ancres = await pool.query<{ rang: string; empreinte: string }>(
+    `SELECT a.apres->>'journal_rang' AS rang, a.apres->>'journal_empreinte' AS empreinte FROM journal_audit a
+      WHERE a.action LIKE 'changement.%' AND a.apres ? 'journal_rang'
+      ORDER BY (a.apres->>'journal_rang')::bigint`,
+  );
+  const presentes = new Map(r.rows.map((l) => [Number(l.rang), l.empreinte.toString('hex')]));
+  for (const a of ancres.rows)
+    if (presentes.get(Number(a.rang)) !== a.empreinte) return { rang: Number(a.rang), motif: 'ancre' };
   return null;
+}
+
+export interface VueChangement {
+  readonly id: string;
+  readonly titre: string;
+  readonly description: string;
+  readonly cible: CibleChangement;
+  readonly empreinte: string;
+  readonly demandeur: string;
+  readonly urgent: boolean;
+  readonly risque: Risque | null;
+  readonly evaluation: string | null;
+  readonly planRetourArriere: string | null;
+  readonly fenetre: Periode | null;
+  readonly etat: EtatChangement;
+  readonly declenchePar: string | null;
+  readonly creeLe: Date;
+  readonly majLe: Date;
+}
+
+const COLONNES_VUE = `id, titre, description, cible, empreinte, demandeur, urgent, risque, evaluation,
+  plan_retour_arriere, fenetre_debut, fenetre_fin, etat, declenche_par, cree_le, maj_le`;
+
+interface LigneVue {
+  id: string;
+  titre: string;
+  description: string;
+  cible: CibleChangement;
+  empreinte: string;
+  demandeur: string;
+  urgent: boolean;
+  risque: Risque | null;
+  evaluation: string | null;
+  plan_retour_arriere: string | null;
+  fenetre_debut: Date | null;
+  fenetre_fin: Date | null;
+  etat: EtatChangement;
+  declenche_par: string | null;
+  cree_le: Date;
+  maj_le: Date;
+}
+
+const versVue = (l: LigneVue): VueChangement => ({
+  id: l.id,
+  titre: l.titre,
+  description: l.description,
+  cible: l.cible,
+  empreinte: l.empreinte,
+  demandeur: l.demandeur,
+  urgent: l.urgent,
+  risque: l.risque,
+  evaluation: l.evaluation,
+  planRetourArriere: l.plan_retour_arriere,
+  fenetre: l.fenetre_debut !== null && l.fenetre_fin !== null ? { debut: l.fenetre_debut, fin: l.fenetre_fin } : null,
+  etat: l.etat,
+  declenchePar: l.declenche_par,
+  creeLe: l.cree_le,
+  majLe: l.maj_le,
+});
+
+/** Lecteur : le pool, ou le client d'une transaction (lecture de ce que la transaction vient d'écrire). */
+export type Lecteur = Pick<pg.Pool, 'query'> | Pick<Client, 'query'>;
+
+export interface ChangementDetaille extends VueChangement {
+  readonly approbations: readonly { readonly approuvePar: string; readonly approuveeLe: Date }[];
+  readonly preuves: readonly {
+    readonly grappe: string;
+    readonly empreinteChangement: string;
+    readonly mesureeLe: Date;
+  }[];
+}
+
+/** Lecture d'un changement avec ses approbations et ses preuves de passage en pré-production. */
+export async function lireChangement(pool: Lecteur, id: string): Promise<ChangementDetaille | undefined> {
+  const c = await pool.query<LigneVue>(`SELECT ${COLONNES_VUE} FROM changements WHERE id = $1`, [id]);
+  const l = c.rows[0];
+  if (l === undefined) return undefined;
+  const a = await pool.query<{ approuve_par: string; approuvee_le: Date }>(
+    'SELECT approuve_par, approuvee_le FROM approbations_changement WHERE changement_id = $1 ORDER BY approuvee_le, id',
+    [id],
+  );
+  const p = await pool.query<{ grappe: string; empreinte_changement: string; mesuree_le: Date }>(
+    'SELECT grappe, empreinte_changement, mesuree_le FROM preuves_preproduction WHERE changement_id = $1 ORDER BY mesuree_le, id',
+    [id],
+  );
+  return {
+    ...versVue(l),
+    approbations: a.rows.map((x) => ({ approuvePar: x.approuve_par, approuveeLe: x.approuvee_le })),
+    preuves: p.rows.map((x) => ({
+      grappe: x.grappe,
+      empreinteChangement: x.empreinte_changement,
+      mesureeLe: x.mesuree_le,
+    })),
+  };
+}
+
+/** Liste par identifiant croissant (curseur : identifiant du dernier élément lu). */
+export async function listerChangements(
+  pool: pg.Pool,
+  o: { readonly apres: string | null; readonly etat: string | null; readonly limite: number },
+): Promise<VueChangement[]> {
+  const r = await pool.query<LigneVue>(
+    `SELECT ${COLONNES_VUE} FROM changements
+      WHERE ($1::uuid IS NULL OR id > $1::uuid) AND ($2::text IS NULL OR etat = $2) ORDER BY id LIMIT $3`,
+    [o.apres, o.etat, o.limite],
+  );
+  return r.rows.map(versVue);
 }

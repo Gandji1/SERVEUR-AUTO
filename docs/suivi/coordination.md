@@ -56,6 +56,7 @@ aucune valeur n'est posée dans le code, le MOA les fixe ; (2) provisionnement d
 de leurs clés Garage (DAT-09, une clé par application et par compartiment) : aucun composant ne les crée encore, l'exploitation fournit le
 fichier `SOUVERAIN_MEDIAS_CLES` — convention de noms et mode de provisionnement à valider ; (3) DAT-14 (coffre de clés de données) :
 non câblé, les objets ne sont pas chiffrés tant qu'aucun coffre n'existe.
+T2-14 (c5) : la session du compte de secours (SEC-07) est refusée sur les routes d'écriture des changements et pour l'approbation (pas de second facteur OIDC, ENG-10) — à confirmer par le MOA ; la preuve de pré-production reste saisie par l'appelant (voir docs/securite/changements.md).
 
 ## Procédure d'intégration
 EDMOND pousse `edmond/<ticket>` avec rapport en tête du dernier message de commit. Le PRINCIPAL fusionne, rejoue portes
