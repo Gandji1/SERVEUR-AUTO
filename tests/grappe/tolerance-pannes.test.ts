@@ -469,7 +469,7 @@ describe('T3-02 — arrêts répétés d’un nœud sous écritures continues (C
             }
           }
           return true;
-        }).catch((e: unknown) => {
+        }).catch(async (e: unknown) => {
           const diag = await kubectl([
             'get',
             'pods,cluster,endpoints',
