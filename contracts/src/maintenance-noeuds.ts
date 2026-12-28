@@ -19,6 +19,8 @@ export interface NoeudGrappe {
   readonly planifiable: boolean;
   /** Domaine de panne (zone physique) ; à défaut, le nœud est son propre domaine. */
   readonly domaine?: string;
+  /** Étiquettes du nœud (rôle de stockage…) : une réplique ne se reconstruit que sur un nœud qui satisfait son sélecteur. */
+  readonly etiquettes?: Readonly<Record<string, string>>;
   readonly memoireUtileOctets: number;
   readonly cpuUtileMillicoeurs: number;
 }
@@ -37,6 +39,8 @@ export interface GroupeReplique {
   readonly groupe: string;
   /** Nombre de répliques voulu (3 pour chaque famille du TDR). */
   readonly souhaitees: number;
+  /** Sélecteur de nœuds du groupe (placement par rôle) ; absent : tout nœud éligible. */
+  readonly selecteurNoeuds?: Readonly<Record<string, string>>;
 }
 
 export interface EtatGrappe {
@@ -118,7 +122,14 @@ export function evaluerRetrait(etat: EtatGrappe, nom: string, mode: 'vidange' | 
       });
     if (mode === 'retrait') {
       const occupes = new Set(siens.map((r) => r.noeud));
-      const accueil = etat.noeuds.filter((x) => x.nom !== nom && x.pret && x.planifiable && !occupes.has(x.nom));
+      const accueil = etat.noeuds.filter(
+        (x) =>
+          x.nom !== nom &&
+          x.pret &&
+          x.planifiable &&
+          !occupes.has(x.nom) &&
+          Object.entries(g.selecteurNoeuds ?? {}).every(([k, v]) => x.etiquettes?.[k] === v),
+      );
       if (accueil.length < surNoeud.length)
         refus.push({
           code: 'REPLICAS_SANS_ACCUEIL',
@@ -174,8 +185,11 @@ export interface PorteMaintenance {
   etat(): Promise<EtatGrappe>;
   cordonner(nom: string): Promise<void>;
   decordonner(nom: string): Promise<void>;
-  /** Évince les pods du nœud (respect des budgets d'interruption) et prépare la reconstruction des répliques. */
-  vidanger(nom: string): Promise<void>;
+  /**
+   * Évince les pods du nœud (respect des budgets d'interruption). `maintenance` : le nœud revient, les volumes
+   * locaux sont conservés ; `retrait` : le nœud ne reviendra pas, les répliques sont reconstruites ailleurs.
+   */
+  vidanger(nom: string, mode: 'maintenance' | 'retrait'): Promise<void>;
   /** Applique la version cible sur le nœud (redémarrage compris). */
   appliquerMiseAJour(nom: string, version: string): Promise<void>;
   /** Remet le nœud dans sa version précédente. */
@@ -215,7 +229,7 @@ export async function retirerNoeud(
   const refus = evaluerRetrait(await porte.etat(), nom, 'retrait');
   if (refus.length > 0) return { statut: 'refuse', refus };
   await porte.cordonner(nom);
-  await porte.vidanger(nom);
+  await porte.vidanger(nom, 'retrait');
   const fin = Date.now() + (opt.delaiReconstructionMs ?? 1_800_000);
   let etat = await porte.etat();
   while (!repliquesReconstruites(etat, nom)) {
@@ -289,7 +303,7 @@ export async function deroulerMiseAJour(porte: PorteMaintenance, version: string
     const refus = evaluerRetrait(await porte.etat(), etape.noeud, 'vidange');
     if (refus.length > 0) return { statut: 'arretee', misAJour, motifs: refus.map((r) => `${r.code} : ${r.detail}`) };
     await porte.cordonner(etape.noeud);
-    await porte.vidanger(etape.noeud);
+    await porte.vidanger(etape.noeud, 'maintenance');
     await porte.appliquerMiseAJour(etape.noeud, version);
     duDomaine.push(etape.noeud);
     await porte.decordonner(etape.noeud);

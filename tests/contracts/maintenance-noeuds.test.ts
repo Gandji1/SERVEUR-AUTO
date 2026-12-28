@@ -144,6 +144,15 @@ describe('CLU-05 — la vidange est refusée si elle viole un quorum', () => {
     expect(codes(e, 's3', 'retrait')).toContain('REPLICAS_SANS_ACCUEIL');
   });
 
+  it('CLU-05 : le nœud d’accueil doit satisfaire le sélecteur du groupe (placement par rôle)', () => {
+    const e = base();
+    e.groupes = [{ famille: 'postgresql', groupe: 'pg', souhaitees: 3, selecteurNoeuds: { role: 'sto' } }];
+    e.noeuds = e.noeuds.map((n) => (['s1', 's2', 'a1'].includes(n.nom) ? { ...n, etiquettes: { role: 'sto' } } : n));
+    expect(codes(e, 'a1', 'retrait')).toContain('REPLICAS_SANS_ACCUEIL'); // s3, a2, a3 n'ont pas le rôle
+    e.noeuds = e.noeuds.map((n) => (n.nom === 'a3' ? { ...n, etiquettes: { role: 'sto' } } : n));
+    expect(codes(e, 'a1', 'retrait')).not.toContain('REPLICAS_SANS_ACCUEIL');
+  });
+
   it('CLU-05 : un nœud inconnu est refusé', () => {
     expect(codes(base(), 'fantome')).toEqual(['NOEUD_INCONNU']);
   });
@@ -202,8 +211,9 @@ function porteEnMemoire(
     etat: () => Promise.resolve(courant.etat),
     cordonner: (n) => (appels.push(`cordonner ${n}`), Promise.resolve()),
     decordonner: (n) => (appels.push(`decordonner ${n}`), Promise.resolve()),
-    vidanger: (n) => {
+    vidanger: (n, mode) => {
       appels.push(`vidanger ${n}`);
+      expect(['maintenance', 'retrait']).toContain(mode);
       if (opt.reconstruit !== false)
         courant.etat = {
           ...courant.etat,
