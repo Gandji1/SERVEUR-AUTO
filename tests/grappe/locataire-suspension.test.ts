@@ -733,6 +733,10 @@ describe('ADM-08 — suspension d’un locataire réel sans destruction', () => 
       } catch {
         return false;
       }
+    }).catch((e: unknown) => {
+      // Diagnostic : l'état et le journal de la passerelle, et la configuration qu'elle devait charger.
+      const etat = spawnSync('docker', ['logs', '--tail', '40', GW], { encoding: 'utf8' });
+      throw new Error(`${String(e)}\n${etat.stdout}${etat.stderr}\n${c0.caddyfile.slice(0, 1500)}`, { cause: e });
     });
     await attendre('site servi par la passerelle', 60_000, async () => {
       try {
