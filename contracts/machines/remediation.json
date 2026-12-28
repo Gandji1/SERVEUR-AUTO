@@ -1,0 +1,20 @@
+{
+  "machine": "remediation",
+  "version": 1,
+  "source": "TDR AUT-08, AUT-09 ; erratum E-05 ; modèle M5 (lab/modeles/M5_remediation.tla)",
+  "initial": "SAINE",
+  "etats": {
+    "SAINE": { "terminal": false },
+    "EN_PANNE": { "terminal": false },
+    "EN_REPARATION": { "terminal": false },
+    "ESCALADEE": { "terminal": false }
+  },
+  "transitions": [
+    { "de": ["SAINE"], "evenement": "signaler_panne", "vers": "EN_PANNE" },
+    { "de": ["EN_PANNE"], "evenement": "prendre", "vers": "EN_REPARATION", "garde": "tentatives_restantes" },
+    { "de": ["EN_REPARATION"], "evenement": "reussir", "vers": "SAINE" },
+    { "de": ["EN_REPARATION"], "evenement": "echouer", "vers": "EN_PANNE", "garde": "tentatives_restantes" },
+    { "de": ["EN_REPARATION"], "evenement": "epuiser", "vers": "ESCALADEE", "effets": ["alerte_humaine"] },
+    { "de": ["ESCALADEE"], "evenement": "rearmer", "vers": "EN_PANNE", "role": "operateur" }
+  ]
+}

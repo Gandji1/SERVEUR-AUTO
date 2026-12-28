@@ -3,6 +3,7 @@ import changement from '../machines/changement.json' with { type: 'json' };
 import noeud from '../machines/noeud.json' with { type: 'json' };
 import nom from '../machines/nom.json' with { type: 'json' };
 import organisation from '../machines/organisation.json' with { type: 'json' };
+import remediation from '../machines/remediation.json' with { type: 'json' };
 import tache from '../machines/tache.json' with { type: 'json' };
 
 export interface Transition {
@@ -32,7 +33,7 @@ export type Resultat =
   | { readonly ok: false; readonly code: 'ETAT_INCONNU' | 'TRANSITION_INTERDITE'; readonly detail: string };
 
 export const MACHINES: Readonly<
-  Record<'nom' | 'application' | 'noeud' | 'organisation' | 'tache' | 'changement', DefinitionMachine>
+  Record<'nom' | 'application' | 'noeud' | 'organisation' | 'tache' | 'changement' | 'remediation', DefinitionMachine>
 > = {
   nom,
   application,
@@ -40,6 +41,7 @@ export const MACHINES: Readonly<
   organisation,
   tache,
   changement,
+  remediation,
 };
 
 export function appliquer(def: DefinitionMachine, etat: string, evenement: string): Resultat {
