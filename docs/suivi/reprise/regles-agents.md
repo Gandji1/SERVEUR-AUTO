@@ -14,3 +14,11 @@
 - Portes avant le commit final : `cd contracts && npx tsc -b`, `npx tsc -b --pretty false`, `npx eslint --max-warnings 0 --ignore-pattern 'wt/**' --ignore-pattern '.claude/**' --ignore-pattern 'build/**' .`, `npx prettier --check --log-level warn . '!wt/**'` (corrige tes fichiers avec `--write`), `python3 tools/trace.py` à 0 anomalie. Chaque test cite l'identifiant d'exigence qu'il vérifie.
 - Pour chaque défaut corrigé : un test qui ÉCHOUE sur le défaut (prouve-le en injectant le défaut dans une copie).
 - Rapport final (court) : prouvé (commande, résultat) / non vérifié / défauts injectés détectés / décisions en attente du MOA / dernier commit.
+
+## Mode rapide (décidé le 2026-12-28)
+- Ne relis pas ce qui est déjà fait : lis seulement les lignes d'exigences de ton ticket, la section utile du TDR, et les fichiers que tu modifies. Ne relis pas les rapports des autres agents.
+- Réutilise l'existant : modèles de câblage (statique-env.ts, sauvegardes-env.ts, maintenance-env.ts), bancs de test (supervision, sauvegardes), config vitest locale. Ne refais pas un banc qui existe.
+- Un seul tour de test par fichier modifié ; pas de suite complète ; lance les tests lents (supervision ~22 min) une fois, en fin.
+- Écris le test rouge, le code, la mutation, le commit, le rapport : pas de refactorisation hors périmètre, pas de documentation longue.
+- Matériel, composant non tranché ou valeur sans source : écris « non vérifié » ou « décision MOA » en une ligne dans docs/suivi/coordination.md et passe à la suite. Ne bloque jamais dessus.
+- Rapport final : 15 lignes maximum (prouvé / non vérifié / décisions MOA).
