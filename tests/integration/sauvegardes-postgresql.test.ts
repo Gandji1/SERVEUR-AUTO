@@ -92,7 +92,19 @@ const recuperation: PorteRecuperation = {
         `touch /tmp/data/recovery.signal && printf "restore_command = 'cp /tmp/wal/%%f %%p'\\nrecovery_target_time = '${cible}'\\nrecovery_target_action = 'promote'\\narchive_mode = off\\n" >> /tmp/data/postgresql.auto.conf && rm -f /tmp/data/postmaster.pid`,
       ]);
       await rec
-        .executer(['pg_ctl', '-D', '/tmp/data', '-l', '/tmp/rec.log', '-o', '-c listen_addresses=localhost', '-w', '-t', '60', 'start'])
+        .executer([
+          'pg_ctl',
+          '-D',
+          '/tmp/data',
+          '-l',
+          '/tmp/rec.log',
+          '-o',
+          '-c listen_addresses=localhost',
+          '-w',
+          '-t',
+          '60',
+          'start',
+        ])
         .catch(async (e: unknown) => {
           const j = new TextDecoder().decode(await rec.executer(['cat', '/tmp/rec.log']).catch(() => new Uint8Array()));
           throw new Error(`${String(e)} ${j.slice(-1500)}`);
@@ -256,7 +268,7 @@ describe('TST-11 — restauration à un instant donné (PostgreSQL, BAK-02)', ()
     await sql('app_p', "INSERT INTO t SELECT g, 'avant-T-' || g FROM generate_series(4, 6) g");
     await pause(1100);
     instant = new Date(
-      `${await sql('app_p', 'SELECT to_char(clock_timestamp() AT TIME ZONE \'UTC\', \'YYYY-MM-DD"T"HH24:MI:SS.US"Z"\')')}`,
+      await sql('app_p', 'SELECT to_char(clock_timestamp() AT TIME ZONE \'UTC\', \'YYYY-MM-DD"T"HH24:MI:SS.US"Z"\')'),
     );
     await pause(1100);
     await sql('app_p', "INSERT INTO t SELECT g, 'apres-T-' || g FROM generate_series(7, 9) g");

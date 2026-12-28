@@ -19,7 +19,10 @@ export const sha256 = (o: Uint8Array): string => createHash('sha256').update(o).
 function executer(argv: readonly string[], entree: Uint8Array): Promise<Uint8Array> {
   return new Promise((ok, ko) => {
     const [cmd, ...args] = argv;
-    if (cmd === undefined) return ko(new Error('commande vide'));
+    if (cmd === undefined) {
+      ko(new Error('commande vide'));
+      return;
+    }
     const p = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] });
     const sortie: Buffer[] = [];
     const erreur: Buffer[] = [];

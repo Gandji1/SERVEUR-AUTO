@@ -65,7 +65,8 @@ CREATE TABLE elements_sauvegarde (
   sha256_clair text NOT NULL CHECK (sha256_clair ~ '^[0-9a-f]{64}$'),
   sha256_chiffre text NOT NULL CHECK (sha256_chiffre ~ '^[0-9a-f]{64}$'),
   cree_le timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT elements_sauvegarde_unicite UNIQUE (sauvegarde_id, nom)
+  CONSTRAINT elements_sauvegarde_unicite UNIQUE (sauvegarde_id, nom),
+  CONSTRAINT elements_sauvegarde_sans_secret CHECK (sans_secret(jsonb_build_array(nom, cle_depot, sha256_clair, sha256_chiffre)))
 );
 CREATE TRIGGER elements_sauvegarde_logique BEFORE DELETE ON elements_sauvegarde FOR EACH STATEMENT EXECUTE FUNCTION interdire_suppression();
 CREATE TRIGGER elements_sauvegarde_sans_vidage BEFORE TRUNCATE ON elements_sauvegarde FOR EACH STATEMENT EXECUTE FUNCTION interdire_suppression();
@@ -80,7 +81,8 @@ CREATE TABLE journaux_archives (
   taille_chiffree bigint NOT NULL CHECK (taille_chiffree > 0),
   sha256_clair text NOT NULL CHECK (sha256_clair ~ '^[0-9a-f]{64}$'),
   sha256_chiffre text NOT NULL CHECK (sha256_chiffre ~ '^[0-9a-f]{64}$'),
-  PRIMARY KEY (grappe, segment)
+  PRIMARY KEY (grappe, segment),
+  CONSTRAINT journaux_archives_sans_secret CHECK (sans_secret(jsonb_build_array(grappe, segment, cle_depot, sha256_clair, sha256_chiffre)))
 );
 CREATE INDEX journaux_archives_produit ON journaux_archives (grappe, produit_le);
 CREATE TRIGGER journaux_archives_logique BEFORE DELETE ON journaux_archives FOR EACH STATEMENT EXECUTE FUNCTION interdire_suppression();
@@ -93,7 +95,8 @@ CREATE TABLE verifications_sauvegarde (
   objet_ref text NOT NULL CHECK (length(objet_ref) BETWEEN 1 AND 300),
   resultat text NOT NULL CHECK (resultat IN ('conforme', 'corrompu', 'absent')),
   profondeur text NOT NULL CHECK (profondeur IN ('somme', 'dechiffrement')),
-  verifie_le timestamptz NOT NULL
+  verifie_le timestamptz NOT NULL,
+  CONSTRAINT verifications_sauvegarde_sans_secret CHECK (sans_secret(jsonb_build_array(objet_ref)))
 );
 CREATE INDEX verifications_sauvegarde_objet ON verifications_sauvegarde (objet_type, objet_ref, verifie_le DESC);
 CREATE TRIGGER verifications_sauvegarde_logique BEFORE DELETE ON verifications_sauvegarde FOR EACH STATEMENT EXECUTE FUNCTION interdire_suppression();

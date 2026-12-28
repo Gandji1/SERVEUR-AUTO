@@ -19,7 +19,10 @@ const NOM_BASE = /^[a-z_][a-z0-9_]{0,62}$/;
 export function executerLocal(argv: readonly string[], entree?: Uint8Array): Promise<Uint8Array> {
   return new Promise((ok, ko) => {
     const [cmd, ...args] = argv;
-    if (cmd === undefined) return ko(new Error('commande vide'));
+    if (cmd === undefined) {
+      ko(new Error('commande vide'));
+      return;
+    }
     const p = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] });
     const sortie: Buffer[] = [];
     const erreur: Buffer[] = [];

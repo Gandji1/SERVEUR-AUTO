@@ -1,4 +1,3 @@
-import type pg from 'pg';
 import { exclusif } from './consommation-fond.js';
 import {
   archiverJournaux,
@@ -29,7 +28,7 @@ export interface BilanTourSauvegardes {
 export async function tourSauvegardes(m: MoteurSauvegardes): Promise<BilanTourSauvegardes | null> {
   let bilan: BilanTourSauvegardes | null = null;
   const nom = (e: unknown): string => (e instanceof Error ? e.name : 'inconnue');
-  const pris = await exclusif(m.pool as pg.Pool, VERROU_SAUVEGARDES, async () => {
+  const pris = await exclusif(m.pool, VERROU_SAUVEGARDES, async () => {
     const alerte = (etape: string, e: unknown): void =>
       m.alerter?.('erreur', `sauvegardes : étape en échec (${etape})`, { etape, erreur: nom(e) });
     let planification: BilanPlanification | null = null;

@@ -63,6 +63,14 @@ T2-15 (ADM-08, ADM-09), valeurs posées sans source, à fixer ou valider par le 
 défaut) ; période de collecte de la consommation (300 s par défaut, bornes 5 s à 24 h) ; délai de grâce de fin de fenêtre du trafic (5 s) ;
 plafond d'un export (20 000 mesures, 366 jours) ; rattachement d'une mesure à l'intervalle ]début, fin] par la fin de sa période (granularité de
 facturation FIN-02, T5-06) ; trafic d'un site hors passerelle, volumes persistants et bases : non mesurés.
+T3-03 (sauvegardes, h1), à fixer ou valider par le MOA : (1) `age` (chiffrement des sauvegardes, E-25 §1) n'est pas figé dans `versions.lock` :
+ADR et empreinte à poser ; (2) seuil d'alerte de l'archivage des journaux : E-25 §4 (5 min, appliqué par délégation) l'emporte sur BAK-07
+(15 min) — alerte à 5 min, niveau « erreur » à 15 min ; (3) rétention de la sauvegarde de référence : 30 j + 8 hebdomadaires = 86 j (E-25),
+30 j pour les quotidiennes ; (4) une copie physique PostgreSQL (pour la restauration à un instant donné) est sauvegardée avec l'application qui la
+déclare : le rattachement des copies physiques d'une grappe MUTUALISÉE (une copie par grappe, pas par application) reste à trancher ;
+(5) volumes et objets (restic), journaux via Barman Cloud (CNPG) et MariaDB (journaux binaires) : non câblés, le moteur ne couvre que
+PostgreSQL (pg_dump, pg_basebackup, journaux) et les dossiers de configuration ; (6) tâche de fond `demarrerSauvegardes` et routes HTTP
+(sauvegarde.restaurer, sauvegarde.telecharger) non câblées dans principal.ts / serveur.ts (fichiers partagés).
 
 ## Procédure d'intégration
 EDMOND pousse `edmond/<ticket>` avec rapport en tête du dernier message de commit. Le PRINCIPAL fusionne, rejoue portes

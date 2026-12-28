@@ -14,7 +14,6 @@ import type pg from 'pg';
 import { ErreurMetier } from '../../apps/api/src/domaine/erreurs.js';
 import { ChiffreurAge, sha256 } from '../../apps/api/src/domaine/sauvegardes-chiffrement.js';
 import {
-  ABSENCE_MAX_MS,
   JOURS_RETENTION,
   archiverJournaux,
   evaluerAlertes,
@@ -47,6 +46,8 @@ const R = new URL('../../', import.meta.url).pathname;
 const MIN = 60_000;
 const H = 3_600_000;
 const J = 24 * H;
+/** BAK-07 : 26 h, posées en dur (pas lues du code testé). */
+const ABSENCE_MAX_MS = 26 * H;
 const cles = genererCles();
 let pool: pg.Pool;
 let proprietaire: pg.Pool;
@@ -482,7 +483,7 @@ describe('BAK-07 — alertes de sauvegarde', () => {
     });
     const jaunes = async (): Promise<string[]> =>
       (await evaluerAlertes(moteur({ journaux: porte, grappes: ['g1'] }))).map(
-        (a) => `${a.niveau}:${a.cle.split(':')[2]}`,
+        (a) => `${a.niveau}:${a.cle.split(':')[2] ?? ''}`,
       );
 
     it('BAK-07 : retard d’archivage — rien à 5 min, alerte au-delà de 5 min (E-25), erreur au-delà de 15 min (TDR), une fois chacun', async () => {
@@ -529,7 +530,9 @@ describe('BAK-08 — configuration de la supervision et registre d’images : m�
   const dossiers = mkdtempSync(join(tmpdir(), 'h1-bak08-'));
   const supervision = join(dossiers, 'supervision');
   const registre = join(dossiers, 'registre');
-  afterAll(() => rmSync(dossiers, { recursive: true, force: true }));
+  afterAll(() => {
+    rmSync(dossiers, { recursive: true, force: true });
+  });
 
   it('BAK-08 TST-10 : les deux sujets sont sauvegardés chaque jour (référence, chiffrés), l’absence est alertée dès le départ', async () => {
     cpSync(join(R, 'infra/supervision/prometheus'), join(supervision, 'prometheus'), { recursive: true });

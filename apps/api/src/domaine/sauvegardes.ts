@@ -94,10 +94,10 @@ export interface MoteurSauvegardes {
   /** Destinataire age (clé PUBLIQUE) : seule chose que la grappe détient. */
   readonly destinataire: string;
   /** Identité de restauration, fournie par le site de sauvegarde au moment voulu ; absente = restauration refusée. */
-  readonly identite?: () => Promise<string>;
+  readonly identite?: (() => Promise<string>) | undefined;
   readonly sources: PorteSources;
-  readonly journaux?: PorteJournaux;
-  readonly recuperation?: PorteRecuperation;
+  readonly journaux?: PorteJournaux | undefined;
+  readonly recuperation?: PorteRecuperation | undefined;
   /** Grappes dont les journaux sont archivés et surveillés. */
   readonly grappes?: readonly string[];
   /** BAK-08 : données de la plateforme sauvegardées comme celles des applications. */
