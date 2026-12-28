@@ -72,7 +72,9 @@ ADR et empreinte à poser ; (2) seuil d'alerte de l'archivage des journaux : E-2
 30 j pour les quotidiennes ; (4) une copie physique PostgreSQL (pour la restauration à un instant donné) est sauvegardée avec l'application qui la
 déclare : le rattachement des copies physiques d'une grappe MUTUALISÉE (une copie par grappe, pas par application) reste à trancher ;
 (5) volumes et objets (restic), journaux via Barman Cloud (CNPG) et MariaDB (journaux binaires) : non câblés, le moteur ne couvre que
-PostgreSQL (pg_dump, pg_basebackup, journaux) et les dossiers de configuration ; (6) tâche de fond `demarrerSauvegardes` et routes HTTP
+PostgreSQL (pg_dump, pg_basebackup, journaux) et les dossiers de configuration ; (5 bis) BAK-08 : Grafana n'est pas déployé, donc aucun tableau de bord n'est sauvegardé (la source `sourceSupervision` en accepte le dossier de
+provisionnement dès qu'il existera) ; sont couverts `infra/supervision` (règles, Alertmanager, Alloy, Loki, objectifs) et `infra/materiel`
+(inventaire) ; (6) tâche de fond `demarrerSauvegardes` et routes HTTP
 (sauvegarde.restaurer, sauvegarde.telecharger) non câblées dans principal.ts / serveur.ts (fichiers partagés).
 
 ## Procédure d'intégration
