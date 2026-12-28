@@ -30,7 +30,11 @@ export async function journaliserActionAutomatique(c: Client, a: ActionAutomatiq
   if (!COMPOSANT.test(a.composant)) throw new ErreurMetier('AUTO_ACTION_INVALID', 422, 'composant invalide (AUT-12)');
   if (!VERBE.test(a.verbe)) throw new ErreurMetier('AUTO_ACTION_INVALID', 422, 'verbe invalide (AUT-12)');
   if (a.ressource.trim() === '' || a.motif.trim() === '' || a.motif.length > 500)
-    throw new ErreurMetier('AUTO_ACTION_INVALID', 422, 'ressource et motif (500 caractères au plus) obligatoires (AUT-12)');
+    throw new ErreurMetier(
+      'AUTO_ACTION_INVALID',
+      422,
+      'ressource et motif (500 caractères au plus) obligatoires (AUT-12)',
+    );
   await auditer(c, {
     auteur: `systeme:${a.composant}`,
     action: `automatique.${a.verbe}`,

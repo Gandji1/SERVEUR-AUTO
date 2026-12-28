@@ -189,7 +189,7 @@ beforeAll(async () => {
 }, 560_000);
 
 afterAll(async () => {
-  await pool?.end().catch(() => undefined);
+  await pool.end().catch(() => undefined);
   if (process.env['SUP_GARDER'] === undefined)
     execFileSync(join(R, 'infra/supervision/banc/autonomie.sh'), ['detruire'], {
       env: { ...process.env, AUT_PREFIXE: P },
@@ -360,10 +360,7 @@ describe('OBS-09 — modèle et collecte des mesures d’environnement et d’é
   }, 420_000);
 
   it('OBS-09 : les tableaux « environnement et énergie » et « liaisons » sont provisionnés ; chaque expression se calcule sans erreur et les mesures du banc y apparaissent', () => {
-    for (const [uid, vide] of [
-      ['souverain-environnement-energie', false],
-      ['souverain-liaisons', false],
-    ] as const) {
+    for (const uid of ['souverain-environnement-energie', 'souverain-liaisons']) {
       const d = JSON.parse(get(`${GRAFANA}/api/dashboards/uid/${uid}`)) as {
         dashboard: { panels: { title: string; targets: { expr: string }[] }[] };
       };
@@ -371,7 +368,7 @@ describe('OBS-09 — modèle et collecte des mesures d’environnement et d’é
       for (const p of d.dashboard.panels)
         for (const t of p.targets) {
           const n = q(PROM, t.expr).length;
-          if (!vide && uid === 'souverain-environnement-energie' && !/recoupement|autonomie/.test(t.expr))
+          if (uid === 'souverain-environnement-energie' && !/recoupement|autonomie/.test(t.expr))
             expect(n, `${p.title} : ${t.expr}`).toBeGreaterThan(0);
         }
     }
@@ -558,7 +555,9 @@ describe('OBS-10 — liaisons d’opérateur mesurées de l’intérieur et de l
         expect(Math.abs(parNoyau - parIperf) / parNoyau, `${vue}/${l} iperf3 vs noyau`).toBeLessThan(0.1);
         const dossier = join(sorties, vue, vue);
         mkdirSync(dossier, { recursive: true });
-        brut.forEach((b, i) => writeFileSync(join(dossier, `lien-${l}-${String(i + 1)}.json`), b));
+        brut.forEach((b, i) => {
+          writeFileSync(join(dossier, `lien-${l}-${String(i + 1)}.json`), b);
+        });
         fichiers.push(`lien-${l}`);
       }
       const prom = join(sorties, vue, 'liaison_debit.prom');
@@ -741,7 +740,9 @@ describe('OBS-12 — actions automatiques et changements : journal d’audit ET 
         connectionString: baseAudit.url.replace('postgres:essai-banc', 'souverain_supervision:essai-lecteur'),
       });
       try {
-        expect((await lecteur.query('SELECT count(*)::int AS n FROM supervision_actions')).rows[0].n).toBe(2);
+        expect(
+          (await lecteur.query<{ n: number }>('SELECT count(*)::int AS n FROM supervision_actions')).rows[0]?.n,
+        ).toBe(2);
         await expect(lecteur.query('SELECT * FROM journal_audit')).rejects.toMatchObject({ code: '42501' });
       } finally {
         await lecteur.end();
@@ -782,11 +783,11 @@ describe('OBS-12 — actions automatiques et changements : journal d’audit ET 
       expect(chg).toContain(`changement/${id}`);
       // Même contenu dans le journal d'audit lui-même (source unique).
       const j = (
-        await pool.query(
+        await pool.query<{ action: string }>(
           "SELECT action FROM journal_audit WHERE action IN ('automatique.redemarrer_pod', 'changement.demande')",
         )
       ).rows
-        .map((x) => x.action as string)
+        .map((x) => x.action)
         .sort();
       expect(j).toEqual(['automatique.redemarrer_pod', 'changement.demande']);
       // Chemin journal → fichier texte → Alloy → Prometheus : la dernière intervention humaine arrive dans l'indicateur « Humain ».
@@ -794,8 +795,10 @@ describe('OBS-12 — actions automatiques et changements : journal d’audit ET 
       writeFileSync(join(dossier, 'audit.prom'), await mesuresAudit(pool));
       docker('cp', join(dossier, 'audit.prom'), `${P}-debit-int:/metriques/audit.prom`);
       const attendu = (
-        await pool.query("SELECT extract(epoch FROM max(date))::bigint AS t FROM journal_audit WHERE auteur ~ '^oidc:'")
-      ).rows[0].t as string;
+        await pool.query<{ t: string }>(
+          "SELECT extract(epoch FROM max(date))::bigint AS t FROM journal_audit WHERE auteur ~ '^oidc:'",
+        )
+      ).rows[0]?.t;
       await attendre(
         'intervention humaine collectée',
         () =>
