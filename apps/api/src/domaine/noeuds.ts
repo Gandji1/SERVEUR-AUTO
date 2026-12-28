@@ -524,7 +524,7 @@ async function risqueQuorum(
   id: string,
 ): Promise<{ quorumCompromis?: string[] }> {
   const n = (await c.query<{ nom_hote: string | null }>('SELECT nom_hote FROM noeuds WHERE id = $1', [id])).rows[0];
-  if (garde === undefined || n?.nom_hote == null) return {};
+  if (garde === undefined || n?.nom_hote === undefined || n.nom_hote === null) return {};
   try {
     const e = await garde.etatGrappe();
     const refus = e.noeuds.some((x) => x.nom === n.nom_hote) ? evaluerRetrait(e, n.nom_hote, 'retrait') : [];

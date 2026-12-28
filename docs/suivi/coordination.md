@@ -99,6 +99,22 @@ dépôt ; ou (b) un ADR de remplacement (ENG-15) qui fait archiver les WAL par l
 T3-05 (h8) : OBS-05 : la minuterie systemd mensuelle (`infra/supervision/systemd/`) est une première convention (le dépôt n'en avait pas pour les tâches planifiées) :
 le MOA confirme systemd (hôte de supervision) ou un CronJob, le chemin d'installation et l'adresse de Prometheus. Exécution par un systemd réel : non vérifié.
 
+T3-01 (h12, relecture de sécurité) : décisions en attente du MOA (ENG-11).
+(1) Seconde approbation du retrait d'un nœud (E-32 §4, `contracts/droits.yaml` : `noeud.retirer` = `double_approbation`). Aucun mécanisme
+n'existe : la route `POST /nodes/{id}/actions/retirer` ne déclare donc plus la condition gérée et répond 403 `APPROVAL_REQUIRED`
+(échec fermé, comme `organisation.supprimer`) ; le retrait n'est plus joignable par l'API. Proposition à valider : table
+`approbations_noeud` calquée sur la migration 0046, route `.../actions/retirer/approuver`, approbateur super-administrateur humain
+DISTINCT du demandeur, contrainte unique (tâche, approbateur) ; la tâche de retrait ne part qu'après l'approbation. La même décision vaut
+pour `organisation.supprimer`.
+(2) Quarantaine d'urgence d'un nœud en charge (S2-2) : comportement retenu par défaut, à confirmer — elle reste possible sans garde (machine
+volée) mais laisse un audit `noeud.quarantaine_sans_vidange` et une alerte ; le RETRAIT qui suit (depuis QUARANTAINE) applique la garde
+de retrait (quorum etcd, répliques, réserve, minimum de 3 serveurs).
+(3) Retrait d'un serveur de contrôle (S3-4) : refusé (`ETCD_MEMBER_REMOVAL_REQUIRED`) tant que le membre etcd n'est pas retiré à la main ;
+aucun geste ne le fait aujourd'hui et le plan de contrôle ne peut pas constater qu'il l'a été. À décider : procédure d'exploitation signée
+ou geste `etcdctl member remove` outillé.
+(4) Effacement cryptographique (S3-1) : jamais effectué ni simulé par le plan de contrôle ; un nœud RETIRE porte `effacement:
+a_fournir_sur_materiel` (liste des nœuds) et un audit `noeud.effacement_non_effectue`. La preuve d'effacement se fournit sur le matériel.
+
 ## Procédure d'intégration
 EDMOND pousse `edmond/<ticket>` avec rapport en tête du dernier message de commit. Le PRINCIPAL fusionne, rejoue portes
 et tests, lance le vérificateur indépendant, met à jour `plan/statut.csv`, pousse sur les trois branches.

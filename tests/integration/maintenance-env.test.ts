@@ -49,7 +49,7 @@ describe('CLU-05 — configuration de la garde de maintenance (échec fermé)', 
       ['SOUVERAIN_MAINTENANCE_STATEFULSETS', '[{"famille":"garage","namespace":"a b","nom":"b"}]'],
       ['SOUVERAIN_MAINTENANCE_STATEFULSETS', '[{"famille":"garage","namespace":"objets"}]'],
       // S4-4 : un nom ne peut pas commencer par un tiret (une option de kubectl, jamais un nom).
-      ['SOUVERAIN_MAINTENANCE_STATEFULSETS', '[{"famille":"garage","namespace":"-A","nom":"garage"}]'],
+      ['SOUVERAIN_MAINTENANCE_STATEFULSETS', '[{"famille":"garage","namespace":"-objets","nom":"garage"}]'],
       ['SOUVERAIN_MAINTENANCE_STATEFULSETS', '[{"famille":"garage","namespace":"objets","nom":"--all"}]'],
       ['SOUVERAIN_MAINTENANCE_STATEFULSETS', '[{"famille":"garage","namespace":"objets","nom":".garage"}]'],
     ];
@@ -72,7 +72,7 @@ describe('CLU-05 — configuration de la garde de maintenance (échec fermé)', 
   it('CLU-05 (S4-5) : en profil prod (ou sans profil), SOUVERAIN_MAINTENANCE_STATEFULSETS=[] est refusé — un groupe oublié serait absent du quorum', () => {
     const prod = { ...complet, SOUVERAIN_PROFIL: 'prod' };
     expect(() => maintenanceDeLEnvironnement(prod)).toThrow('SOUVERAIN_MAINTENANCE_STATEFULSETS');
-    const { SOUVERAIN_PROFIL: _profil, ...sansProfil } = complet; // le profil par défaut est prod (principal.ts)
+    const sansProfil = Object.fromEntries(Object.entries(complet).filter(([k]) => k !== 'SOUVERAIN_PROFIL')); // défaut : prod (principal.ts)
     expect(() => maintenanceDeLEnvironnement(sansProfil)).toThrow('SOUVERAIN_MAINTENANCE_STATEFULSETS');
     // Une liste non vide reste admise en prod ; la liste vide reste admise au banc.
     expect(
@@ -100,10 +100,8 @@ describe('CLU-05 — configuration de la garde de maintenance (échec fermé)', 
     try {
       await executerKubectl(espion)(['get', 'nodes']);
     } finally {
-      for (const k of Object.keys(secrets)) {
-        if (avant[k] === undefined) delete process.env[k];
-        else process.env[k] = avant[k];
-      }
+      for (const k of Object.keys(secrets)) Reflect.deleteProperty(process.env, k);
+      Object.assign(process.env, Object.fromEntries(Object.entries(avant).filter(([k]) => k in secrets)));
     }
     const vu = readFileSync(sortie, 'utf8');
     expect(vu).not.toMatch(/SOUVERAIN_/);
