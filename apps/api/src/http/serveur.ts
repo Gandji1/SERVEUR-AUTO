@@ -97,6 +97,8 @@ import { reactiverApplications, suspendreApplications } from '../domaine/suspens
 import { changerEtatOrganisation, creerOrganisation, type Contexte } from '../domaine/organisations.js';
 import { autoriser, type Attribution, type Condition, type Role } from '@souverainnet/contracts';
 import { refusProdOidc, VerificateurOidc } from './oidc.js';
+import { exigerHorlogeFiable, type GardeHorloge } from '../domaine/horloge-fiable.js';
+import { garderRequete, type EtatQuorum } from '../domaine/reconstruction-quorum.js';
 import { transaction, type Client } from '../donnees/base.js';
 import { auditer } from '../donnees/audit.js';
 import { enregistrerEvenement } from '../donnees/evenements.js';
@@ -151,6 +153,17 @@ export interface ConfigApi {
   readonly tamponTempsReel?: number;
   readonly journal?: (niveau: 'info' | 'alerte' | 'erreur', message: string, champs?: Record<string, unknown>) => void;
   readonly horloge?: () => Date;
+  /**
+   * AUT-15 (T3-12) : garde d'horloge du nœud. Présente, les sessions du panneau et les jetons OIDC échouent fermés
+   * (503 HORLOGE_INCERTAINE) quand l'horloge est incertaine, et les échéances de session se jugent à la borne HAUTE
+   * (`tard` : jamais trop tard). Absente : `horloge` seule, comportement inchangé.
+   */
+  readonly gardeHorloge?: GardeHorloge;
+  /**
+   * CLU-22 (T3-09) : lecture de l'état de reconstruction du plan de contrôle. Présente, `garderRequete` s'applique avant
+   * toute route (503 RECONSTRUCTION_READ_ONLY / RECONSTRUCTION_IN_PROGRESS, et échec fermé si l'état est illisible).
+   */
+  readonly etatQuorum?: () => Promise<EtatQuorum>;
   /** DNS-01 (D34) : clés publiques Ed25519 de confiance de la liste signée des extensions ; absent : aucun chargement. */
   readonly clesConfiguration?: readonly KeyObject[];
   /**
@@ -274,6 +287,15 @@ function exigerCle(req: Requete): void {
 
 const jeton = (entete: string | undefined): string | undefined => /^Bearer (\S{1,8192})$/.exec(entete ?? '')?.[1];
 
+/**
+ * AUT-15 : instant servant à juger une échéance de session. Avec la garde d'horloge : borne HAUTE, et échec fermé si
+ * l'horloge est incertaine ; sans elle : l'horloge de l'application.
+ */
+function maintenantSur(config: ConfigApi, usage: string): Date {
+  if (config.gardeHorloge === undefined) return (config.horloge ?? (() => new Date()))();
+  return exigerHorlogeFiable(config.gardeHorloge, usage).tard;
+}
+
 /** Authentification, portée et limitation de débit, dans cet ordre ; l'anonyme est limité par adresse. */
 @Injectable()
 class Garde implements CanActivate {
@@ -286,6 +308,8 @@ class Garde implements CanActivate {
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest<Requete>();
     const rep = ctx.switchToHttp().getResponse<FastifyReply>();
+    // CLU-22 : pendant la reconstruction du plan de contrôle, aucune route n'est servie hors de ce que l'état permet.
+    if (this.config.etatQuorum !== undefined) await garderRequete(this.config.etatQuorum, req.method);
     const publique = this.reflecteur.get<Politique | undefined>(PUBLIQUE, ctx.getHandler());
     if (publique !== undefined) {
       await this.limiter(rep, `ip:${cleAdresse(req.ip)}`, publique);
@@ -391,6 +415,9 @@ class Garde implements CanActivate {
     const oidc = this.config.oidc;
     if (oidc === undefined) throw new ErreurMetier('UNAUTHENTICATED', 401, 'aucun fournisseur d’identité configuré');
     let j: Awaited<ReturnType<VerificateurOidc['verifier']>>;
+    // AUT-15 : l'expiration d'un jeton ne se juge pas sur une horloge incertaine (échec fermé).
+    if (this.config.gardeHorloge !== undefined)
+      exigerHorlogeFiable(this.config.gardeHorloge, 'vérification d’un jeton OIDC');
     try {
       j = await oidc.verifier(brut);
     } catch (e) {
@@ -445,7 +472,7 @@ class Garde implements CanActivate {
     if (!lecture && req.headers.origin !== connexion.origine)
       throw new ErreurMetier('CSRF_REFUSED', 403, 'origine de la requête refusée');
     await this.limiter(rep, `ip:${cleAdresse(req.ip)}`, POLITIQUES.preAuthentification, false);
-    const maintenant = (this.config.horloge ?? (() => new Date()))();
+    const maintenant = maintenantSur(this.config, 'validation d’une session du panneau');
     const s = await validerSession(this.config.pool, temoin, maintenant).catch(async (e: unknown) => {
       // Le témoin d'une session expirée ou révoquée est effacé du navigateur.
       void rep.header('set-cookie', effacerTemoin(TEMOIN_SESSION));
@@ -1475,6 +1502,8 @@ class ControleurConnexion {
     const c = this.connexion();
     const oidc = this.config.oidc;
     if (oidc === undefined) throw new ErreurMetier('UNAUTHENTICATED', 401, 'aucun fournisseur d’identité configuré');
+    // AUT-15 : avant de consommer le code (à usage unique), l'horloge doit être fiable ; la session s'ouvre à cet instant.
+    const maintenant = maintenantSur(this.config, 'ouverture d’une session du panneau');
     const texte = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
     const jetonAcces = await consommerRetour(
       this.config.pool,
@@ -1489,7 +1518,6 @@ class ControleurConnexion {
       throw new ErreurMetier('FORBIDDEN', 403, 'réservé aux comptes de la plateforme');
     const l = await compteActif(this.config.pool, j.sujet);
     if (!l) throw new ErreurMetier('ACCOUNT_NOT_PROVISIONED', 403, 'compte de la plateforme inconnu ou suspendu');
-    const maintenant = (this.config.horloge ?? (() => new Date()))();
     const agent = req.headers['user-agent'];
     const temoin = await ouvrirSession(this.config.pool, l.id, j.sujet, req.ip, agent, maintenant);
     void rep
@@ -1505,7 +1533,7 @@ class ControleurConnexion {
     const x = contextePlateforme(req);
     const principal = `oidc:${x.plateforme.sujet}`;
     const d = lirePage(q, {}, this.config.curseurs, principal, 'listerSessions:id');
-    const maintenant = (this.config.horloge ?? (() => new Date()))();
+    const maintenant = maintenantSur(this.config, 'liste des sessions du panneau');
     const apres = d.position?.[0];
     const l = await listerSessions(
       this.config.pool,
@@ -1554,7 +1582,7 @@ class ControleurConnexion {
     const principal = `oidc:${x.plateforme.sujet}`;
     const tri = `listerSessionsUtilisateur:${cible}`;
     const d = lirePage(q, {}, this.config.curseurs, principal, tri);
-    const maintenant = (this.config.horloge ?? (() => new Date()))();
+    const maintenant = maintenantSur(this.config, 'liste des sessions d’un compte');
     const apres = d.position?.[0];
     const l = await listerSessions(
       this.config.pool,
@@ -2651,6 +2679,8 @@ async function mettreANiveau(
     const v = /^\/api\/([^/]+)\/events$/.exec(url.pathname)?.[1];
     if (v === undefined) throw new ErreurMetier('NOT_FOUND', 404, 'ressource ou route inconnue');
     entetesVersion(v, (config.horloge ?? (() => new Date()))());
+    // CLU-22 : le flux temps réel est une lecture ; refusé tant que le plan de contrôle est en reconstruction.
+    if (config.etatQuorum !== undefined) await garderRequete(config.etatQuorum, 'GET');
     const origine = req.headers.origin;
     const params = [...url.searchParams.keys()];
     if (params.some((p) => p !== 'depuis') || url.searchParams.getAll('depuis').length > 1)
@@ -2667,11 +2697,12 @@ async function mettreANiveau(
       // CSWSH : un témoin est envoyé par le navigateur quelle que soit la page ; seule l'origine du panneau.
       if (origine !== config.connexion.origine)
         throw new ErreurMetier('ORIGIN_REFUSED', 403, 'origine non admise pour le flux temps réel');
-      const horloge = config.horloge ?? (() => new Date());
-      const s = await validerSession(config.pool, temoin, horloge()).catch(async (e: unknown) => {
-        await limiteur.consommer(`ip:${cleAdresse(req.socket.remoteAddress ?? '')}`, POLITIQUES.anonyme);
-        throw e;
-      });
+      const s = await validerSession(config.pool, temoin, maintenantSur(config, 'flux temps réel du panneau')).catch(
+        async (e: unknown) => {
+          await limiteur.consommer(`ip:${cleAdresse(req.socket.remoteAddress ?? '')}`, POLITIQUES.anonyme);
+          throw e;
+        },
+      );
       const peutSuivre = async (): Promise<boolean> => {
         const l = await compteActif(config.pool, s.sujet);
         const roles = (l?.roles ?? []).map((role) => ({ role, organisationId: null }));
@@ -2684,7 +2715,16 @@ async function mettreANiveau(
         organisationId: FLUX_PLATEFORME,
         jetonId: `session:${s.session}`,
         ...(depuisBrut !== undefined ? { depuis: depuisBrut } : {}),
-        revalider: async () => (await sessionEncoreValide(config.pool, s.session, horloge())) && (await peutSuivre()),
+        revalider: async () => {
+          // AUT-15 : horloge incertaine → le flux se ferme (échec fermé), jamais une session jugée sur une heure douteuse.
+          let maintenant: Date;
+          try {
+            maintenant = maintenantSur(config, 'flux temps réel du panneau');
+          } catch {
+            return false;
+          }
+          return (await sessionEncoreValide(config.pool, s.session, maintenant)) && (await peutSuivre());
+        },
       });
       return;
     }

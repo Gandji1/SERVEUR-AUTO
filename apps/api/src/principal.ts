@@ -65,6 +65,11 @@ import { isIP } from 'node:net';
  *   Autonomie (T3-06, OBS-11 ; facultatif) : SOUVERAIN_AUTONOMIE_MESURES (chemin absolu du fichier texte Prometheus écrit à partir du
  *                              journal d'audit : dernière intervention humaine, actions automatiques, changements) et
  *                              SOUVERAIN_AUTONOMIE_INTERVALLE_S (60 s par défaut). Absent : aucun export.
+ *   Horloge de confiance (T3-12, AUT-15 ; facultatif) : SOUVERAIN_HORLOGE_NOEUD (nom du nœud : active la garde, sessions et jetons OIDC
+ *                              échouent fermés si l'horloge est incertaine), SOUVERAIN_HORLOGE_SOURCE (fichier de l'écart à la source de
+ *                              temps, en ms), SOUVERAIN_HORLOGE_INTERVALLE_S (60 s). Absent : horloge murale seule.
+ *   Reconstruction du plan de contrôle (T3-09, CLU-22 ; facultatif) : SOUVERAIN_QUORUM_GARDE=oui active le 503 en lecture seule
+ *                              ou en reconstruction avant toute route. Absent : aucune garde.
  *   Consommation par locataire (ADM-09) et convergence des suspensions (ADM-08) :
  *   SOUVERAIN_CONSOMMATION_JOURNAL  dossier du journal d'accès des passerelles (lu par ce processus) : mesure du
  *                              trafic ; obligatoire en prod (échec fermé : sans lui, le trafic ne serait pas mesuré)
@@ -137,6 +142,10 @@ import { analyseOsvHorsLigne, sbomSyft } from './domaine/construction.js';
 import { lireModeleEspace } from './domaine/deploiement.js';
 import { mediasDeLEnvironnement } from './infra/medias-env.js';
 import { powerDns } from './infra/powerdns.js';
+import { GardeHorloge } from './domaine/horloge-fiable.js';
+import { chargerPlancher, tourHorloge } from './domaine/horloge-fond.js';
+import { lireEtatQuorum } from './domaine/reconstruction-quorum.js';
+import { horlogeDeLEnvironnement, quorumGardeActive } from './infra/garde-env.js';
 import { demarrerPasserelles } from './infra/passerelle-porte.js';
 import { demarrerConsommation, demarrerSuspensions, type ConfigConsommation } from './domaine/consommation-fond.js';
 import { metriquesKubernetes } from './infra/metriques-k8s.js';
@@ -659,6 +668,9 @@ export async function demarrer(
   const remediation = remediationDeLEnvironnement(env);
   // T3-06 : export des mesures d'autonomie, lu (et refusé si invalide) avant de démarrer quoi que ce soit.
   const autonomie = autonomieDeLEnvironnement(env);
+  // T3-12 (AUT-15) et T3-09 (CLU-22) : gardes facultatives, lues (et refusées si invalides) avant de démarrer quoi que ce soit.
+  const horlogeConfig = horlogeDeLEnvironnement(env);
+  const gardeQuorum = quorumGardeActive(env);
   const proprietaire = creerPool(exiger(env, 'SOUVERAIN_PG_MIGRATION'), { max: 1 });
   try {
     await migrer(proprietaire, fileURLToPath(new URL('../migrations', import.meta.url)));
@@ -674,6 +686,15 @@ export async function demarrer(
       process.stderr.write(`base : ${e.name}\n`);
     },
   });
+  // AUT-15 : la garde repart du plancher persisté (une horloge murale revenue en arrière au redémarrage est INCERTAINE).
+  const gardeHorloge =
+    horlogeConfig === undefined
+      ? undefined
+      : new GardeHorloge({
+          murale: () => new Date(),
+          monotone: () => performance.now(),
+          plancher: await chargerPlancher(pool, horlogeConfig.noeud),
+        });
   const urlValkey = env['SOUVERAIN_VALKEY'];
   const valkey = urlValkey === undefined ? undefined : new Redis(urlValkey, { maxRetriesPerRequest: 1 });
   const abonne = urlValkey === undefined ? undefined : new Redis(urlValkey);
@@ -719,6 +740,8 @@ export async function demarrer(
     ...(sauvegardes !== undefined ? { sauvegardes } : {}),
     ...(clesConfiguration !== undefined ? { clesConfiguration } : {}),
     ...(chainePubliee !== undefined ? { chainePubliee } : {}),
+    ...(gardeHorloge !== undefined ? { gardeHorloge } : {}),
+    ...(gardeQuorum ? { etatQuorum: () => lireEtatQuorum(pool) } : {}),
     ...configurationIdentite(env),
     ...(valkey !== undefined && abonne !== undefined ? { valkey, abonneValkey: abonne } : {}),
     curseurs: { courante: { id: 'k1', cle: cle(env, 'SOUVERAIN_CLE_CURSEURS', profil) } },
@@ -775,9 +798,13 @@ export async function demarrer(
     tourEcheances = (async () => {
       if (chainePubliee !== undefined)
         await transaction(pool, (c) => inscrireCertificats(c, lireChainePem(chainePubliee)));
-      await surveillerEcheances(pool, (config.horloge ?? (() => new Date()))(), (niveau, message, champs) => {
-        config.journal?.(niveau, message, champs);
-      });
+      await surveillerEcheances(
+        pool,
+        gardeHorloge?.evaluer().tard ?? (config.horloge ?? (() => new Date()))(),
+        (niveau, message, champs) => {
+          config.journal?.(niveau, message, champs);
+        },
+      );
     })()
       .catch((e: unknown) => {
         config.journal?.('alerte', 'surveillance des échéances de certificats en échec (PKI-05)', {
@@ -936,6 +963,29 @@ export async function demarrer(
       intervalleMs: delestage.config.intervalleMs,
       journal: (niveau, message, champs) => config.journal?.(niveau, message, champs),
     });
+  // AUT-15 (T3-12) : tour de la garde d'horloge (source de temps, événements au journal d'audit, plancher persisté), un tour à la fois.
+  const arreterHorloge =
+    gardeHorloge === undefined || horlogeConfig === undefined
+      ? (): Promise<void> => Promise.resolve()
+      : demarrerMinuterieBornee(
+          async () => {
+            await tourHorloge(
+              pool,
+              gardeHorloge,
+              horlogeConfig.noeud,
+              horlogeConfig.lireSource,
+              (niveau, message, champs) => {
+                alerter(niveau === 'critique' ? 'erreur' : 'alerte', message, champs);
+              },
+            );
+          },
+          horlogeConfig.intervalleMs,
+          (e: unknown) => {
+            config.journal?.('alerte', 'tour de la garde d’horloge en échec (AUT-15)', {
+              nom: e instanceof Error ? e.name : '',
+            });
+          },
+        );
   // OBS-11 (T3-06) : le journal d'audit est exporté périodiquement vers le fichier du collecteur de fichiers texte.
   const arreterAutonomie =
     autonomie === undefined
@@ -999,6 +1049,7 @@ export async function demarrer(
       await arreterRemediation();
       await arreterDelestage();
       await arreterAutonomie();
+      await arreterHorloge();
       await arreterSauvegardes();
       await arreterPublieur();
       await arreterDns();
