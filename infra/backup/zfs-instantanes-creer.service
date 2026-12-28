@@ -1,0 +1,18 @@
+# BAK-05, E-25 §3 : pose un instantané ZFS horodaté sous « hold » (souverain-35j) sur chaque jeu de données du site.
+# Compte de délégation `zfs allow` : sauv-instantanes (snapshot, hold seulement : zfs-delegation.sh). Installé avec
+# zfs-instantanes.sh dans /usr/local/lib/souverain/backup/ (chemin à confirmer par le déploiement). Les jeux de
+# données viennent de /etc/souverain/sauvegarde-site.env (SOUVERAIN_ZFS_DATASETS, séparés par des espaces) : fichier
+# ABSENT ou variable vide = échec du service (jamais de jeu de données par défaut).
+[Unit]
+Description=Instantanés ZFS horaires du site de sauvegarde (BAK-05)
+After=zfs.target
+
+[Service]
+Type=oneshot
+User=sauv-instantanes
+EnvironmentFile=/etc/souverain/sauvegarde-site.env
+ExecStart=/usr/local/lib/souverain/backup/zfs-instantanes.sh creer $SOUVERAIN_ZFS_DATASETS
+TimeoutStartSec=300
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes

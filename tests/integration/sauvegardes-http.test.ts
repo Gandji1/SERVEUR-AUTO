@@ -529,8 +529,7 @@ describe('ADM-01 — comptes de la plateforme (session du panneau) : le droit de
       corps: { code: 'EXERCICE_DEJA_ENREGISTRE' },
     });
     for (const retire of ['rtoSecondes', 'preuve']) {
-      const corps = corpsPerte();
-      delete corps[retire];
+      const corps = Object.fromEntries(Object.entries(corpsPerte()).filter(([k]) => k !== retire));
       expect((await requete(b.serveur, 'POST', url, { ...sa, corps })).statut, retire).toBe(400);
     }
     expect((await requete(b.serveur, 'POST', url, { ...sa, corps: corpsPerte({ rtoSecondes: 0 }) })).statut).toBe(400);
