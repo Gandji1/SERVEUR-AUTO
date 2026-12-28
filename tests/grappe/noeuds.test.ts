@@ -89,8 +89,10 @@ async function kubectl(args: readonly string[], entree?: string): Promise<string
 const json = async <T>(...a: string[]): Promise<T> => JSON.parse(await kubectl([...a, '-o', 'json'])) as T;
 
 async function attendre(quoi: string, ms: number, cond: () => Promise<boolean>): Promise<void> {
-  for (const fin = Date.now() + ms; Date.now() < fin; await dormir(3000)) {
+  const fin = Date.now() + ms;
+  while (Date.now() < fin) {
     if (await cond().catch(() => false)) return;
+    await dormir(3000);
   }
   throw new Error(`délai dépassé : ${quoi}`);
 }
@@ -103,6 +105,7 @@ const confirmes: { id: number; t: number }[] = [];
 const erreurs: number[] = [];
 let enCharge = false;
 let boucle: Promise<void> = Promise.resolve();
+const chargeActive = (): boolean => enCharge;
 
 async function ipsNoeuds(): Promise<string[]> {
   const noms = (await docker('ps', '--format', '{{.Names}}'))
@@ -155,7 +158,7 @@ function demarrerCharge(): void {
   boucle = (async () => {
     let id = 0;
     let c: pg.Client | undefined;
-    while (enCharge) {
+    while (chargeActive()) {
       try {
         if (c === undefined) {
           for (const ip of await ipsNoeuds()) {
@@ -251,8 +254,14 @@ const porteDe = (delaiStableMs: number): PorteMaintenance => {
   // Le journal des gestes permet de vérifier qu'aucun nœud n'est touché avant la fin du précédent.
   return {
     ...p,
-    cordonner: async (n) => (journal.push(`cordonner ${n}`), p.cordonner(n)),
-    decordonner: async (n) => (journal.push(`decordonner ${n}`), p.decordonner(n)),
+    cordonner: (n) => {
+      journal.push(`cordonner ${n}`);
+      return p.cordonner(n);
+    },
+    decordonner: (n) => {
+      journal.push(`decordonner ${n}`);
+      return p.decordonner(n);
+    },
   };
 };
 const PG_PRETS = async (): Promise<number> =>
@@ -434,8 +443,8 @@ describe('T3-01 — nœuds sous charge réelle (CLU-05, CLU-06, TST-15)', () => 
     expect(erreurs.slice(e0).filter((t) => t >= t0 && t <= t1)).toEqual([]);
     expect(ecartMax(t0, t1)).toBeLessThan(5000);
     expect(await perdues()).toBe(0);
-    console.log(
-      `T3-01 ajout : ${String(Math.round((t1 - t0) / 1000))} s, écart max entre deux écritures confirmées ${String(ecartMax(t0, t1))} ms`,
+    process.stdout.write(
+      `T3-01 ajout : ${String(Math.round((t1 - t0) / 1000))} s, écart max entre deux écritures confirmées ${String(ecartMax(t0, t1))} ms\n`,
     );
   }, 1_800_000);
 
@@ -467,8 +476,8 @@ describe('T3-01 — nœuds sous charge réelle (CLU-05, CLU-06, TST-15)', () => 
     expect(Object.keys(liste.data)).toContain(A0); // identités révoquées (CLU-08)
     expect(confirmes.filter((x) => x.t >= t0 && x.t <= t1).length).toBeGreaterThan(0); // la charge a continué
     expect(await perdues()).toBe(0); // INV-04
-    console.log(
-      `T3-01 retrait : ${String(Math.round((t1 - t0) / 1000))} s, écart max ${String(ecartMax(t0, t1))} ms, erreurs ${String(erreurs.filter((t) => t >= t0 && t <= t1).length)}`,
+    process.stdout.write(
+      `T3-01 retrait : ${String(Math.round((t1 - t0) / 1000))} s, écart max ${String(ecartMax(t0, t1))} ms, erreurs ${String(erreurs.filter((t) => t >= t0 && t <= t1).length)}\n`,
     );
   }, 2_400_000);
 
@@ -503,8 +512,8 @@ describe('T3-01 — nœuds sous charge réelle (CLU-05, CLU-06, TST-15)', () => 
       ).toBe('v2');
     await attendre('3 instances prêtes', 600_000, async () => (await PG_PRETS()) === 3);
     expect(await perdues()).toBe(0); // INV-04
-    console.log(
-      `T3-01 mise à jour : ${String(Math.round((t1 - t0) / 1000))} s, écart max ${String(ecartMax(t0, t1))} ms, erreurs ${String(erreurs.filter((t) => t >= t0 && t <= t1).length)}`,
+    process.stdout.write(
+      `T3-01 mise à jour : ${String(Math.round((t1 - t0) / 1000))} s, écart max ${String(ecartMax(t0, t1))} ms, erreurs ${String(erreurs.filter((t) => t >= t0 && t <= t1).length)}\n`,
     );
   }, 3_600_000);
 
@@ -540,8 +549,8 @@ describe('T3-01 — nœuds sous charge réelle (CLU-05, CLU-06, TST-15)', () => 
     await arreterCharge();
     expect(confirmes.length).toBeGreaterThan(500);
     expect(await perdues()).toBe(0);
-    console.log(
-      `T3-01 charge : ${String(confirmes.length)} écritures confirmées, ${String(erreurs.length)} refusées (non confirmées), 0 perdue`,
+    process.stdout.write(
+      `T3-01 charge : ${String(confirmes.length)} écritures confirmées, ${String(erreurs.length)} refusées (non confirmées), 0 perdue\n`,
     );
   }, 300_000);
 });

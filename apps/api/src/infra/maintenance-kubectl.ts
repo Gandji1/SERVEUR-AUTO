@@ -100,7 +100,6 @@ export function quantite(q: string | undefined, cpu: boolean): number {
   return v * (u === undefined ? 1 : (f[u] ?? 1));
 }
 
-const lire = <T>(texte: string): T => JSON.parse(texte) as T;
 const prete = (c?: { type: string; status: string }[]): boolean =>
   c?.some((x) => x.type === 'Ready' && x.status === 'True') === true;
 
@@ -130,7 +129,7 @@ const repliqueDePod = (famille: FamilleReplique, groupe: string, p: PodK): Repli
 
 export function grappeKubectl(o: OptionsKubectl): PorteMaintenance {
   const k = o.kubectl;
-  const json = async <T>(...a: string[]): Promise<T> => lire<T>(await k([...a, '-o', 'json']));
+  const json = async <T>(...a: string[]): Promise<T> => JSON.parse(await k([...a, '-o', 'json'])) as T;
   const absent = async <T>(...a: string[]): Promise<T | undefined> => {
     try {
       return await json<T>(...a);

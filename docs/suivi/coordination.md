@@ -35,7 +35,7 @@ Numéros de migration : PRINCIPAL 0035 à 0049 ; EDMOND 0050 à 0079.
 | T3-13 correctifs et détection à l'exécution (SEC 04, 12) | EDMOND | libre, après T3-05 |
 | T3-03 sauvegardes (BAK 01, 02, 04, 07, 08) | PRINCIPAL | T2-11 fusionné ; en cours (agent h1) |
 | T3-02 tolérance aux pannes (CLU 12, 21 ; INV 04) | PRINCIPAL | après correction T2-08 (g4) |
-| T3-01 extension/retrait de nœuds (CLU 05, 06 ; EXP 08) | EDMOND ou libre | libre ; ne pas toucher serveur.ts, principal.ts, applications.ts, passerelles.ts |
+| T3-01 extension/retrait de nœuds (CLU 05, 06 ; EXP 08) | EDMOND ou libre | repris par l'agent h3 (branche agent-h3) ; ne pas toucher serveur.ts, principal.ts, applications.ts, passerelles.ts |
 | T4-*, T5-*, T6-*, T7-* | non commencés | après L3 ; plusieurs exigent du matériel, des appareils, 72 h ou 30 jours réels |
 
 Fichiers sensibles partagés (ne les modifier qu'en bloc minimal et séparé, signaler dans le rapport) :
@@ -65,6 +65,13 @@ T2-15 (ADM-08, ADM-09), valeurs posées sans source, à fixer ou valider par le 
 défaut) ; période de collecte de la consommation (300 s par défaut, bornes 5 s à 24 h) ; délai de grâce de fin de fenêtre du trafic (5 s) ;
 plafond d'un export (20 000 mesures, 366 jours) ; rattachement d'une mesure à l'intervalle ]début, fin] par la fin de sa période (granularité de
 facturation FIN-02, T5-06) ; trafic d'un site hors passerelle, volumes persistants et bases : non mesurés.
+T3-01 (h3, CLU-05, CLU-06, EXP-08), valeurs et choix posés sans source, à fixer ou valider par le MOA : quorum d'écriture de Valkey = 1 réplique saine
+(déduit de DAT-17, cache reconstructible) contre la majorité pour PostgreSQL, Garage et MariaDB ; seuil « ≤ 50 % de la capacité utile de deux
+nœuds » d'E-27 en P1 non codé (la garde de réserve applique « capacité restante après perte du plus grand domaine ≥ 0 », nœud en vidange compté hors
+service) ; retrait définitif d'un serveur refusé sous 3 serveurs ; sans état de grappe lisible, vidange et retrait refusés par prudence ;
+blocs minimaux à faire dans les fichiers réservés (signalés, non faits) : `principal.ts` doit passer une `GardeMaintenance`
+(`grappeKubectl(...)` ou lecture par l'API Kubernetes) à `executantsNoeuds`, `serveur.ts` doit exposer l'action `terminer_vidange`
+(VIDANGE → MAINTENANCE, déjà dans `ACTIONS_NOEUD`). Voir docs/exploitation/noeuds.md.
 
 ## Procédure d'intégration
 EDMOND pousse `edmond/<ticket>` avec rapport en tête du dernier message de commit. Le PRINCIPAL fusionne, rejoue portes
