@@ -127,6 +127,46 @@ const repliqueDePod = (famille: FamilleReplique, groupe: string, p: PodK): Repli
   saine: p.status?.phase === 'Running' && prete(p.status.conditions),
 });
 
+/** Nom de nœud Kubernetes (nom DNS) : jamais un tiret en tête, qui serait lu comme une option de kubectl (S4-4). */
+export const NOM_NOEUD = /^[a-z0-9][a-z0-9.-]{0,252}$/;
+
+/**
+ * S3-3 : pods encore présents sur le nœud (« namespace/nom »), hors ce qui ne bloque pas une vidange : pods de
+ * DaemonSet (rescheduled par eux-mêmes), pods miroirs (statiques) et pods terminés. Filtré aussi côté client : on
+ * ne se fie pas au seul sélecteur du serveur. Une lecture en échec lève : l'appelant refuse par prudence.
+ */
+export async function podsSurNoeud(
+  kubectl: (args: readonly string[]) => Promise<string>,
+  nom: string,
+): Promise<string[]> {
+  if (!NOM_NOEUD.test(nom)) throw new Error(`nom de nœud invalide : ${nom.slice(0, 60)}`);
+  const sortie = await kubectl(['get', 'pods', '-A', `--field-selector=spec.nodeName=${nom}`, '-o', 'json']);
+  const pods = (
+    JSON.parse(sortie) as {
+      items: {
+        metadata: {
+          name: string;
+          namespace?: string;
+          ownerReferences?: { kind?: string }[];
+          annotations?: Record<string, string>;
+        };
+        spec?: { nodeName?: string };
+        status?: { phase?: string };
+      }[];
+    }
+  ).items;
+  return pods
+    .filter(
+      (p) =>
+        p.spec?.nodeName === nom &&
+        p.status?.phase !== 'Succeeded' &&
+        p.status?.phase !== 'Failed' &&
+        p.metadata.annotations?.['kubernetes.io/config.mirror'] === undefined &&
+        !(p.metadata.ownerReferences ?? []).some((o) => o.kind === 'DaemonSet'),
+    )
+    .map((p) => `${p.metadata.namespace ?? ''}/${p.metadata.name}`);
+}
+
 export function grappeKubectl(o: OptionsKubectl): PorteMaintenance {
   const k = o.kubectl;
   const json = async <T>(...a: string[]): Promise<T> => JSON.parse(await k([...a, '-o', 'json'])) as T;

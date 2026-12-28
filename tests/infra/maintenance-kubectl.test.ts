@@ -9,6 +9,7 @@ import { evaluerRetrait } from '../../contracts/src/maintenance-noeuds.js';
 import {
   grappeKubectl,
   noeudDeKubernetes,
+  podsSurNoeud,
   quantite,
   type ActionsMachine,
 } from '../../apps/api/src/infra/maintenance-kubectl.js';
@@ -285,5 +286,45 @@ describe('CLU-05 — gestes de maintenance', () => {
       'get clusters.postgresql.cnpg.io -A -o json', // referme les fenêtres de maintenance éventuelles
     ]);
     expect(vus).toEqual(['a1']);
+  });
+});
+
+describe('CLU-05 (S3-3) — pods encore présents sur un nœud vidangé', () => {
+  const vivant = (nom: string, noeud: string, o: { proprio?: string; phase?: string; miroir?: boolean } = {}) => ({
+    metadata: {
+      name: nom,
+      namespace: 'blog',
+      ...(o.proprio !== undefined ? { ownerReferences: [{ kind: o.proprio }] } : {}),
+      ...(o.miroir === true ? { annotations: { 'kubernetes.io/config.mirror': 'x' } } : {}),
+    },
+    spec: { nodeName: noeud },
+    status: { phase: o.phase ?? 'Running' },
+  });
+
+  it('CLU-05 : seuls les pods qui ne reviendront pas d’eux-mêmes comptent (ni DaemonSet, ni pod miroir, ni pod terminé, ni autre nœud) ; le filtre est aussi fait côté client', async () => {
+    const appels: (readonly string[])[] = [];
+    const k = (a: readonly string[]): Promise<string> => {
+      appels.push(a);
+      return Promise.resolve(
+        JSON.stringify({
+          items: [
+            vivant('web-0', 'n1', { proprio: 'StatefulSet' }),
+            vivant('agent', 'n1', { proprio: 'DaemonSet' }),
+            vivant('statique', 'n1', { miroir: true }),
+            vivant('fini', 'n1', { phase: 'Succeeded' }),
+            vivant('ailleurs', 'n2'),
+          ],
+        }),
+      );
+    };
+    expect(await podsSurNoeud(k, 'n1')).toEqual(['blog/web-0']);
+    expect(appels[0]).toContain('--field-selector=spec.nodeName=n1');
+    expect(appels[0]?.slice(0, 3)).toEqual(['get', 'pods', '-A']);
+  });
+
+  it('CLU-05 : un nom de nœud qui ressemble à une option ou contient des caractères inattendus est refusé avant tout appel', async () => {
+    const k = (): Promise<string> => Promise.reject(new Error('ne doit pas être appelé'));
+    for (const nom of ['--all', '-A', 'n1;rm', 'N1', ''])
+      await expect(podsSurNoeud(k, nom), nom).rejects.toThrow('nom de nœud invalide');
   });
 });

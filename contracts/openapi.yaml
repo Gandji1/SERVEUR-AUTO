@@ -794,7 +794,7 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [id, etat, region, roles, nomHote, dernierSignal, secretsARenouveler]
+                      required: [id, etat, region, roles, nomHote, dernierSignal, secretsARenouveler, effacement]
                       properties:
                         id: { $ref: '#/components/schemas/Uuid' }
                         etat: { type: string }
@@ -803,6 +803,12 @@ paths:
                         nomHote: { type: [string, 'null'] }
                         dernierSignal: { oneOf: [{ $ref: '#/components/schemas/Horodatage' }, { type: 'null' }] }
                         secretsARenouveler: { type: boolean }
+                        effacement:
+                          description: |
+                            EXP-08 — nœud RETIRE : `a_fournir_sur_materiel` (l'effacement cryptographique du support n'est
+                            JAMAIS affirmé par le plan de contrôle : preuve à fournir sur le matériel) ; sinon null.
+                          type: [string, 'null']
+                          enum: [a_fournir_sur_materiel, null]
                   suivant: { type: 'null' }
         default: { $ref: '#/components/responses/Probleme' }
   /uplink-capacity:

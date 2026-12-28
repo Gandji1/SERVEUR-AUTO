@@ -93,7 +93,13 @@ import {
   type Profil,
 } from './http/serveur.js';
 import { politiqueSortie } from './http/sortie.js';
-import { executantsNoeuds, reconcilierNoeuds, SIGNAL_S, type PorteGrappe } from './domaine/noeuds.js';
+import {
+  executantsNoeuds,
+  MESSAGE_SANS_VIDANGE,
+  reconcilierNoeuds,
+  SIGNAL_S,
+  type PorteGrappe,
+} from './domaine/noeuds.js';
 import { grappeKubernetes } from './infra/grappe-k8s.js';
 import { espacesKubernetes } from './infra/espaces-k8s.js';
 import { statiqueDeLEnvironnement } from './infra/statique-env.js';
@@ -796,6 +802,10 @@ export async function demarrer(
       (r) => {
         if (r.inventairesPerimes.length > 0)
           config.journal?.('alerte', 'inventaire des nœuds périmé (CLU-07)', { noeuds: r.inventairesPerimes });
+        if (r.quarantainesSansVidange.length > 0)
+          config.journal?.('alerte', `quarantaine d'un nœud en service : ${MESSAGE_SANS_VIDANGE} (CLU-05)`, {
+            noeuds: r.quarantainesSansVidange,
+          });
       },
       (e: unknown) => {
         config.journal?.('alerte', 'réconciliation des nœuds en échec', { nom: e instanceof Error ? e.name : '' });
@@ -847,7 +857,9 @@ export async function demarrer(
     intervalles.passerellesMs ?? 30_000,
   );
   const executants = {
-    ...(grappe === undefined ? EXECUTANTS : { ...EXECUTANTS, ...executantsNoeuds(gardeMaintenance) }),
+    ...(grappe === undefined
+      ? EXECUTANTS
+      : { ...EXECUTANTS, ...executantsNoeuds(gardeMaintenance, (m, champs) => config.journal?.('alerte', m, champs)) }),
     ...(moteur === undefined ? {} : executantsApplications(moteur)),
   };
   const arreterExecutant = demarrerExecutant(pool, executants, (e: unknown) => {

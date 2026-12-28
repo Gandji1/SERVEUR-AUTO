@@ -634,6 +634,26 @@ describe('ADM-01 — matrice rôles × routes de la plateforme, éprouvée contr
     expect(Object.fromEntries(routesPlateforme().map((r) => [`${r.methode} ${r.chemin}`, r.action]))).toEqual(ATTENDU);
   });
 
+  // S2-1 : une condition de la table des droits ne peut être déclarée « gérée » par une route que si la route
+  // l'applique réellement. Liste écrite à la main et exhaustive : toute nouvelle déclaration doit y être justifiée.
+  // `noeud.retirer` (double_approbation) et `organisation.supprimer` n'y figurent PAS : aucune seconde approbation
+  // n'existe encore pour eux, la route répond donc 403 APPROVAL_REQUIRED (échec fermé ; décision MOA en attente).
+  const GEREES_ATTENDUES: Readonly<Record<string, readonly string[]>> = {
+    'GET /api/v1/audit': ['hors_super_admin'],
+    'POST /api/v1/changes/:changementId/enhanced-approval': ['double_approbation'],
+    'POST /api/v1/changes/:changementId/actions/approuver': ['approbation_distincte'],
+    'POST /api/v1/changes/:changementId/actions/refuser': ['approbation_distincte'],
+    'POST /api/v1/waf-derogations/:demandeId/actions/approuver': ['approbation_distincte'],
+  };
+  it('ADM-01, CLU-05 : seules les routes qui appliquent réellement une condition la déclarent gérée (retirer et supprimer : aucune)', () => {
+    const vues = Object.fromEntries(
+      routesPlateforme()
+        .filter((r) => r.conditionsGerees.length > 0)
+        .map((r) => [`${r.methode} ${r.chemin}`, r.conditionsGerees]),
+    );
+    expect(vues).toEqual(GEREES_ATTENDUES);
+  });
+
   it('ADM-01 : l’inventaire couvre chaque route de plateforme, toutes gardées par une action connue de la table', () => {
     const routes = routesPlateforme();
     expect(routes.length).toBeGreaterThanOrEqual(15);

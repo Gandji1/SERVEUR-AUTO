@@ -70,6 +70,7 @@ import {
   type ActionNoeud,
   type PorteGrappe,
 } from '../domaine/noeuds.js';
+import { compteActif } from '../domaine/compte-plateforme.js';
 import { capacitesMontantes, enregistrerMesures } from '../domaine/mesures-montantes.js';
 import { activer, sessionSecours } from '../domaine/secours.js';
 import {
@@ -269,17 +270,6 @@ function exigerCle(req: Requete): void {
 }
 
 const jeton = (entete: string | undefined): string | undefined => /^Bearer (\S{1,8192})$/.exec(entete ?? '')?.[1];
-
-/** Compte de la plateforme actif et ses rôles actuels (relus à chaque requête, ADM-01). */
-async function compteActif(pool: pg.Pool, sujet: string): Promise<{ id: string; roles: Role[] } | undefined> {
-  const u = await pool.query<{ id: string; roles: Role[] }>(
-    `SELECT u.id, array(SELECT a.role FROM appartenances a WHERE a.utilisateur_id = u.id
-                         AND a.organisation_id IS NULL AND a.supprime_le IS NULL) AS roles
-       FROM utilisateurs u WHERE u.sujet_oidc = $1 AND u.realm = 'plateforme' AND u.etat = 'ACTIF' AND u.supprime_le IS NULL`,
-    [sujet],
-  );
-  return u.rows[0];
-}
 
 /** Authentification, portée et limitation de débit, dans cet ordre ; l'anonyme est limité par adresse. */
 @Injectable()
@@ -947,6 +937,8 @@ export const executantsOrganisation = Object.fromEntries(
   Object.values(ACTIONS_ORGANISATION).map(({ action, vers }) => [
     action,
     {
+      // S4-3 : le droit du demandeur est relu à l'exécution, pas seulement à la demande.
+      droitDemandeur: action,
       executer: async (c: Client, x: Contexte, t: Tache, p: Record<string, unknown>): Promise<void> => {
         const id = t.ressourceId ?? '';
         await changerEtatOrganisation(c, x, id, vers);
@@ -1975,7 +1967,10 @@ class ControleurNoeuds {
   }
 
   @Post('nodes/:noeudId/actions/retirer')
-  @Plateforme('noeud.retirer', ['double_approbation'])
+  // S2-1 : la double approbation (E-32 §4) n'est PAS appliquée par cette route : elle ne la déclare donc pas gérée et
+  // la garde répond 403 APPROVAL_REQUIRED (échec fermé, comme organisation.supprimer). Le mécanisme de seconde
+  // approbation est une décision du MOA en attente (docs/suivi/coordination.md).
+  @Plateforme('noeud.retirer')
   retirer(
     @Req() q: Requete,
     @Res({ passthrough: true }) r: FastifyReply,
