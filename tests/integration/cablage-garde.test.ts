@@ -290,6 +290,31 @@ describe('T3-12, T3-09 — `demarrer` installe les gardes quand l’environnemen
     }
   }, 60_000);
 
+  it('AUT-15 : SOUVERAIN_HORLOGE_NOEUD, un plancher persisté dans le futur (horloge revenue en arrière) rend l’horloge incertaine : un jeton OIDC est refusé 503 HORLOGE_INCERTAINE ; sans la variable, 401', async () => {
+    const noeud = `h24-${randomBytes(3).toString('hex')}`;
+    await base.proprietaire.query(
+      "INSERT INTO horloge_reperes (noeud, plancher) VALUES ($1, now() + interval '2 hours')",
+      [noeud],
+    );
+    const oidcEnv = { ...env(), SOUVERAIN_OIDC_EMETTEUR: ISSUER };
+    const avec = await demarrer(
+      { ...oidcEnv, SOUVERAIN_HORLOGE_NOEUD: noeud },
+      { surveillanceMs: 60_000, alertesMs: 60_000 },
+    );
+    const sans = await demarrer(oidcEnv, { surveillanceMs: 60_000, alertesMs: 60_000 });
+    try {
+      const appel = (a: string): Promise<Response> =>
+        fetch(`${a}/api/v1/sessions`, { headers: { authorization: `Bearer ${jetonBidon}` } });
+      const r1 = await appel(avec.adresse);
+      expect(r1.status).toBe(503);
+      expect(((await r1.json()) as { code: string }).code).toBe('HORLOGE_INCERTAINE');
+      expect((await appel(sans.adresse)).status).toBe(401);
+    } finally {
+      await avec.fermer();
+      await sans.fermer();
+    }
+  }, 60_000);
+
   it('AUT-15 : SOUVERAIN_HORLOGE_NOEUD, le tour de la garde persiste le plancher et journalise la source perdue (systeme:horloge) ; l’arrêt est propre', async () => {
     const noeud = `h24-${randomBytes(3).toString('hex')}`;
     const s = await demarrer(
