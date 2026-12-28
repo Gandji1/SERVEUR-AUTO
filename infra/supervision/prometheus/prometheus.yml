@@ -30,6 +30,19 @@ scrape_configs:
         labels: { ressource: site-argent, classe: argent }
       - targets: ['sup-site-bronze:80']
         labels: { ressource: site-bronze, classe: bronze }
+  # Capteurs et exporteurs dont les règles du TDR §17.1 attendent les métriques (README). Sur le banc, « sup-capteurs » est une
+  # source d'essai (valeurs écrites) et « sup-exporteur-grappe » compte de vrais conteneurs ; en production : onduleur,
+  # capteurs du local (INF-18), exporteur de grappe, moteur de remédiation (AUT-09) : non branchés, non vérifié.
+  - job_name: capteurs
+    honor_labels: true
+    fallback_scrape_protocol: PrometheusText1.0.0
+    static_configs:
+      - targets: ['sup-capteurs:80']
+  - job_name: grappe
+    honor_labels: true
+    fallback_scrape_protocol: PrometheusText1.0.0
+    static_configs:
+      - targets: ['sup-exporteur-grappe:80']
   # La supervision se surveille aussi elle-même ; l'observateur extérieur (OBS-03) en est la preuve indépendante.
   - job_name: supervision
     static_configs:

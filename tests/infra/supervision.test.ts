@@ -4,7 +4,11 @@
  * conteneur réellement arrêté) et sa réception est constatée sur un récepteur d'un autre réseau, hors du système
  * supervisé. Écarts avec la production, tous « non vérifié » : le modem GSM et le réseau mobile (SVC-10, matériel),
  * l'alerte sonore locale, la seconde liaison d'opérateur de l'observateur (le banc utilise un autre réseau
- * Docker), l'affichage dans Grafana, les durées de 30 j et 1 an, le délai de 5 jours ouvrés d'un vrai incident.
+ * Docker), l'affichage visuel dans un navigateur (Grafana n'est interrogé que par son API), les durées de 30 j et
+ * 1 an, le délai de 5 jours ouvrés d'un vrai incident. Les six alertes critiques « sources matérielles » (batterie,
+ * eau, fumée, disjoncteur) sont provoquées par l'écriture de la valeur d'un capteur d'essai (banc/capteur.sh) : le
+ * chemin collecte, règle, Alertmanager, hors bande, guide est réel, le capteur physique reste « non vérifié » ; le
+ * quorum, lui, est provoqué en arrêtant de vrais conteneurs « membres ».
  * SUP_CONF / SUP_GUIDES : répertoires de configuration et de guides, pour les essais d'injection de défaut.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -90,6 +94,17 @@ function remplir(pct: number): void {
     '-c',
     `rm -f /donnees/remplissage; dd if=/dev/zero of=/donnees/remplissage bs=1M count=${String(pct)} 2>/dev/null; sync`,
   );
+}
+/** Alertes critiques dont le guide a été rejoué dans CE fichier (OBS-06). */
+const rejouees = new Set<string>();
+/** Exécute l'action écrite dans le guide (bloc « essai ») et note l'alerte comme rejouée. */
+function rejouer(alerte: string, guide: string): void {
+  const r = spawnSync('sh', ['-c', guideEssai(guide)], { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`guide ${guide} : essai en échec : ${r.stderr}`);
+  rejouees.add(alerte);
+}
+function capteur(metrique: string, ressource: string, valeur: number): void {
+  docker('exec', 'sup-capteurs', 'sh', '/capteur.sh', metrique, ressource, String(valeur));
 }
 function guideEssai(nom: string): string {
   const t = readFileSync(join(GUIDES, `${nom}.md`), 'utf8');
@@ -239,7 +254,7 @@ describe('OBS-02 — alertes hautes et critiques aussi envoyées hors bande', ()
     expect(a.labels['severity']).toBe('critique');
     expect(a.annotations['procedure']).toBe('docs/exploitation/guides/disque-critique.md');
     // OBS-06 : on exécute l'action écrite dans le guide, rien d'autre.
-    spawnSync('sh', ['-c', guideEssai('disque-critique')], { encoding: 'utf8' });
+    rejouer('DisqueSeuil85', 'disque-critique');
     await attendre(
       'DisqueSeuil85 levée',
       () => recuAlerte('sup-passerelle-sms', 'DisqueSeuil85', 'resolved', t0),
@@ -266,7 +281,7 @@ describe('OBS-03 — observateur extérieur qui surveille la supervision elle-m�
       expect(a.annotations['procedure']).toBe('docs/exploitation/guides/supervision-injoignable.md');
       expect(recuAlerte('sup-passerelle-sms', 'SupervisionInjoignable', 'firing', t0)).toBeUndefined();
     } finally {
-      spawnSync('sh', ['-c', guideEssai('supervision-injoignable')], { encoding: 'utf8' }); // OBS-06
+      rejouer('SupervisionInjoignable', 'supervision-injoignable'); // OBS-06
     }
     await attendre(
       'SupervisionInjoignable levée',
@@ -436,13 +451,217 @@ describe('OBS-05 — objectifs de service et budget d’erreur par classe', () =
   }, 480_000);
 });
 
+describe('OBS-01 — collecte réellement branchée sur le banc', () => {
+  it('OBS-01 : les séries mémoire du nœud (source de MemoireNoeud) sont collectées par Prometheus ; les cibles d’essai répondent', async () => {
+    const requete = (q: string): number =>
+      Number(
+        (
+          json(`http://sup-prometheus:9090/api/v1/query?query=${encodeURIComponent(q)}`) as {
+            data: { result: { value: [number, string] }[] };
+          }
+        ).data.result[0]?.value[1] ?? Number.NaN,
+      );
+    await attendre(
+      'séries mémoire collectées',
+      () => (requete('node_memory_MemAvailable_bytes{job="noeuds"}') > 0 ? true : undefined),
+      120_000,
+      5000,
+    );
+    expect(requete('node_memory_MemTotal_bytes{job="noeuds"}')).toBeGreaterThan(0);
+    // Les règles MemoireNoeud (> 90 % pendant 10 min) lisent ces séries : le rapport de mémoire utilisée est calculable.
+    const pct = requete(
+      '100 * (1 - node_memory_MemAvailable_bytes{job="noeuds"} / node_memory_MemTotal_bytes{job="noeuds"})',
+    );
+    expect(pct).toBeGreaterThanOrEqual(0);
+    expect(pct).toBeLessThanOrEqual(100);
+    for (const job of ['capteurs', 'grappe']) expect(requete(`up{job="${job}"}`), job).toBe(1);
+  });
+});
+
+describe('OBS-01 + OBS-02 + OBS-06 — alertes critiques provoquées sur le banc, reçues hors bande, guide rejoué', () => {
+  const POST = (url: string, corps: string): string => {
+    const r = spawnSync(
+      'docker',
+      [
+        'exec',
+        'sup-client',
+        'wget',
+        '-q',
+        '-O-',
+        '--header',
+        'Content-Type: application/json',
+        '--post-data',
+        corps,
+        url,
+      ],
+      { encoding: 'utf8', timeout: 60_000 },
+    );
+    if (r.status !== 0) throw new Error(`${url} : ${r.stderr.slice(0, 300)}`);
+    return r.stdout;
+  };
+
+  it('OBS-01 : le tableau de bord Grafana est provisionné (tableau d’alertes, sources Prometheus et Alertmanager)', () => {
+    const t = json('http://sup-grafana:3000/api/dashboards/uid/souverain-alertes') as {
+      dashboard: { title: string; panels: { targets: { expr: string }[] }[] };
+    };
+    expect(t.dashboard.title).toMatch(/alertes/);
+    expect(t.dashboard.panels.some((p) => p.targets.some((x) => x.expr.includes('ALERTS{alertstate="firing"}')))).toBe(
+      true,
+    );
+    const sources = json('http://sup-grafana:3000/api/datasources') as { uid: string; type: string }[];
+    expect(sources.map((x) => `${x.type}:${x.uid}`).sort()).toEqual([
+      'alertmanager:alertmanager',
+      'prometheus:prometheus',
+    ]);
+  });
+
+  it('OBS-01 + OBS-02 + OBS-06 : eau détectée (capteur) — LocalEauDetectee critique, vue dans Grafana, reçue hors bande ; guide rejoué', async () => {
+    const t0 = Date.now() / 1000;
+    capteur('local_eau_detectee', 'local-1', 1);
+    const a = await attendre(
+      'LocalEauDetectee reçue',
+      () => recuAlerte('sup-passerelle-sms', 'LocalEauDetectee', 'firing', t0),
+      200_000,
+    );
+    expect(a.labels['severity']).toBe('critique');
+    expect(a.annotations['ressource']).toBe('local-1');
+    expect(a.annotations['procedure']).toBe('docs/exploitation/guides/local.md');
+    // Tableau de bord : l'alerte et ses annotations (cause probable, ressource, procédure) sont lisibles via Grafana.
+    const viaGrafana = (
+      json('http://sup-grafana:3000/api/datasources/proxy/uid/alertmanager/api/v2/alerts') as AlerteAM[]
+    ).find((x) => x.labels['alertname'] === 'LocalEauDetectee');
+    expect(viaGrafana?.annotations['cause_probable']).toMatch(/Fuite/);
+    expect(viaGrafana?.annotations['procedure']).toBe('docs/exploitation/guides/local.md');
+    const q = JSON.parse(
+      POST(
+        'http://sup-grafana:3000/api/ds/query',
+        JSON.stringify({
+          from: 'now-5m',
+          to: 'now',
+          queries: [
+            {
+              refId: 'A',
+              datasource: { uid: 'prometheus', type: 'prometheus' },
+              expr: 'ALERTS{alertstate="firing",alertname="LocalEauDetectee"}',
+              instant: true,
+            },
+          ],
+        }),
+      ),
+    ) as { results: { A: { frames: { data: { values: unknown[][] }[] }[] } } };
+    expect(q.results.A.frames.length).toBeGreaterThan(0);
+    rejouer('LocalEauDetectee', 'local');
+    await attendre(
+      'LocalEauDetectee levée',
+      () => recuAlerte('sup-passerelle-sms', 'LocalEauDetectee', 'resolved', t0),
+      200_000,
+    );
+  }, 420_000);
+
+  it('OBS-01 + OBS-02 + OBS-06 : fumée détectée (capteur) — LocalFumeeDetectee critique reçue hors bande ; guide rejoué', async () => {
+    const t0 = Date.now() / 1000;
+    capteur('local_fumee_detectee', 'local-1', 1);
+    const a = await attendre(
+      'LocalFumeeDetectee reçue',
+      () => recuAlerte('sup-passerelle-sms', 'LocalFumeeDetectee', 'firing', t0),
+      200_000,
+    );
+    expect(a.labels['severity']).toBe('critique');
+    expect(a.annotations['procedure']).toBe('docs/exploitation/guides/local.md');
+    rejouer('LocalFumeeDetectee', 'local');
+    await attendre(
+      'LocalFumeeDetectee levée',
+      () => recuAlerte('sup-passerelle-sms', 'LocalFumeeDetectee', 'resolved', t0),
+      200_000,
+    );
+  }, 420_000);
+
+  it('OBS-01 + OBS-02 + OBS-06 : batterie à 35 % (haute) puis 15 % (critique) — reçues hors bande ; guide rejoué', async () => {
+    const t0 = Date.now() / 1000;
+    capteur('batterie_charge_pourcent', 'onduleur-1', 35);
+    const h = await attendre(
+      'BatterieSous40 reçue',
+      () => recuAlerte('sup-passerelle-sms', 'BatterieSous40', 'firing', t0),
+      200_000,
+    );
+    expect(h.labels['severity']).toBe('haute');
+    expect(recuAlerte('sup-passerelle-sms', 'BatterieSous20', 'firing', t0)).toBeUndefined();
+    capteur('batterie_charge_pourcent', 'onduleur-1', 15);
+    const c = await attendre(
+      'BatterieSous20 reçue',
+      () => recuAlerte('sup-passerelle-sms', 'BatterieSous20', 'firing', t0),
+      200_000,
+    );
+    expect(c.labels['severity']).toBe('critique');
+    expect(c.annotations['ressource']).toBe('onduleur-1');
+    expect(c.annotations['procedure']).toBe('docs/exploitation/guides/batterie.md');
+    rejouer('BatterieSous20', 'batterie');
+    await attendre(
+      'BatterieSous20 levée',
+      () => recuAlerte('sup-passerelle-sms', 'BatterieSous20', 'resolved', t0),
+      200_000,
+    );
+  }, 600_000);
+
+  it('OBS-01 + OBS-02 + OBS-06 : disjoncteur de remédiation ouvert — RemediationDisjoncteurDeclenche critique reçue hors bande ; guide rejoué', async () => {
+    const t0 = Date.now() / 1000;
+    capteur('remediation_disjoncteur_ouvert', 'region-1', 1);
+    const a = await attendre(
+      'RemediationDisjoncteurDeclenche reçue',
+      () => recuAlerte('sup-passerelle-sms', 'RemediationDisjoncteurDeclenche', 'firing', t0),
+      200_000,
+    );
+    expect(a.labels['severity']).toBe('critique');
+    expect(a.annotations['procedure']).toBe('docs/exploitation/guides/remediation-disjoncteur.md');
+    rejouer('RemediationDisjoncteurDeclenche', 'remediation-disjoncteur');
+    await attendre(
+      'RemediationDisjoncteurDeclenche levée',
+      () => recuAlerte('sup-passerelle-sms', 'RemediationDisjoncteurDeclenche', 'resolved', t0),
+      200_000,
+    );
+  }, 420_000);
+
+  it('OBS-01 + OBS-02 + OBS-06 : un membre de grappe arrêté (QuorumMenace) puis un second (QuorumPerdu) — reçues hors bande ; guide rejoué', async () => {
+    const t0 = Date.now() / 1000;
+    try {
+      docker('stop', 'sup-membre-1');
+      const m = await attendre(
+        'QuorumMenace reçue',
+        () => recuAlerte('sup-passerelle-sms', 'QuorumMenace', 'firing', t0),
+        200_000,
+      );
+      expect(m.labels['severity']).toBe('critique');
+      expect(m.annotations['procedure']).toBe('docs/exploitation/guides/quorum.md');
+      expect(recuAlerte('sup-passerelle-sms', 'QuorumPerdu', 'firing', t0)).toBeUndefined();
+      docker('stop', 'sup-membre-2');
+      const p = await attendre(
+        'QuorumPerdu reçue',
+        () => recuAlerte('sup-passerelle-sms', 'QuorumPerdu', 'firing', t0),
+        200_000,
+      );
+      expect(p.labels['severity']).toBe('critique');
+      expect(p.annotations['ressource']).toBe('grappe-1');
+      rejouer('QuorumPerdu', 'quorum');
+      rejouees.add('QuorumMenace');
+    } finally {
+      docker('start', 'sup-membre-1', 'sup-membre-2', 'sup-membre-3');
+    }
+    await attendre('QuorumPerdu levée', () => recuAlerte('sup-passerelle-sms', 'QuorumPerdu', 'resolved', t0), 200_000);
+    await attendre(
+      'QuorumMenace levée',
+      () => recuAlerte('sup-passerelle-sms', 'QuorumMenace', 'resolved', t0),
+      200_000,
+    );
+  }, 700_000);
+});
+
 describe('OBS-06 — un guide d’intervention par alerte critique, testé', () => {
-  it('OBS-06 : toute alerte critique a un guide complet ; chaque guide critique est rejoué par un essai de ce fichier', () => {
+  it('OBS-06 : toute alerte critique chargée a un guide complet ; chaque guide critique a été rejoué par un essai de ce fichier', () => {
     const critiques = toutesRegles.filter((r) => r.labels['severity'] === 'critique');
-    // Alertes critiques dont le guide est rejoué plus haut (disque 87 % ; supervision arrêtée). Une nouvelle
-    // alerte critique sans essai de son guide fait échouer ce test.
-    const rejoues = ['DisqueSeuil85', 'SupervisionInjoignable'];
-    expect(critiques.map((r) => r.alert).sort()).toEqual([...rejoues].sort());
+    // Une alerte critique chargée dont le guide n'a pas été rejoué plus haut (disque 87 %, supervision arrêtée, eau,
+    // fumée, batterie, disjoncteur, quorum) fait échouer ce test : aucune exception.
+    expect(critiques.map((r) => r.alert).sort()).toEqual([...rejouees].sort());
+    expect(critiques.length).toBe(8);
     for (const r of critiques) {
       const t = readFileSync(join(GUIDES, (r.annotations['procedure'] ?? '').split('/').pop() ?? ''), 'utf8');
       for (const s of ['## Symptôme', '## Vérifications', '## Action', '## Retour à la normale', '## Compte rendu']) {
