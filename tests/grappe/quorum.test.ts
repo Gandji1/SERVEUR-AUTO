@@ -51,7 +51,6 @@ const prets = async (serveur: number): Promise<number> =>
   (await kubectl(serveur, 'get', 'nodes', '--no-headers')).split('\n').filter((l) => / Ready /.test(` ${l} `)).length;
 
 let travail = '';
-let bloque = '';
 let instantane = '';
 const sha = (f: string): string => createHash('sha256').update(readFileSync(f)).digest('hex');
 
@@ -96,8 +95,9 @@ beforeAll(async () => {
       inotify ||= /too many open files/.test(`${l.stdout}${l.stderr}`);
     }
     if (!inotify) throw e;
-    bloque = 'limite fs.inotify de l’hôte : grappe privée à 3 serveurs impossible';
-    process.stderr.write(`NON VÉRIFIÉ : ${bloque}\n`);
+    throw new Error(
+      'NON VÉRIFIÉ : limite fs.inotify de l’hôte, grappe privée à 3 serveurs impossible (échec, jamais un succès)',
+    );
   }
 }, 600_000);
 afterAll(async () => {
@@ -106,8 +106,7 @@ afterAll(async () => {
 }, 120_000);
 
 describe('CLU-22, TST-36 : quorum etcd détruit puis reconstruit sur une grappe réelle privée', () => {
-  it('CLU-22 : instantané hors grappe, quorum perdu (API muette, écriture refusée), données effacées, reconstruction, écriture confirmée avant l’instantané retrouvée', async (ctx) => {
-    if (bloque !== '') ctx.skip();
+  it('CLU-22 : instantané hors grappe, quorum perdu (API muette, écriture refusée), données effacées, reconstruction, écriture confirmée avant l’instantané retrouvée', async () => {
     await kubectl(0, 'create', 'configmap', 'confirme-avant', '--from-literal=v=1');
     const attendue = await script('instantane', NOM, instantane);
     expect(attendue).toBe(sha(join(instantane, 'instantane.db')));
