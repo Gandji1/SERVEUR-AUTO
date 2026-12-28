@@ -28,5 +28,16 @@ l'inventaire et la procédure de rapprochement, pour que le registre existe au p
 
 ## Fin de vie (EXP-08)
 
-Effacement cryptographique du support, retrait de l'inventaire, mention au registre de propriété, et
-conservation de la preuve d'effacement. Un support qui ne peut pas être effacé est détruit physiquement.
+1. **Avant** : le retrait de la machine de la grappe a suivi CLU-05 (cordon, vidange, reconstruction vérifiée des
+   répliques, révocation des identités) — voir `docs/exploitation/noeuds.md`. Aucune machine n'est effacée tant que ses
+   répliques ne sont pas reconstruites ailleurs.
+2. **Effacement cryptographique** du support : destruction de la clé LUKS et de ses emplacements (TPM, Tang, repli
+   Shamir, `infra/grappe/chiffrement-disques.md`), puis vérification que le volume ne s'ouvre plus. Un support qui ne
+   peut pas être effacé est détruit physiquement. Aucun essai matériel n'a eu lieu : **non vérifié** (ENG-07).
+3. **Preuve** : feuille signée sous `preuves/effacement/<machine>.md` (machine, série relevée sur l'étiquette,
+   disques, méthode, date, résultat de la vérification). Le MOA la valide : cette feuille ne se remplit jamais à sa place.
+4. **Inventaire et registre** : la machine sort de `machines` dans `inventaire.yaml` (INF-03) et entre dans
+   `retirees` avec sa méthode, sa date et la référence de la feuille (JUR-09) ; `enregistrerFinDeVie`
+   (`contracts/src/maintenance-noeuds.ts`) refuse la sortie sans référence de preuve. Les séries des disques retirés
+   restent au registre.
+5. La pièce de rechange consommée est remplacée (INF-04).

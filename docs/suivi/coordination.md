@@ -35,7 +35,7 @@ Numéros de migration : PRINCIPAL 0035 à 0049 ; EDMOND 0050 à 0079.
 | T3-13 correctifs et détection à l'exécution (SEC 04, 12) | EDMOND | libre, après T3-05 |
 | T3-03 sauvegardes (BAK 01, 02, 04, 07, 08) | PRINCIPAL | T2-11 fusionné ; en cours (agent h1) |
 | T3-02 tolérance aux pannes (CLU 12, 21 ; INV 04) | PRINCIPAL | après correction T2-08 (g4) |
-| T3-01 extension/retrait de nœuds (CLU 05, 06 ; EXP 08) | EDMOND ou libre | libre ; ne pas toucher serveur.ts, principal.ts, applications.ts, passerelles.ts |
+| T3-01 extension/retrait de nœuds (CLU 05, 06 ; EXP 08) | EDMOND ou libre | repris par l'agent h3 (branche agent-h3) ; ne pas toucher serveur.ts, principal.ts, applications.ts, passerelles.ts |
 | T4-*, T5-*, T6-*, T7-* | non commencés | après L3 ; plusieurs exigent du matériel, des appareils, 72 h ou 30 jours réels |
 
 Fichiers sensibles partagés (ne les modifier qu'en bloc minimal et séparé, signaler dans le rapport) :
@@ -77,6 +77,17 @@ provisionnement dès qu'il existera) ; sont couverts `infra/supervision` (règle
 (inventaire) ; (6) tâche de fond `demarrerSauvegardes` et routes HTTP
 (sauvegarde.restaurer, sauvegarde.telecharger) non câblées dans principal.ts / serveur.ts (fichiers partagés).
 T3-03 câblage (h4), à fixer ou valider par le MOA : (1) variables `SOUVERAIN_SAUVEGARDES_*` (S3, REGION, COMPARTIMENT, CLE, DESTINATAIRE, SOURCES ; IDENTITE et INTERVALLE_S facultatives, 60 s par défaut) : tout ou rien, absentes = service désactivé (routes 503, suppression d'application refusée) ; en production l'absence n'est PAS refusée au démarrage (alerte locale seulement) : faut-il l'exiger ? (2) mode d'accès aux bases à sauvegarder : un préfixe de commande configuré par application (`SOUVERAIN_SAUVEGARDES_SOURCES`, ex. exécution dans le pod PostgreSQL) — composant et mode (exec, connexion réseau) non tranchés ; (3) droits : la suppression selon la rétention et le listage sont gardés par `sauvegarde.restaurer` (aucun droit de suppression ni de lecture distinct dans la table, E-32) ; (4) « approbation distincte » du téléchargement par un opérateur non implémentée : refusée (403 APPROVAL_REQUIRED), seul un super-administrateur ou le propriétaire télécharge ; (5) restauration synchrone (pas de tâche suivie, pas de plafond de durée) ; (6) la migration d'application n'a pas d'exécutant de production : `migrer` refuse en 501 après la sauvegarde préalable ; (7) portées de jeton `sauvegardes:restaurer` et `sauvegardes:telecharger` : migration 0052 (verbes admis par le contrôle de 0002) ; (8) journaux (WAL, BAK-07), volumes et objets (restic), MariaDB : toujours non câblés ; `age` toujours non figé dans versions.lock.
+T3-01 (h3, CLU-05, CLU-06, EXP-08), valeurs et choix posés sans source, à fixer ou valider par le MOA : quorum d'écriture de Valkey = 1 réplique saine
+(déduit de DAT-17, cache reconstructible) contre la majorité pour PostgreSQL, Garage et MariaDB ; seuil « ≤ 50 % de la capacité utile de deux
+nœuds » d'E-27 en P1 non codé (la garde de réserve applique « capacité restante après perte du plus grand domaine ≥ 0 », nœud en vidange compté hors
+service) ; retrait définitif d'un serveur refusé sous 3 serveurs ; sans état de grappe lisible, vidange et retrait refusés par prudence ;
+blocs minimaux à faire dans les fichiers réservés (signalés, non faits) : `principal.ts` doit passer une `GardeMaintenance`
+(`grappeKubectl(...)` ou lecture par l'API Kubernetes) à `executantsNoeuds`, `serveur.ts` doit exposer l'action `terminer_vidange`
+(VIDANGE → MAINTENANCE, déjà dans `ACTIONS_NOEUD`). Voir docs/exploitation/noeuds.md.
+T3-01 : l'essai sous charge sur grappe réelle (`tests/grappe/noeuds.test.ts`, grappe privée `h3-t301`) est NON VÉRIFIÉ : l'hôte ne démarre pas une
+seconde grappe (inotify, le troisième serveur n'obtient pas son CRI). Décision à prendre par le MOA : relever `fs.inotify.max_user_instances` sur l'hôte
+d'essai, ou autoriser l'essai sur la grappe partagée (ajout d'un nœud, redémarrages un par un, remise en l'état). Tant qu'elle n'est pas prise, cet essai
+échoue sur cet hôte ; il n'a pas été ignoré (INTERDITS de tools/trace.py).
 
 ## Procédure d'intégration
 EDMOND pousse `edmond/<ticket>` avec rapport en tête du dernier message de commit. Le PRINCIPAL fusionne, rejoue portes
