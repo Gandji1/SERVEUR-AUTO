@@ -421,6 +421,9 @@ describe('DAT-06 — MariaDB : Galera à trois membres, isolement, restauration'
         base,
         '-N',
         '-B',
+        // Sortie vidée après chaque requête : sans cela, le client garde sa sortie en tampon (tube, pas de terminal)
+        // et la session « ouverte » semble muette alors que la requête a abouti.
+        '--unbuffered',
       ],
       { stdio: ['pipe', 'pipe', 'pipe'] },
     );
