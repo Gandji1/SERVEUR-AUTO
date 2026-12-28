@@ -1,0 +1,332 @@
+{
+  "_source": "TDR OBS-09 (mesures chaque minute, conservées 1 an), INF-09, INF-18, §17.1 ; ticket T3-06. Les NOMS et les PLAGES sont choisis ici (le TDR ne les fixe pas) : à valider par le MOA. Les tolérances de recoupement sont posées sans source : à fixer par le MOA.",
+  "cadence_secondes": 60,
+  "conservation": "1y",
+  "etiquette_obligatoire": "ressource",
+  "prefixes_famille": ["local_", "climatisation_", "energie_", "batterie_", "onduleur_", "groupe_electrogene_"],
+  "mesures": [
+    {
+      "nom": "local_temperature_celsius",
+      "unite": "°C",
+      "famille": "environnement",
+      "min": -30,
+      "max": 90,
+      "source_attendue": "capteur de température du local (INF-18)",
+      "description": "Température de l'air du local technique",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "local_temperature_seuil_constructeur_celsius",
+      "unite": "°C",
+      "famille": "environnement",
+      "min": 10,
+      "max": 120,
+      "source_attendue": "fiche constructeur (paramètre, pas une mesure)",
+      "description": "Seuil constructeur du matériel du local (règle LocalTemperatureHaute)",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "local_temperature_reference_celsius",
+      "unite": "°C",
+      "famille": "environnement",
+      "min": -30,
+      "max": 90,
+      "source_attendue": "sonde de référence INDÉPENDANTE du capteur (instrument étalon)",
+      "description": "Recoupement de local_temperature_celsius (OBS-09, T3-06)",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "local_humidite_pourcent",
+      "unite": "%",
+      "famille": "environnement",
+      "min": 0,
+      "max": 100,
+      "source_attendue": "capteur d'humidité du local (INF-18)",
+      "description": "Humidité relative du local",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "local_eau_detectee",
+      "unite": "0/1",
+      "famille": "environnement",
+      "min": 0,
+      "max": 1,
+      "source_attendue": "détecteur d'eau (INF-18)",
+      "description": "1 = eau détectée",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "local_fumee_detectee",
+      "unite": "0/1",
+      "famille": "environnement",
+      "min": 0,
+      "max": 1,
+      "source_attendue": "détecteur de fumée (INF-18)",
+      "description": "1 = fumée détectée",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "local_porte_ouverte",
+      "unite": "0/1",
+      "famille": "environnement",
+      "min": 0,
+      "max": 1,
+      "source_attendue": "contact de porte (INF-18)",
+      "description": "1 = porte ouverte",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "climatisation_unite_en_marche",
+      "unite": "0/1",
+      "famille": "environnement",
+      "min": 0,
+      "max": 1,
+      "source_attendue": "contrôleur de climatisation (INF-13, N+1)",
+      "description": "1 = l'unité de climatisation marche",
+      "type": "gauge",
+      "etiquettes": ["unite"]
+    },
+    {
+      "nom": "energie_produite_watts",
+      "unite": "W",
+      "famille": "energie",
+      "min": 0,
+      "max": 500000,
+      "source_attendue": "onduleur solaire ou régulateur du champ (INF-08)",
+      "description": "Puissance instantanée produite",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "energie_consommee_watts",
+      "unite": "W",
+      "famille": "energie",
+      "min": 0,
+      "max": 500000,
+      "source_attendue": "onduleur (sortie)",
+      "description": "Puissance instantanée consommée, climatisation comprise",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "energie_consommee_reference_watts",
+      "unite": "W",
+      "famille": "energie",
+      "min": 0,
+      "max": 500000,
+      "source_attendue": "wattmètre INDÉPENDANT de l'onduleur (E-08)",
+      "description": "Recoupement de energie_consommee_watts (OBS-09, T3-06)",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "energie_produite_wh_total",
+      "unite": "Wh",
+      "famille": "energie",
+      "min": 0,
+      "max": null,
+      "source_attendue": "compteur d'énergie produite",
+      "description": "Énergie produite cumulée",
+      "type": "counter",
+      "etiquettes": []
+    },
+    {
+      "nom": "energie_consommee_wh_total",
+      "unite": "Wh",
+      "famille": "energie",
+      "min": 0,
+      "max": null,
+      "source_attendue": "compteur d'énergie consommée",
+      "description": "Énergie consommée cumulée",
+      "type": "counter",
+      "etiquettes": []
+    },
+    {
+      "nom": "batterie_charge_pourcent",
+      "unite": "%",
+      "famille": "batterie",
+      "min": 0,
+      "max": 100,
+      "source_attendue": "exporteur d'onduleur / BMS (INF-09)",
+      "description": "État de charge des batteries",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "batterie_charge_reference_pourcent",
+      "unite": "%",
+      "famille": "batterie",
+      "min": 0,
+      "max": 100,
+      "source_attendue": "mesure INDÉPENDANTE de l'état de charge (comptage de coulombs distinct du BMS)",
+      "description": "Recoupement de batterie_charge_pourcent (OBS-09, T3-06)",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "batterie_tension_volts",
+      "unite": "V",
+      "famille": "batterie",
+      "min": 0,
+      "max": 1500,
+      "source_attendue": "BMS ou shunt",
+      "description": "Tension du parc de batteries",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "batterie_courant_amperes",
+      "unite": "A",
+      "famille": "batterie",
+      "min": -5000,
+      "max": 5000,
+      "source_attendue": "BMS ou shunt",
+      "description": "Courant (positif = charge)",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "batterie_etat_sante_pourcent",
+      "unite": "%",
+      "famille": "batterie",
+      "min": 0,
+      "max": 100,
+      "source_attendue": "BMS (SoH ; fin de vie à 80 %, E-08)",
+      "description": "État de santé des batteries",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "batterie_capacite_nominale_wh",
+      "unite": "Wh",
+      "famille": "batterie",
+      "min": 1,
+      "max": 10000000,
+      "source_attendue": "fiche constructeur (paramètre)",
+      "description": "Capacité nominale du parc de batteries",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "onduleur_sur_batterie",
+      "unite": "0/1",
+      "famille": "onduleur",
+      "min": 0,
+      "max": 1,
+      "source_attendue": "exporteur d'onduleur (INF-09)",
+      "description": "1 = l'onduleur alimente la charge sur batterie (secteur absent)",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "onduleur_charge_pourcent",
+      "unite": "%",
+      "famille": "onduleur",
+      "min": 0,
+      "max": 200,
+      "source_attendue": "exporteur d'onduleur (INF-09)",
+      "description": "Charge de sortie de l'onduleur",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "onduleur_autonomie_restante_secondes",
+      "unite": "s",
+      "famille": "onduleur",
+      "min": 0,
+      "max": 10000000,
+      "source_attendue": "exporteur d'onduleur (INF-09)",
+      "description": "Autonomie restante annoncée par l'onduleur",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "onduleur_alarme",
+      "unite": "0/1",
+      "famille": "onduleur",
+      "min": 0,
+      "max": 1,
+      "source_attendue": "exporteur d'onduleur (INF-09)",
+      "description": "1 = alarme active de l'onduleur",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "groupe_electrogene_en_marche",
+      "unite": "0/1",
+      "famille": "groupe",
+      "min": 0,
+      "max": 1,
+      "source_attendue": "contrôleur du groupe (INF-14)",
+      "description": "1 = groupe en marche",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "groupe_electrogene_niveau_carburant_pourcent",
+      "unite": "%",
+      "famille": "groupe",
+      "min": 0,
+      "max": 100,
+      "source_attendue": "jauge du réservoir du groupe",
+      "description": "Niveau de carburant",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "groupe_electrogene_autonomie_carburant_heures",
+      "unite": "h",
+      "famille": "groupe",
+      "min": 0,
+      "max": 100000,
+      "source_attendue": "contrôleur du groupe (règle GroupeElectrogeneCarburantBas)",
+      "description": "Autonomie de carburant",
+      "type": "gauge",
+      "etiquettes": []
+    },
+    {
+      "nom": "groupe_electrogene_dernier_essai_mensuel_succes",
+      "unite": "0/1",
+      "famille": "groupe",
+      "min": 0,
+      "max": 1,
+      "source_attendue": "contrôleur du groupe (règle GroupeElectrogeneEssaiEchoue)",
+      "description": "1 = le dernier essai mensuel a réussi",
+      "type": "gauge",
+      "etiquettes": []
+    }
+  ],
+  "recoupements": [
+    {
+      "grandeur": "energie_consommee",
+      "mesure": "energie_consommee_watts",
+      "reference": "energie_consommee_reference_watts",
+      "mode": "relatif",
+      "tolerance": 0.1,
+      "unite": "fraction"
+    },
+    {
+      "grandeur": "local_temperature",
+      "mesure": "local_temperature_celsius",
+      "reference": "local_temperature_reference_celsius",
+      "mode": "absolu",
+      "tolerance": 3,
+      "unite": "°C"
+    },
+    {
+      "grandeur": "batterie_charge",
+      "mesure": "batterie_charge_pourcent",
+      "reference": "batterie_charge_reference_pourcent",
+      "mode": "absolu",
+      "tolerance": 5,
+      "unite": "points"
+    }
+  ]
+}

@@ -115,6 +115,16 @@ aucun geste ne le fait aujourd'hui et le plan de contrôle ne peut pas constater
 ou geste `etcdctl member remove` outillé.
 (4) Effacement cryptographique (S3-1) : jamais effectué ni simulé par le plan de contrôle ; un nœud RETIRE porte `effacement:
 a_fournir_sur_materiel` (liste des nœuds) et un audit `noeud.effacement_non_effectue`. La preuve d'effacement se fournit sur le matériel.
+T3-06 (h10, supervision d'autonomie, OBS-09 à OBS-12), à fixer ou valider par le MOA : (1) noms et plages du modèle de mesures (`infra/supervision/autonomie/modele-mesures.json`)
+et exporteurs de production (onduleur, capteurs, contrôleur du groupe, wattmètre indépendant) : aucun composant choisi (ENG-11), onduleur via un outil de type NUT à décider ; (2) tolérances de
+recoupement avec l'instrument indépendant (consommation 10 %, température 3 °C, charge de batterie 5 points) : posées sans source ; (3) `LiaisonCoupee` après 1 min, période des
+sondes 15 s, aucun seuil de dégradation (le TDR §17.1 n'en donne pas) ; adresses des points de référence des opérateurs et ICMP contre HTTP pour la sonde : à choisir ; débit mesuré par iperf3
+(intrusif) : rythme à fixer ; bascule automatique vers la liaison de secours (OBS-10) : non implémentée ici, matériel de routage, non vérifié ; (4) indicateur Énergie : valeur retenue = charge
+horaire moyenne maximale de la fenêtre, rendement 0,9 et DoD 0,8 de E-08 ; Humain : « intervention humaine » = écriture au journal d'audit d'une session `oidc:` et pannes multiples non exclues ;
+(5) « action automatique » = auteur `systeme:*` ou action `automatique.*` (la liste fermée d'AUT-08 reste à T3-10) ; (6) rôle `souverain_supervision` (lecture de la vue `supervision_actions`,
+migration 0056) à créer par le propriétaire de la base avec un mot de passe du coffre ; (7) câblage non fait dans les fichiers réservés : exécution périodique de `ecrireMesuresAudit`
+(apps/api/src/outils/exporter-autonomie.ts) dans `principal.ts`, déploiement de Prometheus/Alloy avec `--storage.tsdb.retention.time=1y`. Tout ce qui est capteur, onduleur, batterie,
+groupe, liaison réelle : « non vérifié » (voir infra/supervision/autonomie/README.md).
 
 ## Procédure d'intégration
 EDMOND pousse `edmond/<ticket>` avec rapport en tête du dernier message de commit. Le PRINCIPAL fusionne, rejoue portes

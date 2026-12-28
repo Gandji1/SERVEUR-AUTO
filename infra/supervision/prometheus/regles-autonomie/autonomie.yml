@@ -1,0 +1,81 @@
+# Règles de la supervision d'autonomie (T3-06, OBS-09 à OBS-11). Chargées par `rule_files` (prometheus.yml principal et banc
+# autonomie) ; éprouvées par `promtool test rules` (tests/infra/autonomie.test.ts). Les seuils de recoupement sont POSÉS sans source
+# (modele-mesures.json) : le MOA les fixe. Aucun seuil de liaison n'est posé : le TDR §17.1 n'en donne pas (seule la coupure alerte).
+groups:
+  - name: liaisons-operateur
+    rules:
+      # OBS-10 : perte = part des sondes en échec sur 5 min ; latence = durée moyenne des sondes réussies sur 5 min.
+      - record: liaison:perte_ratio:5m
+        expr: 1 - avg_over_time(probe_success{job=~"liaisons-.*"}[5m])
+      - record: liaison:latence_secondes:5m
+        expr: |
+          sum_over_time((probe_duration_seconds{job=~"liaisons-.*"} * probe_success{job=~"liaisons-.*"})[5m:15s])
+            / sum_over_time(probe_success{job=~"liaisons-.*"}[5m:15s])
+      - alert: LiaisonCoupee
+        # Quatre sondes de 15 s consécutives en échec (= 1 min, comme « nœud injoignable > 60 s ») : valeur posée, à valider par le MOA.
+        expr: probe_success{job=~"liaisons-.*"} == 0
+        for: 1m
+        labels: { severity: haute }
+        annotations:
+          resume: 'Liaison {{ $labels.liaison }} coupée vue de {{ $labels.point_de_vue }}.'
+          ressource: '{{ $labels.liaison }} ({{ $labels.point_de_vue }})'
+          cause_probable: 'Opérateur en panne, équipement de bordure arrêté, câble ou modem défaillant.'
+          procedure: docs/exploitation/guides/liaison.md
+  - name: environnement-energie
+    rules:
+      # OBS-09 : une mesure qui ne remonte plus (3 collectes d'une minute manquées) est une anomalie en soi.
+      - alert: CollecteEnvironnementEnPanne
+        expr: up{job="environnement-energie"} == 0
+        for: 3m
+        labels: { severity: haute }
+        annotations:
+          resume: 'Les mesures d’environnement et d’énergie ne remontent plus ({{ $labels.instance }}).'
+          ressource: '{{ $labels.instance }}'
+          cause_probable: 'Exporteur de capteurs, d’onduleur ou de groupe arrêté, liaison série ou réseau des capteurs coupée.'
+          procedure: docs/exploitation/guides/mesures-divergentes.md
+      # Recoupement avec un instrument indépendant (T3-06) : écart de chaque mesure avec sa référence.
+      - record: recoupement:ecart:energie_consommee
+        expr: abs(energie_consommee_watts - on (ressource) energie_consommee_reference_watts) / on (ressource) energie_consommee_reference_watts
+      - record: recoupement:ecart:local_temperature
+        expr: abs(local_temperature_celsius - on (ressource) local_temperature_reference_celsius)
+      - record: recoupement:ecart:batterie_charge
+        expr: abs(batterie_charge_pourcent - on (ressource) batterie_charge_reference_pourcent)
+      - alert: RecoupementEnergieDivergent
+        expr: recoupement:ecart:energie_consommee > 0.1
+        for: 5m
+        labels: { severity: moyenne }
+        annotations:
+          resume: 'La consommation de {{ $labels.ressource }} diverge de son wattmètre indépendant de {{ $value | humanizePercentage }}.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Capteur ou wattmètre déréglé, pince mal posée, charge hors du périmètre mesuré.'
+          procedure: docs/exploitation/guides/mesures-divergentes.md
+      - alert: RecoupementTemperatureDivergent
+        expr: recoupement:ecart:local_temperature > 3
+        for: 5m
+        labels: { severity: moyenne }
+        annotations:
+          resume: 'La température de {{ $labels.ressource }} diverge de la sonde de référence de {{ $value | printf "%.1f" }} °C.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'Capteur dérivé ou mal placé, sonde de référence défaillante.'
+          procedure: docs/exploitation/guides/mesures-divergentes.md
+      - alert: RecoupementBatterieDivergent
+        expr: recoupement:ecart:batterie_charge > 5
+        for: 5m
+        labels: { severity: moyenne }
+        annotations:
+          resume: 'La charge de {{ $labels.ressource }} diverge de la mesure indépendante de {{ $value | printf "%.1f" }} points.'
+          ressource: '{{ $labels.ressource }}'
+          cause_probable: 'BMS ou onduleur dérivé, étalonnage de la mesure indépendante perdu.'
+          procedure: docs/exploitation/guides/mesures-divergentes.md
+  - name: autonomie-energie
+    rules:
+      # OBS-11, axe Énergie (§3.2). Énergie utilisable à pleine charge = capacité nominale × SoH × η × DoD (E-08 : DoD 0,8 ; η 0,9) ;
+      # la SoH est la mesurée (E-08 : 0,8 en fin de vie). Consommation : sortie d'onduleur, climatisation comprise.
+      - record: autonomie:energie_pleine_charge_wh
+        expr: sum(batterie_capacite_nominale_wh * on (ressource) (batterie_etat_sante_pourcent / 100) * 0.9 * 0.8)
+      - record: autonomie:energie_utilisable_wh
+        expr: sum(batterie_capacite_nominale_wh * on (ressource) (batterie_etat_sante_pourcent / 100) * on (ressource) clamp_min((batterie_charge_pourcent / 100) - 0.2, 0) * 0.9)
+      - record: autonomie:consommation_watts
+        expr: sum(energie_consommee_watts)
+      - record: autonomie:energie_heures
+        expr: autonomie:energie_utilisable_wh / autonomie:consommation_watts

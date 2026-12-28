@@ -7,6 +7,10 @@ global:
 
 rule_files:
   - /etc/prometheus/regles/*.yml
+  - /etc/prometheus/regles-autonomie/*.yml # T3-06 : liaisons, recoupements, autonomie (prometheus/regles-autonomie)
+# T3-06 : collecte de l'autonomie (environnement et énergie chaque minute, liaisons, fichiers texte) ; fragments de prometheus/scrape.
+scrape_config_files:
+  - /etc/prometheus/scrape/*.yml
 
 alerting:
   alertmanagers:

@@ -1,0 +1,44 @@
+# Collecte de l'autonomie (T3-06, OBS-09 à OBS-11). Fragment chargé par `scrape_config_files` (prometheus.yml principal ; le
+# banc autonomie le charge aussi). Aucune cible de production n'existe encore : les adresses ci-dessous sont celles du banc.
+scrape_configs:
+  # OBS-09 : « mesurés chaque minute » (TDR §17.1) : capteurs du local (INF-18), énergie, batteries, groupe, onduleurs (INF-09).
+  # Source d'essai sur le banc (valeurs ÉCRITES, banc/mesure.sh) ; en production : exporteur d'onduleur, capteurs, contrôleur du
+  # groupe, wattmètre : non branchés, non vérifié. Conservation 1 an : `--storage.tsdb.retention.time=1y` (README).
+  - job_name: environnement-energie
+    scrape_interval: 60s
+    scrape_timeout: 10s
+    honor_labels: true
+    fallback_scrape_protocol: PrometheusText1.0.0
+    static_configs:
+      - targets: ['sup-sources-mesures:80']
+  # OBS-10 : liaisons d'opérateur vues de l'intérieur (latence, perte, débit montant), toutes les 15 s.
+  - job_name: liaisons-interieur
+    scrape_interval: 15s
+    scrape_timeout: 12s
+    metrics_path: /api/v0/component/prometheus.exporter.blackbox.liens/metrics
+    params: { module: [http_liaison] }
+    static_configs:
+      - targets: ['http://lien-a/']
+        labels: { liaison: lien-a, point_de_vue: interieur }
+      - targets: ['http://lien-b/']
+        labels: { liaison: lien-b, point_de_vue: interieur }
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: sup-sonde-liaisons:12345
+  # Fichiers texte déposés dans /metriques par leurs producteurs : débit montant des liaisons (OBS-10, autonomie/debit_vers_metriques.py)
+  # et indicateurs d'OBS-11 sans source matérielle propre (journal d'audit : apps/api/src/outils/exporter-autonomie.ts ; reprise,
+  # reconstruction, relève, économie : producteurs à venir, non vérifié ; autonomie/README.md).
+  - job_name: fichiers-texte-autonomie
+    scrape_interval: 60s
+    honor_labels: true
+    metrics_path: /api/v0/component/prometheus.exporter.unix.debit/metrics
+    static_configs:
+      - targets: ['sup-sonde-liaisons:12345']
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: '(liaison|intervention_humaine|actions_automatiques|changements|reprise|reconstruction|releve|economie|reseau_local)_.*'
+        action: keep

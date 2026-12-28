@@ -1,0 +1,16 @@
+// OBS-10 — mesure des liaisons d'opérateur DEPUIS L'INTÉRIEUR de la région : latence, perte (échecs de sonde) et, par un
+// fichier texte déposé après chaque mesure de débit (autonomie/debit_vers_metriques.py), débit montant.
+// Sonde « multi-cibles » : Prometheus appelle /api/v0/component/prometheus.exporter.blackbox.liens/metrics?target=<url>&module=http_liaison ;
+// les cibles (points de référence de chaque opérateur, à choisir par le MOA : décision en attente) sont dans prometheus/scrape/autonomie.yml.
+// Sur le banc, « lien-a » et « lien-b » sont des émulateurs de liaison (banc/lien.py).
+prometheus.exporter.blackbox "liens" {
+  config = "{ modules: { http_liaison: { prober: http, timeout: 4s, http: { preferred_ip_protocol: ip4, valid_status_codes: [200] } } } }"
+}
+
+// Débit montant : seul le collecteur de fichiers texte est actif (aucune autre métrique système ici).
+prometheus.exporter.unix "debit" {
+  set_collectors = ["textfile"]
+  textfile {
+    directory = "/metriques"
+  }
+}
