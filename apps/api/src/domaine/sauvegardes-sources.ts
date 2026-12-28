@@ -151,3 +151,18 @@ export function combiner(...sources: readonly SourceSujet[]): SourceSujet {
     restaurer: async (e, o, c) => (await choisir(e)).restaurer(e, o, c),
   };
 }
+
+/**
+ * BAK-08 — la configuration de la supervision d'un dépôt : tout `infra/supervision` (règles d'alerte Prometheus et de
+ * l'observateur, Alertmanager, Alloy, Loki, objectifs de service, rapport) et l'inventaire (`infra/materiel`).
+ * Les TABLEAUX DE BORD : Grafana n'est pas déployé (infra/supervision/README.md), il n'existe donc aucun dossier à
+ * sauvegarder ; dès qu'il existera, son dossier de provisionnement se passe en second argument (élément
+ * « tableaux-de-bord »). Tant qu'il est absent, l'écart est exact : règles et inventaire seuls sont couverts.
+ */
+export function sourceSupervision(racine: string, tableauxDeBord?: string): SourceDossiers {
+  return new SourceDossiers({
+    supervision: join(racine, 'infra/supervision'),
+    inventaire: join(racine, 'infra/materiel'),
+    ...(tableauxDeBord !== undefined ? { 'tableaux-de-bord': tableauxDeBord } : {}),
+  });
+}

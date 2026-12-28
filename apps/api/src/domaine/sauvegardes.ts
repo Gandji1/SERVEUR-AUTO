@@ -5,6 +5,7 @@ import type { PorteDonnees } from './deploiement.js';
 import { ErreurMetier } from './erreurs.js';
 import type { DepotObjets } from './depot-medias.js';
 import { sha256, type Chiffreur } from './sauvegardes-chiffrement.js';
+import { executerLocal } from './sauvegardes-sources.js';
 import type { EmettreAlerte } from './pki.js';
 
 /**
@@ -127,6 +128,20 @@ export interface ResultatSauvegarde {
   readonly elements: readonly string[];
 }
 
+/** Segment de journal où démarre une copie physique : « START WAL LOCATION: … (file …) » de backup_label. */
+async function segmentDeDepart(copie: Uint8Array): Promise<string> {
+  let etiquette = '';
+  try {
+    etiquette = new TextDecoder().decode(await executerLocal(['tar', '-xOf', '-', './backup_label'], copie));
+  } catch {
+    /* étiquette absente : refusée ci-dessous */
+  }
+  const segment = /START WAL LOCATION: \S+ \(file ([0-9A-F]{24})\)/.exec(etiquette)?.[1];
+  if (segment === undefined)
+    throw new ErreurMetier('BACKUP_COPIE_ILLISIBLE', 422, 'copie physique sans segment de départ (backup_label)');
+  return segment;
+}
+
 /** Dépose sans jamais écraser : un objet déposé est définitif (BAK-05). */
 async function deposerUneFois(m: MoteurSauvegardes, cle: string, octets: Uint8Array): Promise<void> {
   if ((await m.depot.lire(cle)) !== null)
@@ -205,10 +220,12 @@ export async function sauvegarder(
       const chiffre = await m.chiffreur.chiffrer(clair, m.destinataire);
       const cle = `sauvegardes/${cleDe(sujet)}/${id}/${e.nom}.age`;
       await deposerUneFois(m, cle, chiffre);
+      // Copie physique : le segment de journal de départ (backup_label) borne la chaîne de journaux de la restauration.
+      const debutJournal = e.nature === 'base-physique' ? await segmentDeDepart(clair) : null;
       await m.pool.query(
-        `INSERT INTO elements_sauvegarde (sauvegarde_id, nature, nom, cle_depot, taille_claire, taille_chiffree, sha256_clair, sha256_chiffre)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-        [id, e.nature, e.nom, cle, clair.length, chiffre.length, sha256(clair), sha256(chiffre)],
+        `INSERT INTO elements_sauvegarde (sauvegarde_id, nature, nom, cle_depot, taille_claire, taille_chiffree, sha256_clair, sha256_chiffre, journal_debut)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [id, e.nature, e.nom, cle, clair.length, chiffre.length, sha256(clair), sha256(chiffre), debutJournal],
       );
       noms.push(e.nom);
     }
@@ -620,12 +637,13 @@ export async function restaurerAInstant(
   const b = await m.pool.query<{
     id: string;
     debut: Date;
+    journal_debut: string | null;
     element: string;
     cle_depot: string;
     sha256_chiffre: string;
     sha256_clair: string;
   }>(
-    `SELECT s.id, s.debut, e.id AS element, e.cle_depot, e.sha256_chiffre, e.sha256_clair
+    `SELECT s.id, s.debut, e.journal_debut, e.id AS element, e.cle_depot, e.sha256_chiffre, e.sha256_clair
        FROM sauvegardes s JOIN elements_sauvegarde e ON e.sauvegarde_id = s.id
       WHERE s.sujet = $1 AND s.etat = 'REUSSIE' AND s.fin <= $2 AND e.nature = 'base-physique' AND e.nom = $3
       ORDER BY s.fin DESC LIMIT 1`,
@@ -641,9 +659,22 @@ export async function restaurerAInstant(
     sha256_chiffre: string;
     sha256_clair: string;
   }>(
-    'SELECT segment, produit_le, cle_depot, sha256_chiffre, sha256_clair FROM journaux_archives WHERE grappe = $1 AND produit_le > $2 ORDER BY segment',
-    [o.grappe, base.debut],
+    'SELECT segment, produit_le, cle_depot, sha256_chiffre, sha256_clair FROM journaux_archives WHERE grappe = $1 AND segment >= $2 ORDER BY segment',
+    [o.grappe, base.journal_debut ?? '0'],
   );
+  if (base.journal_debut === null)
+    throw new ErreurMetier(
+      'RESTORE_POINT_UNAVAILABLE',
+      422,
+      'copie sans segment de départ inscrit : chaîne invérifiable',
+    );
+  // La chaîne COMMENCE au segment de la copie : un premier segment manquant laisserait un trou avant la reprise.
+  if (j.rows[0]?.segment !== base.journal_debut)
+    throw new ErreurMetier(
+      'RESTORE_POINT_UNAVAILABLE',
+      422,
+      `journaux manquants au début de la chaîne (segment ${base.journal_debut} attendu)`,
+    );
   const requis: typeof j.rows = [];
   for (const l of j.rows) {
     requis.push(l);
