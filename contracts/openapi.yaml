@@ -578,6 +578,46 @@ paths:
             application/octet-stream: { schema: { type: string, format: binary } }
         '404': { $ref: '#/components/responses/Probleme' }
         default: { $ref: '#/components/responses/Probleme' }
+  /exercices/perte-de-site:
+    post:
+      tags: [applications]
+      operationId: enregistrerExercicePerteDeSite
+      description: >-
+        BAK-06 (TST-22) — enregistre le résultat d'un exercice de perte d'un site (fait sur machines vierges, hors de
+        l'API) : durée mesurée, objectif RTO et référence de la preuve signée, tous OBLIGATOIRES (aucune valeur par
+        défaut). Un exercice qui dépasse le RTO est un ÉCHEC même déclaré réussi ; un échec alerte l'astreinte. Compte de
+        la plateforme de portée globale (droit `sauvegarde.restaurer`).
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [site, debut, fin, rtoSecondes, preuve, reussi]
+              properties:
+                site: { type: string, pattern: '^[a-z0-9][a-z0-9-]{0,62}$' }
+                debut: { type: string, format: date-time }
+                fin: { type: string, format: date-time }
+                rtoSecondes: { type: integer, minimum: 1 }
+                preuve: { type: string, pattern: '^[A-Za-z0-9_./-]{1,200}$' }
+                reussi: { type: boolean }
+      responses:
+        '200':
+          description: Exercice enregistré
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, etat]
+                properties:
+                  id: { $ref: '#/components/schemas/Uuid' }
+                  etat: { enum: [REUSSI, ECHEC] }
+        '403': { $ref: '#/components/responses/Probleme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        '503': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
   /applications/{applicationId}/backups:
     parameters: [{ $ref: '#/components/parameters/ApplicationId' }]
     get:

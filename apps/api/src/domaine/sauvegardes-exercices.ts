@@ -438,7 +438,7 @@ export async function alerterManques(m: MoteurExercices): Promise<string[]> {
  * alerte tout de suite. `reussi` est refusé si le RTO n'est pas tenu : l'enregistrement ne dit jamais plus que la mesure.
  */
 export async function enregistrerExercicePerteDeSite(
-  m: MoteurExercices,
+  m: MoteurSauvegardes,
   o: {
     site: string;
     debut: Date;
@@ -450,6 +450,11 @@ export async function enregistrerExercicePerteDeSite(
   },
 ): Promise<{ id: string; etat: 'REUSSI' | 'ECHEC' }> {
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(o.site)) throw new ErreurMetier('EXERCICE_INVALIDE', 422, 'site invalide');
+  // Aucune valeur par défaut inventée : le RTO (objectif) et la preuve signée sont FOURNIS, sinon l'enregistrement est refusé.
+  if (typeof o.rtoSecondes !== 'number' || !Number.isFinite(o.rtoSecondes) || o.rtoSecondes <= 0)
+    throw new ErreurMetier('EXERCICE_INVALIDE', 422, 'RTO fourni et strictement positif requis');
+  if (typeof o.preuve !== 'string' || o.preuve === '')
+    throw new ErreurMetier('EXERCICE_INVALIDE', 422, 'preuve signée requise');
   if (o.fin < o.debut) throw new ErreurMetier('EXERCICE_INVALIDE', 422, 'fin avant le début');
   if (!/^[A-Za-z0-9_./-]{1,200}$/.test(o.preuve))
     throw new ErreurMetier('EXERCICE_INVALIDE', 422, 'référence de preuve invalide');
@@ -459,10 +464,21 @@ export async function enregistrerExercicePerteDeSite(
   const periode = periodeDe('perte_de_site', o.debut);
   const sujet = `site:${o.site}`;
   // Les droits de l'API n'autorisent que l'ouverture (EN_COURS) puis la clôture : même chemin que les exercices automatiques.
-  const r = await m.pool.query<{ id: string }>(
-    `INSERT INTO exercices_restauration (type, periode, sujet, auteur, debut) VALUES ('perte_de_site', $1, $2, $3, $4) RETURNING id`,
-    [periode, sujet, o.auteur, o.debut],
-  );
+  const r = await m.pool
+    .query<{ id: string }>(
+      `INSERT INTO exercices_restauration (type, periode, sujet, auteur, debut) VALUES ('perte_de_site', $1, $2, $3, $4) RETURNING id`,
+      [periode, sujet, o.auteur, o.debut],
+    )
+    .catch((e: unknown) => {
+      // Un exercice non échoué existe déjà pour ce site et ce semestre : un seul par période (index unique).
+      if ((e as { code?: string }).code === '23505')
+        throw new ErreurMetier(
+          'EXERCICE_DEJA_ENREGISTRE',
+          409,
+          `exercice de ${o.site} déjà enregistré pour ${periode}`,
+        );
+      throw e;
+    });
   await m.pool.query(
     "UPDATE exercices_restauration SET etat = $2, erreur_code = $3, fin = $4, resultat = $5 WHERE id = $1 AND etat = 'EN_COURS'",
     [

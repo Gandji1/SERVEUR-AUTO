@@ -32,6 +32,7 @@ import type pg from 'pg';
 import { creerCrochet, verifierDestination, type ConfigCrochets } from '../domaine/crochets.js';
 import { ErreurMetier } from '../domaine/erreurs.js';
 import { restaurer, supprimerSelonRetention, telecharger, type MoteurSauvegardes } from '../domaine/sauvegardes.js';
+import { enregistrerExercicePerteDeSite } from '../domaine/sauvegardes-exercices.js';
 import { restaurerApplication, type SourceVerifiable } from '../domaine/sauvegardes-restauration.js';
 import {
   authentifierJeton,
@@ -1682,6 +1683,42 @@ class ControleurSauvegardes {
     return req.souverain?.plateforme !== undefined
       ? idempotentPlateforme(this.config, req, operation, corps, (c, x) => travail(x.auteur, c, x.adresse))
       : idempotent(this.config, req, operation, corps, (c, x) => travail(x.auteur, c, x.adresse));
+  }
+
+  /**
+   * BAK-06 (TST-22) : ENREGISTRE le résultat d'un exercice de perte de site (fait sur machines vierges, hors de l'API) :
+   * site, début, fin, objectif RTO et référence de la preuve signée, tous FOURNIS (aucune valeur par défaut). Compte de la
+   * plateforme de portée GLOBALE seulement (le droit `sauvegarde.restaurer` d'un propriétaire est limité à son organisation).
+   */
+  @Post('exercices/perte-de-site')
+  @Plateforme('sauvegarde.restaurer')
+  async enregistrerPerteDeSite(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    const n = validerCorps('enregistrerExercicePerteDeSite', corps) as {
+      site: string;
+      debut: string;
+      fin: string;
+      rtoSecondes: number;
+      preuve: string;
+      reussi: boolean;
+    };
+    const m = this.moteur();
+    const r = await this.ecrire(req, 'enregistrerExercicePerteDeSite', corps, async (auteur) => ({
+      statut: 200,
+      reponse: await enregistrerExercicePerteDeSite(m, {
+        site: n.site,
+        debut: new Date(n.debut),
+        fin: new Date(n.fin),
+        rtoSecondes: n.rtoSecondes,
+        preuve: n.preuve,
+        reussi: n.reussi,
+        auteur,
+      }),
+    }));
+    return envoyer(rep, r);
   }
 
   @Get('applications/:applicationId/backups')

@@ -351,6 +351,31 @@ describe('TST-22 — exercices automatiques de restauration (BAK-06)', () => {
     expect(await alerterManques(m)).not.toContain('exercice_manque:perte_de_site:2027-S1:paris');
   });
 
+  it('BAK-06 TST-22 : l’enregistrement d’un exercice de perte de site exige RTO et preuve fournis (aucune valeur par défaut inventée)', async () => {
+    const m = moteur();
+    const base = {
+      site: 'paris',
+      debut: new Date('2029-02-10T08:00:00Z'),
+      fin: new Date('2029-02-10T10:00:00Z'),
+      rtoSecondes: 86_400,
+      preuve: 'preuves/x.sig',
+      reussi: true,
+      auteur: 'essai',
+    };
+    const avant = (await exercices('perte_de_site')).length;
+    for (const [nom, o] of [
+      ['RTO absent', { ...base, rtoSecondes: undefined }],
+      ['RTO nul', { ...base, rtoSecondes: 0 }],
+      ['RTO non fini', { ...base, rtoSecondes: Number.NaN }],
+      ['preuve absente', { ...base, preuve: undefined }],
+      ['preuve vide', { ...base, preuve: '' }],
+    ] as const)
+      await expect(enregistrerExercicePerteDeSite(m, o as never), nom).rejects.toMatchObject({
+        code: 'EXERCICE_INVALIDE',
+      });
+    expect((await exercices('perte_de_site')).length).toBe(avant);
+  });
+
   it('BAK-06 TST-22 : la base refuse de réécrire ou d’effacer un exercice (preuve non falsifiable)', async () => {
     await expect(
       pool.query("UPDATE exercices_restauration SET etat = 'ECHEC', erreur_code = 'X_X_X' WHERE etat = 'REUSSI'"),

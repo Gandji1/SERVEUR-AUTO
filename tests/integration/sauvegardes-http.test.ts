@@ -494,4 +494,53 @@ describe('ADM-01 — comptes de la plateforme (session du panneau) : le droit de
     }
     expect(a.source.restaurations).toHaveLength(0);
   });
+
+  const corpsPerte = (o: Record<string, unknown> = {}): Record<string, unknown> => ({
+    site: 'paris',
+    debut: '2026-09-03T08:00:00Z',
+    fin: '2026-09-03T20:00:00Z',
+    rtoSecondes: 86_400,
+    preuve: 'preuves/exercice-paris-2026-s2.sig',
+    reussi: true,
+    ...o,
+  });
+
+  it('BAK-06 : l’exercice de perte de site est enregistré par la route (RTO et preuve fournis) ; hors RTO, échec ; sans RTO ni preuve, refusé', async () => {
+    const sa = avec(await temoin(['super_administrateur']));
+    const url = '/api/v1/exercices/perte-de-site';
+    const ok = await requete(b.serveur, 'POST', url, { ...sa, corps: corpsPerte() });
+    expect(ok, JSON.stringify(ok.corps)).toMatchObject({ statut: 200, corps: { etat: 'REUSSI' } });
+    const ligne = await b.pool.query<{ resultat: { rto_secondes: number; preuve: string } }>(
+      'SELECT resultat FROM exercices_restauration WHERE id = $1',
+      [ok.corps['id']],
+    );
+    expect(ligne.rows[0]?.resultat).toMatchObject({
+      rto_secondes: 86_400,
+      preuve: 'preuves/exercice-paris-2026-s2.sig',
+    });
+    const trop = await requete(b.serveur, 'POST', url, {
+      ...sa,
+      corps: corpsPerte({ site: 'lyon', fin: '2026-09-05T20:00:00Z' }),
+    });
+    expect(trop.corps).toMatchObject({ etat: 'ECHEC' });
+    // Un seul exercice non échoué par site et par semestre : le doublon est un conflit, pas une erreur interne.
+    expect(await requete(b.serveur, 'POST', url, { ...sa, corps: corpsPerte() })).toMatchObject({
+      statut: 409,
+      corps: { code: 'EXERCICE_DEJA_ENREGISTRE' },
+    });
+    for (const retire of ['rtoSecondes', 'preuve']) {
+      const corps = corpsPerte();
+      delete corps[retire];
+      expect((await requete(b.serveur, 'POST', url, { ...sa, corps })).statut, retire).toBe(400);
+    }
+    expect((await requete(b.serveur, 'POST', url, { ...sa, corps: corpsPerte({ rtoSecondes: 0 }) })).statut).toBe(400);
+  });
+
+  it('BAK-06 : un support et un auditeur n’enregistrent pas d’exercice de perte de site (403)', async () => {
+    for (const role of ['support', 'auditeur']) {
+      const s = avec(await temoin([role]));
+      const r = await requete(b.serveur, 'POST', '/api/v1/exercices/perte-de-site', { ...s, corps: corpsPerte() });
+      expect(r.statut, role).toBe(403);
+    }
+  });
 });
