@@ -42,12 +42,6 @@ spec:
     enablePodAntiAffinity: true
     podAntiAffinityType: required
     topologyKey: kubernetes.io/hostname
-    # CLU-12, E-34 : l'opérateur ne bascule qu'une fois le pod du primaire évincé ; avec les 60 s par défaut du serveur
-    # d'API, la bascule se faisait ~100 s après l'arrêt du nœud (mesure tests/grappe/tolerance-pannes.test.ts, T3-02).
-    # Tolérance courte pour les instances de base. VALEUR POSÉE SANS SOURCE (à fixer par le MOA, ENG-11) : 5 s.
-    tolerations:
-      - { key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute, tolerationSeconds: 5 }
-      - { key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute, tolerationSeconds: 5 }
   # CLU-09 : par ZONE (en plus du nœud ci-dessus). « DoNotSchedule » avec maxSkew 1 : des zones distinctes tant
   # qu'il en reste de libres (3 instances, 3 zones : une par zone) ; avec moins de zones que d'instances, l'écart
   # reste ≤ 1, et une région à zone unique n'est jamais bloquée. « Honor » : une zone dont les nœuds sont tous

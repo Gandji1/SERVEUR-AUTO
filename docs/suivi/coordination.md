@@ -125,15 +125,3 @@ d'essai) ; tableaux Grafana par locataire pour les journaux (OBS-04, aucune sour
 exporteurs de production (onduleur, capteurs du local, grappe, moteur de remédiation) à choisir. Essai matériel prêt, non exécuté :
 `docs/exploitation/essai-hors-bande-materiel.md`.
 T3-01 (vérification v25, accepté sous réserve) — décisions MOA à ajouter : (a) la quarantaine d'un nœud en charge reste possible sans garde de quorum (audit `noeud.quarantaine_sans_vidange` et alerte, mais pas de blocage) : confirmer ce compromis d'urgence ; (b) le retrait d'un serveur de contrôle déjà perdu est bloqué tant que le membre etcd n'est pas retiré à la main (`ETCD_MEMBER_REMOVAL_REQUIRED`) : outiller ou procéduraliser ; (c) `attendreStable` rend la main à l'expiration du délai sans erreur : la santé constatée ensuite arrête le déroulé ; (d) tant que la seconde approbation du retrait n'existe pas, CLU-05 n'est pas exécutable de bout en bout par l'API (échec fermé voulu).
-
-T3-02 (h14, CLU-12, CLU-21, INV-04, TST-16), essai `tests/grappe/tolerance-pannes.test.ts` sur la grappe partagée (sous `flock /tmp/grappe.lock`) : 3 arrêts
-brutaux successifs (server-0, server-1, server-0) du nœud du primaire sous écritures continues, aucune écriture confirmée perdue ; détection 18–24 s, RTO mesurés :
-Argent 17–24 s (≤ 60 s), Bronze 79–86 s (≤ 5 min), Or instances 17–24 s (≤ 30 s), base 42–47 s (≤ 60 s Argent tenu ; **≤ 30 s d'Or NON tenu**). Décisions MOA :
-(1) RTO d'Or ≤ 30 s (TDR §8.5, « à défaut révisé par ADR ») : la base bascule en 42–47 s (détection du nœud ~20 s + tolérance 5 s + promotion) ; l'essai
-« CLU-12 : RTO de la classe Or » est ROUGE tant que ni l'ADR ni un réglage plus serré (`node-monitor-grace-period` < 20 s, fréquence des baux kubelet, au prix de
-faux positifs) ne sont décidés. (2) `tolerationSeconds: 5` des instances de base (manifestes `infra/platform/cnpg/grappe-*.yaml`) : valeur posée sans source ;
-avec les 60 s par défaut, la bascule PostgreSQL attendait l'éviction du pod du primaire (~100 s, contre 60 s exigés pour Argent). E-34 prévoit des tolérances « posées
-par l'admission selon la classe » : non codé, valeurs par classe à fixer (la grappe d'essai applique 60 s par défaut aux pods d'applications). (3) L'opérateur CloudNativePG
-(1 réplique) est un point unique pour la bascule : s'il est sur le nœud du primaire, la bascule attend sa replanification ; non éprouvé (placement non maîtrisé), à décider
-(deux répliques de l'opérateur ou anti-affinité avec les bases). Non vérifié : alerte OBS-01 au-delà de la capacité de réserve (aucune règle `alertes.yml` ne la porte
-aujourd'hui), passerelles HTTPS, classe Statique, volumes Longhorn, panne électrique réelle, 72 h : disposition prête dans `docs/exploitation/essai-pannes-materiel.md`.

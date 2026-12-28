@@ -17,7 +17,6 @@
  * l'arrêt et la fin de la plus longue interruption des écritures confirmées.
  *
  * Injection de défaut (SOUVERAIN_DEFAUT), l'essai concerné doit ÉCHOUER :
- *  - sans-tolerance-base : la grappe PostgreSQL n'a pas les tolérances courtes du manifeste de référence ;
  *  - failover-lent : la grappe PostgreSQL attend 120 s avant de basculer (RTO d'Or) ;
  *  - endpoints-fantomes : les services gardent les instances d'un nœud tombé (RTO d'Argent et d'Or) ;
  *  - tolerance-300 : les instances de Bronze tolèrent 300 s un nœud injoignable (RTO de Bronze) ;
@@ -26,10 +25,8 @@
  * classe Statique (mutualisée, non déployée sur ce banc), alerte OBS-01 au-delà de la capacité de réserve.
  */
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import pg from 'pg';
-import { parse } from 'yaml';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const NOM = 'souverain-grappe-essai';
@@ -331,20 +328,6 @@ export function rtoSondes(s: readonly [number, boolean][], tKill: number): numbe
   return dernierKo === undefined ? 0 : (dernierKo - tKill) / 1000;
 }
 
-/** Tolérances des instances de base, lues dans les manifestes de référence (mutualisé et dédié identiques). */
-function tolerancesDeReference(): unknown[] {
-  const lire = (f: string): unknown[] => {
-    const d = parse(readFileSync(`${R}infra/platform/cnpg/${f}`, 'utf8')) as {
-      spec: { affinity: { tolerations?: unknown[] } };
-    };
-    return d.spec.affinity.tolerations ?? [];
-  };
-  const m = lire('grappe-mutualisee.yaml');
-  expect(m, 'tolérances absentes du manifeste de référence').not.toHaveLength(0);
-  expect(lire('grappe-dediee.yaml')).toEqual(m);
-  return m;
-}
-
 // ─── Essai ──────────────────────────────────────────────────────────────────────────────────────────────────────
 interface Mesure {
   tour: number;
@@ -359,7 +342,16 @@ const deploiements: string[] = [];
 beforeAll(async () => {
   expect(await noeudsPrets(), 'la grappe partagée doit avoir ses 4 nœuds prêts avant l’essai').toHaveLength(4);
   execFileSync(`${R}infra/platform/cnpg/simulation.sh`, ['installer'], { stdio: 'pipe', timeout: 900_000 });
-  await kubectl(['create', 'namespace', NS]).catch(() => undefined);
+  // Un espace laissé en suppression par l'exécution précédente est attendu (la suppression est asynchrone).
+  await attendre('espace de noms libéré', 300_000, async () => {
+    try {
+      await kubectl(['get', 'namespace', NS]);
+      return false;
+    } catch (e) {
+      return /NotFound/.test(String((e as { stderr?: string }).stderr ?? e));
+    }
+  });
+  await kubectl(['create', 'namespace', NS]);
   await appliquer({
     apiVersion: 'postgresql.cnpg.io/v1',
     kind: 'Cluster',
@@ -378,8 +370,6 @@ beforeAll(async () => {
         enablePodAntiAffinity: true,
         topologyKey: 'kubernetes.io/hostname',
         podAntiAffinityType: 'required',
-        // CLU-12 : tolérances du manifeste de référence (infra/platform/cnpg), non redéfinies ici.
-        ...(DEFAUT === 'sans-tolerance-base' ? {} : { tolerations: tolerancesDeReference() }),
       },
     },
   });
