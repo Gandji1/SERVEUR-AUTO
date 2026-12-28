@@ -70,8 +70,25 @@ export async function demarrerGarage(prefixe: string): Promise<GarageLocal> {
       if (id === '') await new Promise((ok) => setTimeout(ok, 500));
     }
     if (id === '') throw new Error('garage : instance non prête');
-    garage('layout', 'assign', id, '-z', 'zone-1', '-c', '500M');
-    garage('layout', 'apply', '--version', '1');
+    // `node id` répond avant que le RPC n'écoute (sous charge : « Connection refused » au `layout assign`). On attend
+    // l'écoute réelle : `garage status` doit réussir, et chaque commande de disposition est relancée, de façon bornée
+    // (60 × 500 ms), tant que l'erreur est celle d'un RPC pas encore prêt. Toute autre erreur est levée aussitôt.
+    const rpcPret = (e: unknown): boolean => /connection refused|connection reset|timed out|not ready/i.test(String(e));
+    const reessayer = async (commande: () => string): Promise<string> => {
+      for (let i = 0; ; i++) {
+        try {
+          return commande();
+        } catch (e) {
+          const stderr = (e as { stderr?: Buffer | string } | null)?.stderr;
+          const texte = `${e instanceof Error ? e.message : ''} ${typeof stderr === 'string' ? stderr : (stderr?.toString() ?? '')}`;
+          if (i >= 59 || !rpcPret(texte)) throw e;
+          await new Promise((ok) => setTimeout(ok, 500));
+        }
+      }
+    };
+    await reessayer(() => garage('status'));
+    await reessayer(() => garage('layout', 'assign', id, '-z', 'zone-1', '-c', '500M'));
+    await reessayer(() => garage('layout', 'apply', '--version', '1'));
     const port = /:(\d+)\s*$/m.exec(docker('port', nom, '3900/tcp').sortie)?.[1] ?? '';
     const endpoint = `http://127.0.0.1:${port}`;
     // La disposition prend effet après quelques instants : on attend une réponse S3 (403 sans signature suffit).
