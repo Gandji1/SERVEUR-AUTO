@@ -1,0 +1,24 @@
+{
+  "machine": "reconstruction-quorum",
+  "version": 1,
+  "source": "TDR CLU-22, TST-36 ; INV-04 ; ADM-06 (sceaux et ancre du journal d'audit)",
+  "initial": "ECRITURE",
+  "etats": {
+    "ECRITURE": { "terminal": false, "lecture": true, "ecriture": true },
+    "QUORUM_PERDU": { "terminal": false, "lecture": false, "ecriture": false },
+    "RECONSTRUCTION": { "terminal": false, "lecture": false, "ecriture": false },
+    "LECTURE_SEULE": { "terminal": false, "lecture": true, "ecriture": false },
+    "INTEGRITE_REFUSEE": { "terminal": false, "lecture": true, "ecriture": false }
+  },
+  "transitions": [
+    {
+      "de": ["ECRITURE", "QUORUM_PERDU", "RECONSTRUCTION", "LECTURE_SEULE", "INTEGRITE_REFUSEE"],
+      "evenement": "perdre_quorum",
+      "vers": "QUORUM_PERDU"
+    },
+    { "de": ["QUORUM_PERDU", "INTEGRITE_REFUSEE"], "evenement": "demarrer_reconstruction", "vers": "RECONSTRUCTION" },
+    { "de": ["RECONSTRUCTION"], "evenement": "reconstruction_terminee", "vers": "LECTURE_SEULE" },
+    { "de": ["LECTURE_SEULE"], "evenement": "integrite_verifiee", "vers": "ECRITURE", "garde": "verdict_integrite_ok" },
+    { "de": ["LECTURE_SEULE"], "evenement": "integrite_refusee", "vers": "INTEGRITE_REFUSEE" }
+  ]
+}

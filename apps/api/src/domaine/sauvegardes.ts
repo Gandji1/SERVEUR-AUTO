@@ -47,7 +47,8 @@ export const ETATS_SAUVEGARDES = [
   'RETOUR_ARRIERE',
 ] as const;
 
-export type Sujet = `application:${string}` | 'plateforme:supervision' | 'plateforme:registre-images';
+export type Sujet =
+  `application:${string}` | 'plateforme:supervision' | 'plateforme:registre-images' | 'plateforme:controle';
 export type NatureElement =
   | 'base-logique'
   | 'base-physique'
@@ -111,7 +112,7 @@ export interface MoteurSauvegardes {
   /** Grappes dont les journaux sont archivés et surveillés. */
   readonly grappes?: readonly string[];
   /** BAK-08 : données de la plateforme sauvegardées comme celles des applications. */
-  readonly sujetsPlateforme?: readonly ('supervision' | 'registre-images')[];
+  readonly sujetsPlateforme?: readonly ('supervision' | 'registre-images' | 'controle')[];
   /** Taille d'un segment de journal en octets (défaut 16 Mio). */
   readonly tailleSegment?: number;
   readonly alerter?: EmettreAlerte;
