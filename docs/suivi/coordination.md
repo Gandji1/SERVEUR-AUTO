@@ -72,6 +72,10 @@ service) ; retrait définitif d'un serveur refusé sous 3 serveurs ; sans état 
 blocs minimaux à faire dans les fichiers réservés (signalés, non faits) : `principal.ts` doit passer une `GardeMaintenance`
 (`grappeKubectl(...)` ou lecture par l'API Kubernetes) à `executantsNoeuds`, `serveur.ts` doit exposer l'action `terminer_vidange`
 (VIDANGE → MAINTENANCE, déjà dans `ACTIONS_NOEUD`). Voir docs/exploitation/noeuds.md.
+T3-01 : l'essai sous charge sur grappe réelle (`tests/grappe/noeuds.test.ts`, grappe privée `h3-t301`) est NON VÉRIFIÉ : l'hôte ne démarre pas une
+seconde grappe (inotify, le troisième serveur n'obtient pas son CRI). Décision à prendre par le MOA : relever `fs.inotify.max_user_instances` sur l'hôte
+d'essai, ou autoriser l'essai sur la grappe partagée (ajout d'un nœud, redémarrages un par un, remise en l'état). Tant qu'elle n'est pas prise, cet essai
+échoue sur cet hôte ; il n'a pas été ignoré (INTERDITS de tools/trace.py).
 
 ## Procédure d'intégration
 EDMOND pousse `edmond/<ticket>` avec rapport en tête du dernier message de commit. Le PRINCIPAL fusionne, rejoue portes

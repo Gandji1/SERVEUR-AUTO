@@ -284,14 +284,24 @@ export interface ResultatMiseAJour {
  * CLU-06 : mise à jour progressive avec arrêt automatique. Chaque nœud : garde de vidange (quorum, réserve),
  * cordon, vidange, mise à jour, remise en service, attente de stabilité, contrôle de santé et d'écritures
  * perdues. À la première dégradation : arrêt, retour arrière des nœuds du domaine en cours, aucun nœud suivant
- * touché. Une grappe déjà dégradée au départ n'est pas mise à jour.
+ * touché. Une grappe déjà dégradée au départ n'est pas mise à jour. `opt.noeuds` limite le déroulé à des nœuds
+ * nommés (lot de mise à jour) ; les autres ne sont jamais touchés.
  */
-export async function deroulerMiseAJour(porte: PorteMaintenance, version: string): Promise<ResultatMiseAJour> {
+export async function deroulerMiseAJour(
+  porte: PorteMaintenance,
+  version: string,
+  opt: { noeuds?: readonly string[] } = {},
+): Promise<ResultatMiseAJour> {
   const initial = await porte.etat();
   const depart = evaluerSante(initial);
   if (depart.length > 0)
     return { statut: 'arretee', misAJour: 0, motifs: depart.map((m) => `grappe dégradée au départ : ${m}`) };
-  const plan = planifierMiseAJour(initial.noeuds);
+  const inconnus = (opt.noeuds ?? []).filter((n) => !initial.noeuds.some((x) => x.nom === n));
+  if (inconnus.length > 0)
+    return { statut: 'arretee', misAJour: 0, motifs: inconnus.map((n) => `nœud inconnu : ${n}`) };
+  const plan = planifierMiseAJour(initial.noeuds).filter(
+    (e) => opt.noeuds === undefined || opt.noeuds.includes(e.noeud),
+  );
   let misAJour = 0;
   let courant: string | undefined;
   let duDomaine: string[] = [];

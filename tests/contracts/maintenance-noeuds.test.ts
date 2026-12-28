@@ -338,6 +338,17 @@ describe('CLU-06 — mises à jour progressives', () => {
     expect(appels).toEqual([]);
   });
 
+  it('CLU-06 : une mise à jour peut être limitée à des nœuds nommés ; les autres ne sont jamais touchés', async () => {
+    const { porte, appels } = porteEnMemoire(base());
+    const r = await deroulerMiseAJour(porte, 'v2', { noeuds: ['a2', 'a3'] });
+    expect(r).toMatchObject({ statut: 'terminee', misAJour: 2 });
+    expect(appels.filter((a) => a.startsWith('maj ')).map((a) => a.slice(4))).toEqual(['a2', 'a3']);
+    expect(appels.some((a) => /\b(s1|s2|s3|a1)\b/.test(a))).toBe(false);
+    const inconnu = await deroulerMiseAJour(porteEnMemoire(base()).porte, 'v2', { noeuds: ['fantome'] });
+    expect(inconnu).toMatchObject({ statut: 'arretee', misAJour: 0 });
+    expect(inconnu.motifs?.join(' ')).toContain('fantome');
+  });
+
   it('CLU-06 : une grappe déjà dégradée au départ n’est pas mise à jour', async () => {
     const e = base();
     e.noeuds = e.noeuds.map((n) => (n.nom === 's3' ? { ...n, pret: false } : n));
