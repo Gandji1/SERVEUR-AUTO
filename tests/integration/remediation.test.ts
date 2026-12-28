@@ -93,14 +93,14 @@ describe('AUT-08 : aucune action hors liste (E-05)', () => {
       expect(r).toEqual({ statut: 'refusee', code: 'ACTION_HORS_LISTE' });
     }
     expect(appels).toEqual([]);
-    const n = await proprietaire.query(
+    const n = await proprietaire.query<{ n: number }>(
       "SELECT count(*)::int AS n FROM remediation_refus WHERE code = 'ACTION_HORS_LISTE'",
     );
-    expect(n.rows[0].n).toBeGreaterThanOrEqual(5);
-    const j = await proprietaire.query(
+    expect(n.rows[0]?.n).toBeGreaterThanOrEqual(5);
+    const j = await proprietaire.query<{ n: number }>(
       "SELECT count(*)::int AS n FROM journal_audit WHERE action = 'remediation.refusee' AND ressource = 'hl-1'",
     );
-    expect(j.rows[0].n).toBe(5);
+    expect(j.rows[0]?.n).toBe(5);
     // La ressource n'a pas bougé.
     const e = await proprietaire.query("SELECT etat, tentatives FROM remediation_ressources WHERE ressource = 'hl-1'");
     expect(e.rows[0]).toEqual({ etat: 'EN_PANNE', tentatives: 0 });
@@ -402,9 +402,11 @@ describe('AUT-09 / E-05 : disjoncteur par domaine de panne', () => {
     expect(issues[10]).toBe('DISJONCTEUR_OUVERT');
     expect(issues[11]).toBe('DISJONCTEUR_OUVERT');
     expect(alertes.filter((a) => a.niveau === 'critique')).toHaveLength(1);
-    const m = await proprietaire.query("SELECT etat, motif FROM remediation_disjoncteur WHERE region = 'region-sonde'");
-    expect(m.rows[0].etat).toBe('OUVERT');
-    expect(m.rows[0].motif).toContain('hors des domaines en panne');
+    const m = await proprietaire.query<{ etat: string; motif: string }>(
+      "SELECT etat, motif FROM remediation_disjoncteur WHERE region = 'region-sonde'",
+    );
+    expect(m.rows[0]?.etat).toBe('OUVERT');
+    expect(m.rows[0]?.motif).toContain('hors des domaines en panne');
   });
 
   it('AUT-09 E-05 : un rythme de 10 actions ou moins ne gèle pas', async () => {
@@ -456,17 +458,17 @@ describe('AUT-10 : mise à l’échelle automatique bornée et gelée par le dis
   it('AUT-10 : un second acteur sur la même application est refusé', async () => {
     let liberer: () => void = () => undefined;
     const bloque = new Promise<void>((ok) => (liberer = ok));
-    let pris = false;
+    const etat = { pris: false };
     const premier = mettreAEchelle(
       pool,
       { region: 'region-ech2', acteur: 'A', candidats: [{ ...candidat, id: 'app-2' }], restante: large },
       async () => {
-        pris = true;
+        etat.pris = true;
         await bloque;
       },
       deps,
     );
-    for (let i = 0; i < 50 && !pris; i++) await new Promise((ok) => setTimeout(ok, 20));
+    for (let i = 0; i < 50 && !etat.pris; i++) await new Promise((ok) => setTimeout(ok, 20));
     const second = await mettreAEchelle(
       pool,
       { region: 'region-ech2', acteur: 'B', candidats: [{ ...candidat, id: 'app-2' }], restante: large },
@@ -494,6 +496,21 @@ describe('AUT-10 : mise à l’échelle automatique bornée et gelée par le dis
   });
 });
 
+describe('ADM-12 : le détail d’un exécutant ne porte jamais de secret', () => {
+  it('ADM-12 AUT-12 : un détail qui ressemble à une clé privée est masqué, l’action est tout de même terminée', async () => {
+    await panne('sec-1', 'region-sec', 'd1');
+    const fautif: Executants = {
+      redemarrer_instance: async () => ({ ok: false, detail: '-----BEGIN ' + 'PRIVATE KEY-----' + ' abc' }),
+    };
+    const r = await remedier(pool, { ressource: 'sec-1', action: 'redemarrer_instance', acteur: 'b' }, fautif, deps);
+    expect(r).toMatchObject({ statut: 'echec' });
+    const m = await proprietaire.query<{ motif: string }>(
+      "SELECT motif FROM remediation_actions WHERE ressource = 'sec-1'",
+    );
+    expect(m.rows[0]?.motif).toBe('[masqué]');
+  });
+});
+
 describe('AUT-11 : ticket de maintenance préventive', () => {
   const t = {
     composant: 'disque-sdb',
@@ -506,12 +523,12 @@ describe('AUT-11 : ticket de maintenance préventive', () => {
   it('AUT-11 : le remplacement préventif ouvre UN ticket avec date limite, pièce de rechange et procédure ; rejouable', async () => {
     expect(await ouvrirTicketPreventif(pool, t, deps)).toEqual({ cree: true });
     expect(await ouvrirTicketPreventif(pool, t, deps)).toEqual({ cree: false });
-    const r = await proprietaire.query(
+    const r = await proprietaire.query<{ piece_rechange: string; date_limite: Date }>(
       'SELECT composant, piece_rechange, procedure, date_limite FROM tickets_maintenance',
     );
     expect(r.rows).toHaveLength(1);
-    expect(r.rows[0].piece_rechange).toBe(t.pieceRechange);
-    expect(r.rows[0].date_limite.toISOString()).toBe('2027-01-15T00:00:00.000Z');
+    expect(r.rows[0]?.piece_rechange).toBe(t.pieceRechange);
+    expect(r.rows[0]?.date_limite.toISOString()).toBe('2027-01-15T00:00:00.000Z');
   });
   it('AUT-11 : un ticket sans pièce de rechange, sans procédure ou sans date valide est refusé', async () => {
     await expect(ouvrirTicketPreventif(pool, { ...t, pieceRechange: '' }, deps)).rejects.toMatchObject({
@@ -536,12 +553,12 @@ describe('AUT-12 : chaque action automatique est journalisée et visible', () =>
       deps,
     );
     expect(r).toMatchObject({ statut: 'reussie' });
-    const a = await proprietaire.query(
+    const a = await proprietaire.query<{ action: string; auteur: string; apres: unknown }>(
       "SELECT action, auteur, apres FROM journal_audit WHERE ressource = 'j-1' ORDER BY numero",
     );
     expect(a.rows.map((x) => x.action)).toEqual(['remediation.demarree', 'remediation.terminee']);
     expect(a.rows.every((x) => x.auteur === 'boucle-1')).toBe(true);
-    expect(a.rows[1].apres).toMatchObject({ action: 'relancer_tache', resultat: 'reussie', tentative: 1 });
+    expect(a.rows[1]?.apres).toMatchObject({ action: 'relancer_tache', resultat: 'reussie', tentative: 1 });
     const l = await listerActions(pool, { region: 'region-j' });
     expect(l).toHaveLength(1);
     expect(l[0]).toMatchObject({ ressource: 'j-1', action: 'relancer_tache', resultat: 'reussie', tentative: 1 });

@@ -15,6 +15,7 @@ import {
   type DecisionEchelle,
 } from '@souverainnet/contracts';
 import type pg from 'pg';
+import { MASQUE, valeurSecrete } from '../donnees/secrets.js';
 import { auditer } from '../donnees/audit.js';
 import { transaction, type Client } from '../donnees/base.js';
 import { ErreurMetier } from './erreurs.js';
@@ -66,6 +67,9 @@ export type ResultatRemediation =
       readonly etat: string;
     };
 
+/** ADM-12 : le détail d'un exécutant n'est journalisé que s'il ne ressemble pas à un secret. */
+const detailSur = (d: string | undefined): string | null =>
+  d === undefined ? null : valeurSecrete(d) ? MASQUE : d.slice(0, 200);
 const plus = (d: Date, ms: number): Date => new Date(d.getTime() + ms);
 const moins = (d: Date, ms: number): Date => new Date(d.getTime() - ms);
 
@@ -381,7 +385,7 @@ export async function remedier(
       debut.id,
       ok ? 'reussie' : 'echec',
       maintenant,
-      issue.detail?.slice(0, 200) ?? null,
+      detailSur(issue.detail),
     ]);
     let etat: string;
     if (ok) {
