@@ -96,7 +96,7 @@ export class GardeHorloge {
     this.ancreMurale = w;
     this.ancreMono = m;
     this.synchroMono = m;
-    if (o.plancher != null && w < plancher - ECART_CRITIQUE_MS) {
+    if (o.plancher !== undefined && o.plancher !== null && w < plancher - ECART_CRITIQUE_MS) {
       // Coupure d'énergie sans source de temps : l'horloge matérielle est revenue en arrière. Meilleure borne connue : le plancher.
       this.etat = 'INCERTAINE';
       this.ancreInconnue = true;

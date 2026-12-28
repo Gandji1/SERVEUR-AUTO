@@ -95,7 +95,7 @@ describe('AUT-15 : détection (écart, saut, perte de source)', () => {
     const g = garde();
     expect(() => exigerHorlogeFiable(g, 'validation de certificat')).not.toThrow();
     saute(5000);
-    expect(() => exigerHorlogeFiable(g, 'validation de certificat')).toThrowError(
+    expect(() => exigerHorlogeFiable(g, 'validation de certificat')).toThrow(
       expect.objectContaining({ code: 'HORLOGE_INCERTAINE', statut: 503 }) as Error,
     );
   });
@@ -310,6 +310,8 @@ describe('AUT-15 : journal, alerte et plancher (PostgreSQL réel)', () => {
 });
 
 describe('AUT-15 AUT-09 : sauts d’horloge sans perte d’écriture ni double exécution (remédiation)', () => {
+  const nbAudit = async (): Promise<number> =>
+    (await proprietaire.query<{ n: number }>('SELECT count(*)::int AS n FROM journal_audit')).rows[0]?.n ?? 0;
   const executants = (appels: string[], pendant?: () => Promise<void>): Executants =>
     Object.fromEntries(
       Object.keys(ACTIONS_REMEDIATION).map((a) => [
@@ -364,7 +366,7 @@ describe('AUT-15 AUT-09 : sauts d’horloge sans perte d’écriture ni double e
     const g = garde();
     g.observerSource(0);
     const d: Deps = { horloge: horlogePrudente(g), emettre: () => undefined };
-    const avantAudit = Number((await proprietaire.query('SELECT count(*)::int AS n FROM journal_audit')).rows[0].n);
+    const avantAudit = await nbAudit();
     for (const [i, saut] of [0, -2 * H, 0].entries()) {
       saute(saut);
       passe(MIN);
@@ -381,7 +383,7 @@ describe('AUT-15 AUT-09 : sauts d’horloge sans perte d’écriture ni double e
     expect(t[1]).toBeGreaterThanOrEqual(t[0] as number);
     expect(t[2]).toBeGreaterThanOrEqual(t[1] as number);
     // 3 pannes × (demarree + terminee + automatique.*) : rien de perdu.
-    const apres = Number((await proprietaire.query('SELECT count(*)::int AS n FROM journal_audit')).rows[0].n);
+    const apres = await nbAudit();
     expect(apres - avantAudit).toBe(9);
   });
 
