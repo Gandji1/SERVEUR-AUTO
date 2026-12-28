@@ -431,16 +431,30 @@ async function deployer(noeud: string): Promise<Record<Classe, string>> {
     await appliquer(deploiement(c, noeud));
     deploiements.push(c);
   }
-  await attendre('instances des classes prêtes', 240_000, async () => {
+  const pretesToutes = async (): Promise<boolean> => {
     for (const c of CLASSES) {
       if ((await pods(NS, `app=h14-${c}`)).filter(pret).length !== INSTANCES[c]) return false;
     }
     return true;
-  });
+  };
+  await attendre('instances des classes prêtes', 240_000, pretesToutes);
+  // La préférence de placement n'est pas une garantie : une classe sans instance sur le nœud à éteindre voit une de
+  // ses instances recréée (l'ordonnanceur préfère ce nœud), sinon l'essai ne mesurerait pas la perte d'une instance.
+  for (let essai = 0; essai < 5; essai++) {
+    let manque = false;
+    for (const c of CLASSES) {
+      const ps = await pods(NS, `app=h14-${c}`);
+      if (ps.some((p) => p.spec.nodeName === noeud)) continue;
+      manque = true;
+      const autre = ps.find((p) => p.spec.nodeName !== noeud);
+      if (autre !== undefined) await kubectl(['-n', NS, 'delete', 'pod', autre.metadata.name, '--wait=true']);
+    }
+    if (!manque) break;
+    await attendre('instances des classes prêtes', 240_000, pretesToutes);
+  }
   const ips = {} as Record<Classe, string>;
   for (const c of CLASSES) {
     ips[c] = (await json<{ spec: { clusterIP: string } }>('-n', NS, 'get', `service/h14-${c}`)).spec.clusterIP;
-    // Les instances du nœud à éteindre : sans elles, l'essai ne mesurerait pas la perte d'une instance de cette classe.
     const surLeNoeud = (await pods(NS, `app=h14-${c}`)).filter((p) => p.spec.nodeName === noeud);
     if (surLeNoeud.length !== 1) throw new Error(`placement : ${c} n'a pas une instance sur ${noeud}`);
   }
