@@ -330,7 +330,7 @@ describe('TST-11 — restauration à un instant donné (PostgreSQL, BAK-02)', ()
     const sid = s.rows[0]?.id ?? '';
     const h = 'a'.repeat(64);
     await pool.query(
-      "INSERT INTO elements_sauvegarde (sauvegarde_id, nature, nom, cle_depot, taille_claire, taille_chiffree, sha256_clair, sha256_chiffre) VALUES ($1, 'base-physique', 'g2', $2, 1, 1, $3, $3)",
+      "INSERT INTO elements_sauvegarde (sauvegarde_id, nature, nom, cle_depot, taille_claire, taille_chiffree, sha256_clair, sha256_chiffre, journal_debut) VALUES ($1, 'base-physique', 'g2', $2, 1, 1, $3, $3, '000000010000000000000005')",
       [sid, `sauvegardes/essai/${sid}/g2.age`, h],
     );
     await pool.query("UPDATE sauvegardes SET etat = 'REUSSIE', fin = $2, retention_jusqu_a = $3 WHERE id = $1", [
