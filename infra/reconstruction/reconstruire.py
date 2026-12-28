@@ -87,6 +87,7 @@ def main(argv=None):
     p.add_argument('--cible', required=True, help='dossier où restaurer la sauvegarde')
     p.add_argument('--controle', default='SHA256SUMS')
     p.add_argument('--instantane', default='latest')
+    p.add_argument('--chemin-sauvegarde', required=True, help='chemin sauvegardé dans l\'instantané (restic restore <instantané>:<chemin>)')
     p.add_argument('--rapport', required=True)
     p.add_argument('--budget-secondes', type=int, default=BUDGET_24H)
     p.add_argument('--autoriser-reseau-interne', action='store_true')
@@ -125,8 +126,12 @@ def main(argv=None):
             env = {'PATH': '/usr/bin:/bin', 'RESTIC_REPOSITORY': n.depot, 'RESTIC_PASSWORD_FILE': n.mot_de_passe_fichier,
                    'RESTIC_CACHE_DIR': tempfile.mkdtemp(prefix='restic-cache-'), 'HOME': '/tmp'}
             os.makedirs(n.cible, exist_ok=True)
-            for cmd in ([restic, 'check'], [restic, 'restore', n.instantane, '--target', n.cible, '--verify']):
-                r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=n.budget_secondes)
+            # --no-lock : la copie déconnectée est montée en lecture seule, on n'y écrit rien.
+            for cmd in ([restic, 'check', '--no-lock'], [restic, 'restore', f'{n.instantane}:{n.chemin_sauvegarde}', '--no-lock', '--target', n.cible, '--verify']):
+                try:
+                    r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=n.budget_secondes or None)
+                except subprocess.TimeoutExpired:
+                    raise ErreurLot('BUDGET_DEPASSE', f'{cmd[1]} dépasse {n.budget_secondes} s')
                 if r.returncode != 0:
                     raise ErreurLot('SAUVEGARDE_ILLISIBLE', f'{" ".join(cmd[1:2])} : {r.stderr.strip()[-300:]}')
 

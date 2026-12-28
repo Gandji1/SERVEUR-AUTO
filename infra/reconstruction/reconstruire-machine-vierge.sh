@@ -11,5 +11,5 @@ ici=$(cd "$(dirname "$0")" && pwd)
 export SOUVERAIN_COSIGN="${SOUVERAIN_COSIGN:-$support/outils-amorcage/cosign}"
 exec python3 -I "$ici/reconstruire.py" --lot "$support/lot" --cle "$support/cle-moa.pub" --racine /var/lib/souverain/lot \
   --etat /var/lib/souverain/etat-lot --depot "$support/sauvegarde-deconnectee" \
-  --mot-de-passe-fichier "$support/secrets/mot-de-passe-restic" --cible /var/lib/souverain/restauration \
+  --mot-de-passe-fichier "$support/secrets/mot-de-passe-restic" --chemin-sauvegarde "${SOUVERAIN_CHEMIN_SAUVEGARDE:?chemin sauvegardé requis}" --cible /var/lib/souverain/restauration \
   --rapport /var/lib/souverain/rapport-reconstruction.json --banc materiel "$@"

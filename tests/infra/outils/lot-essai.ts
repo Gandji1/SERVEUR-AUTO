@@ -1,6 +1,16 @@
 /** Banc d'essai du lot de reconstruction (infra/reconstruction) : clé d'essai générée ICI, jamais une vraie clé (ENG-10). */
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, lstatSync } from 'node:fs';
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+  lstatSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -23,10 +33,16 @@ export function temp(prefixe: string): string {
 export function lancer(outil: string, programme: string, args: string[], env: Record<string, string> = {}): Resultat {
   const r = spawnSync('python3', ['-I', join(outil, programme), ...args], {
     encoding: 'utf8',
-    env: { PATH: '/usr/local/bin:/usr/bin:/bin', SOUVERAIN_COSIGN: COSIGN, COSIGN_PASSWORD: '', HOME: tmpdir(), ...env },
+    env: {
+      PATH: '/usr/local/bin:/usr/bin:/bin',
+      SOUVERAIN_COSIGN: COSIGN,
+      COSIGN_PASSWORD: '',
+      HOME: tmpdir(),
+      ...env,
+    },
   });
   const txt = (r.stdout.trim() !== '' ? r.stdout : r.stderr).trim().split('\n').pop() ?? '{}';
-  let sortie: Record<string, unknown> = {};
+  let sortie: Record<string, unknown>;
   try {
     sortie = JSON.parse(txt) as Record<string, unknown>;
   } catch {
@@ -72,8 +88,19 @@ export function fabriquer(
   o: { version?: string; sequence?: number; domaines?: string } = {},
 ): Resultat {
   return lancer(outil, 'lot.py', [
-    'fabriquer', '--source', source, '--sortie', sortie, '--version', o.version ?? '2.1.0',
-    '--sequence', String(o.sequence ?? 1), '--domaines', o.domaines ?? 'd1,d2,d3', '--cle-privee', cle,
+    'fabriquer',
+    '--source',
+    source,
+    '--sortie',
+    sortie,
+    '--version',
+    o.version ?? '2.1.0',
+    '--sequence',
+    String(o.sequence ?? 1),
+    '--domaines',
+    o.domaines ?? 'd1,d2,d3',
+    '--cle-privee',
+    cle,
   ]);
 }
 
@@ -112,6 +139,16 @@ export function muter(fichier: string, motif: string, remplacement: string, depu
 
 export function octetAltere(fichier: string): void {
   const b = readFileSync(fichier);
-  b[Math.floor(b.length / 2)] = b[Math.floor(b.length / 2)]! ^ 0x01;
+  const i = Math.floor(b.length / 2);
+  b[i] = def(b[i]) ^ 0x01;
   writeFileSync(fichier, b);
 }
+
+/** Valeur présente ou échec explicite (remplace l'assertion non nulle). */
+export function def<T>(x: T | undefined | null): T {
+  if (x === undefined || x === null) throw new Error('valeur attendue absente');
+  return x;
+}
+
+/** Identité numérique du processus, en texte, pour `docker run --user`. */
+export const utilisateur = (): string => String(process.getuid?.() ?? 0) + ':' + String(process.getgid?.() ?? 0);
