@@ -965,7 +965,8 @@ describe('T2-08 — DAT-10/DAT-11/DAT-12 : envoi présigné → quarantaine → 
     const trop = await fetch(e.fractionne.partie(id, 1, 100), { method: 'PUT', body: PNG(n).slice().buffer }).then(
       async (r) => ({ statut: r.status, corps: await r.text() }),
       (err: unknown) => {
-        const code = String((err as { cause?: { code?: unknown } }).cause?.code ?? '');
+        const brut = (err as { cause?: { code?: string } }).cause?.code;
+        const code = typeof brut === 'string' ? brut : '';
         expect(['EPIPE', 'ECONNRESET'], String(err)).toContain(code);
         return { statut: 0, corps: code };
       },

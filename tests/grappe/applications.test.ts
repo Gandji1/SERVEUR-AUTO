@@ -1133,7 +1133,6 @@ describe('APP-01 — arrêt brutal de l’exécutant : reprise au redémarrage, 
 describe('APP-01 — création de bout en bout par l’API, image tirée du registre interne, en moins de 5 minutes', () => {
   const dockerfileAlpine = `FROM mirror.gcr.io/library/alpine:3.22\nRUN mkdir /www && echo ok > /www/ok && chown -R 65532 /www\nUSER 65532\nCMD ["httpd","-f","-p","8080","-h","/www"]\n`;
   const certs = `/var/lib/rancher/k3s/agent/etc/containerd/certs.d/${REG}`;
-  const reseau = `k3d-${GRAPPE}`;
   const nsPasserelle = `${AGENT}-passerelle`;
   const nsEtranger = `${AGENT}-etranger`;
   const dossiersBase: string[] = [];
