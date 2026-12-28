@@ -303,8 +303,7 @@ export async function planifierExercices(m: MoteurExercices): Promise<BilanExerc
   // Échantillon hebdomadaire.
   const semaine = periodeDe('echantillon_hebdomadaire', t);
   const cible = tailleEchantillon(parc.length, m.fractionEchantillon ?? FRACTION_ECHANTILLON_DEFAUT);
-  let faits = await compte(m.pool, 'echantillon_hebdomadaire', semaine);
-  let reussis = faits.actifs;
+  let reussis = (await compte(m.pool, 'echantillon_hebdomadaire', semaine)).actifs;
   for (const c of parc) {
     if (reussis >= cible) break;
     const sujetCompte = await compte(m.pool, 'echantillon_hebdomadaire', semaine, { sujet: c.sujet });
@@ -318,7 +317,6 @@ export async function planifierExercices(m: MoteurExercices): Promise<BilanExerc
     executes.push(b);
     if (b.etat === 'REUSSI') reussis++;
   }
-  faits = await compte(m.pool, 'echantillon_hebdomadaire', semaine);
 
   // Une application de chaque classe, chaque mois.
   const mois = periodeDe('classe_mensuelle', t);

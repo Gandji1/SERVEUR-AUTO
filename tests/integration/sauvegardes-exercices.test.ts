@@ -222,7 +222,10 @@ describe('TST-22 — exercices automatiques de restauration (BAK-06)', () => {
     horloge = new Date('2026-03-18T09:00:00Z'); // W12
     alertes.length = 0;
     const nouvelle = (
-      await sauvegarder(moteur(), `application:${app['a']}` as Sujet, { declencheur: 'manuelle', auteur: 'essai' })
+      await sauvegarder(moteur(), `application:${app['a'] ?? ''}` as Sujet, {
+        declencheur: 'manuelle',
+        auteur: 'essai',
+      })
     ).id;
     const l = await pool.query<{ cle_depot: string }>(
       'SELECT cle_depot FROM elements_sauvegarde WHERE sauvegarde_id = $1',
@@ -237,7 +240,7 @@ describe('TST-22 — exercices automatiques de restauration (BAK-06)', () => {
     const b = await executerExercice(m, {
       type: 'echantillon_hebdomadaire',
       periode: '2026-W12',
-      sujet: `application:${app['a']}` as Sujet,
+      sujet: `application:${app['a'] ?? ''}` as Sujet,
       sauvegardeId: nouvelle,
     });
     expect(b.etat).toBe('ECHEC');
@@ -258,7 +261,7 @@ describe('TST-22 — exercices automatiques de restauration (BAK-06)', () => {
       const b = await executerExercice(moteur(), {
         type: 'echantillon_hebdomadaire',
         periode: '2026-W12',
-        sujet: `application:${app['b']}` as Sujet,
+        sujet: `application:${app['b'] ?? ''}` as Sujet,
         sauvegardeId: sauv['b'] ?? '',
       });
       expect(b.etat).toBe('ECHEC');
@@ -267,7 +270,7 @@ describe('TST-22 — exercices automatiques de restauration (BAK-06)', () => {
     }
     const ex = await pool.query<{ erreur_code: string }>(
       "SELECT erreur_code FROM exercices_restauration WHERE periode = '2026-W12' AND sujet = $1 AND etat = 'ECHEC'",
-      [`application:${app['b']}`],
+      [`application:${app['b'] ?? ''}`],
     );
     expect(ex.rows[0]?.erreur_code).toBe('RESTORE_NON_CONFORME');
     expect(alertes.filter((a) => /non conforme/.test(a.message)).length).toBe(1);

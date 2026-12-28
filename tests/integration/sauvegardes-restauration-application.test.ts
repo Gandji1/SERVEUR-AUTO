@@ -6,7 +6,6 @@
  * de test. Dépôt du site de sauvegarde en mémoire (Garage hors banc, comme T3-03). Non vérifié ici : Kubernetes Secrets,
  * instantané de volume Longhorn, ZFS.
  */
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -29,14 +28,7 @@ import {
 import { executerLocal, type Executeur } from '../../apps/api/src/domaine/sauvegardes-sources.js';
 import { baseDeTest } from './base.js';
 import { creerApplicationEtat, DepotMemoire, genererCles, SourcesMemoire } from './sauvegardes-banc.js';
-import {
-  demarrerBancRestic,
-  dansConteneur,
-  docker,
-  pause,
-  retirer,
-  type BancRestic,
-} from './sauvegardes-restauration-banc.js';
+import { demarrerBancRestic, docker, pause, retirer, type BancRestic } from './sauvegardes-restauration-banc.js';
 
 const NOM = `h11-app-${String(process.pid)}`;
 const PG = `${NOM}-pg`;

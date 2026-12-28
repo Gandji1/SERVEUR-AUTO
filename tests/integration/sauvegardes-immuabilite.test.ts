@@ -13,7 +13,7 @@ import { demarrerBancRestic, type BancRestic } from './sauvegardes-restauration-
 const RACINE = new URL('../../', import.meta.url).pathname;
 const decode = (o: Uint8Array): string => new TextDecoder().decode(o);
 let banc: BancRestic;
-let quota: BancRestic;
+let banqueQuota: BancRestic | undefined;
 const grappe = (): { utilisateur: string; mdp: string } => ({ utilisateur: 'grappe', mdp: banc.mdpGrappe });
 const instantanes = async (b: BancRestic): Promise<{ id: string; time: string }[]> =>
   JSON.parse(decode(await b.site.executer(['restic', 'snapshots', '--json']))) as { id: string; time: string }[];
@@ -34,7 +34,7 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(() => {
   banc.arreter();
-  quota?.arreter();
+  banqueQuota?.arreter();
 });
 
 describe('TST-21 — dépôt restic en ajout seul (BAK-05)', () => {
@@ -146,7 +146,8 @@ describe('TST-21 — dépôt restic en ajout seul (BAK-05)', () => {
   }, 240_000);
 
   it('BAK-05 TST-21 : remplissage du quota par une grappe compromise : écritures refusées, rien de détruit, restauration intacte', async () => {
-    quota = await demarrerBancRestic(`h11-qta-${String(process.pid)}`, { tailleMax: 2_000_000 });
+    const quota = await demarrerBancRestic(`h11-qta-${String(process.pid)}`, { tailleMax: 2_000_000 });
+    banqueQuota = quota;
     await quota.grappe.executer(['restic', 'init']);
     await quota.grappe.executer(['sh', '-c', 'mkdir -p /donnees/d && echo utile > /donnees/d/u.txt']);
     await quota.grappe.executer(['restic', 'backup', '--quiet', '/donnees/d']);
