@@ -297,7 +297,8 @@ function demarrerSondes(
       `( while [ ! -f /tmp/h14-arret ]; do if wget -q -T 1 -O /dev/null http://${ips[c]}:8080/; then r=ok; else r=ko; fi; ` +
       `echo "$(date +%s%N) $r ${c}"; sleep 0.5; done ) &`,
   ).join(' ');
-  void docker('exec', depuis, 'rm', '-f', '/tmp/h14-arret');
+  // Le fichier d'arrêt d'un tour précédent est retiré AVANT le lancement des boucles (sinon elles s'arrêtent aussitôt).
+  execFileSync('docker', ['exec', depuis, 'rm', '-f', '/tmp/h14-arret']);
   const p = spawn('docker', ['exec', depuis, 'timeout', '1500', 'sh', '-c', `${boucles} wait`]);
   let reste = '';
   p.stdout.on('data', (d: Buffer) => {
@@ -510,6 +511,8 @@ describe('T3-02 — arrêts répétés d’un nœud sous écritures continues (C
         });
       } finally {
         await sondes.arreter();
+        // Un nœud éteint par l'essai est toujours rallumé, même si une attente a échoué (grappe partagée).
+        await docker('start', cible).catch(() => undefined);
       }
       const rtoS = {
         base:
