@@ -32,6 +32,8 @@ import type pg from 'pg';
 import { creerCrochet, verifierDestination, type ConfigCrochets } from '../domaine/crochets.js';
 import { ErreurMetier } from '../domaine/erreurs.js';
 import { restaurer, supprimerSelonRetention, telecharger, type MoteurSauvegardes } from '../domaine/sauvegardes.js';
+import { enregistrerExercicePerteDeSite } from '../domaine/sauvegardes-exercices.js';
+import { restaurerApplication, type SourceVerifiable } from '../domaine/sauvegardes-restauration.js';
 import {
   authentifierJeton,
   creerJeton,
@@ -1683,6 +1685,42 @@ class ControleurSauvegardes {
       : idempotent(this.config, req, operation, corps, (c, x) => travail(x.auteur, c, x.adresse));
   }
 
+  /**
+   * BAK-06 (TST-22) : ENREGISTRE le résultat d'un exercice de perte de site (fait sur machines vierges, hors de l'API) :
+   * site, début, fin, objectif RTO et référence de la preuve signée, tous FOURNIS (aucune valeur par défaut). Compte de la
+   * plateforme de portée GLOBALE seulement (le droit `sauvegarde.restaurer` d'un propriétaire est limité à son organisation).
+   */
+  @Post('exercices/perte-de-site')
+  @Plateforme('sauvegarde.restaurer')
+  async enregistrerPerteDeSite(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    const n = validerCorps('enregistrerExercicePerteDeSite', corps) as {
+      site: string;
+      debut: string;
+      fin: string;
+      rtoSecondes: number;
+      preuve: string;
+      reussi: boolean;
+    };
+    const m = this.moteur();
+    const r = await this.ecrire(req, 'enregistrerExercicePerteDeSite', corps, async (auteur) => ({
+      statut: 200,
+      reponse: await enregistrerExercicePerteDeSite(m, {
+        site: n.site,
+        debut: new Date(n.debut),
+        fin: new Date(n.fin),
+        rtoSecondes: n.rtoSecondes,
+        preuve: n.preuve,
+        reussi: n.reussi,
+        auteur,
+      }),
+    }));
+    return envoyer(rep, r);
+  }
+
   @Get('applications/:applicationId/backups')
   @Exige('sauvegardes:restaurer')
   @Plateforme('sauvegarde.restaurer')
@@ -1708,9 +1746,11 @@ class ControleurSauvegardes {
       debut: Date;
       fin: Date | null;
       retention_jusqu_a: Date | null;
+      validee: boolean;
       elements: { nom: string; nature: string; taille: number; sha: string }[];
     }>(
       `SELECT s.id, s.declencheur, s.reference, s.etat, s.erreur_code, s.debut, s.fin, s.retention_jusqu_a,
+              EXISTS (SELECT 1 FROM exercices_restauration x WHERE x.sauvegarde_id = s.id AND x.etat = 'REUSSI') AS validee,
               coalesce((SELECT json_agg(json_build_object('nom', e.nom, 'nature', e.nature,
                                                           'taille', e.taille_chiffree, 'sha', e.sha256_chiffre) ORDER BY e.nom)
                           FROM elements_sauvegarde e WHERE e.sauvegarde_id = s.id), '[]'::json) AS elements
@@ -1735,6 +1775,8 @@ class ControleurSauvegardes {
         debut: horodatage(l.debut),
         ...(l.fin !== null ? { fin: horodatage(l.fin) } : {}),
         ...(l.retention_jusqu_a !== null ? { retentionJusquA: horodatage(l.retention_jusqu_a) } : {}),
+        // BAK-06 : « validée » = restaurée avec succès par un exercice (même règle que `sauvegardeValidee`).
+        validee: l.validee,
         elements: l.elements.map((e) => ({
           nom: e.nom,
           nature: e.nature,
@@ -1756,12 +1798,43 @@ class ControleurSauvegardes {
     @Body() corps: unknown,
   ): Promise<unknown> {
     const n = validerCorps('restaurerSauvegarde', corps) as {
+      application?: true;
       elements?: string[];
       cible: { lieu: 'origine' } | { lieu: 'isole'; espace: string };
     };
     const application = await this.application(req, id);
     const sauvegarde = await this.sauvegarde(application, sauvegardeId);
     const m = this.moteur();
+    if (n.application === true) {
+      // BAK-03 : application complète (tous les éléments, dans l'ordre, puis contrôle de chacun).
+      if (n.elements !== undefined)
+        throw new ErreurMetier('VALIDATION_FAILED', 422, '« application » et « elements » s’excluent');
+      const r = await this.ecrire(req, 'restaurerSauvegarde', corps, async (auteur) => {
+        const source = await m.sources.pour(`application:${application}`);
+        if (source === undefined || !('verifier' in source))
+          throw new ErreurMetier(
+            'BACKUP_SOURCE_NOT_VERIFIABLE',
+            422,
+            'la restauration d’application complète exige une source contrôlable',
+          );
+        const rapport = await restaurerApplication(m, source as SourceVerifiable, {
+          applicationId: application,
+          sauvegardeId: sauvegarde,
+          cible: n.cible,
+          auteur,
+        });
+        return {
+          statut: 200,
+          reponse: {
+            restaures: rapport.restaures,
+            ignores: rapport.ignores,
+            conforme: rapport.conforme,
+            verifications: rapport.verifications,
+          },
+        };
+      });
+      return envoyer(rep, r);
+    }
     const r = await this.ecrire(req, 'restaurerSauvegarde', corps, async (auteur) => ({
       statut: 200,
       reponse: await restaurer(m, {

@@ -1,0 +1,12 @@
+# BAK-05, E-25 §3 : instantané ZFS HORAIRE du site de sauvegarde. Persistent rattrape une heure manquée (machine
+# éteinte). NON VÉRIFIÉ sur un ZFS réel (ENG-07) ; la planification est contrôlée par systemd-analyze.
+[Unit]
+Description=Instantanés ZFS horaires du site de sauvegarde (BAK-05)
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=zfs-instantanes-creer.service
+
+[Install]
+WantedBy=timers.target

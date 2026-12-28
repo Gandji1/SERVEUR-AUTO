@@ -1,0 +1,11 @@
+# BAK-05, E-25 §3 : purge QUOTIDIENNE du dépôt restic du site, sur l'heure d'ARRIVÉE des instantanés (86 jours).
+[Unit]
+Description=Purge du dépôt restic du site de sauvegarde, 86 jours depuis l'arrivée (BAK-05)
+
+[Timer]
+OnCalendar=*-*-* 03:41:00
+Persistent=true
+Unit=purge-restic.service
+
+[Install]
+WantedBy=timers.target

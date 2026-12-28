@@ -45,6 +45,7 @@ import { isIP } from 'node:net';
  *                              _DESTINATAIRE, _SOURCES (obligatoires), _IDENTITE, _INTERVALLE_S (facultatives) ; détail :
  *                              infra/sauvegardes-env.ts. Absent : service désactivé, routes en 503, suppression d'une
  *                              application refusée (aucune sauvegarde simulée). La migration d'application n'est pas livrée.
+ *                              Exercices de restauration (BAK-06) : lancés avec le service (_EXERCICES_INTERVALLE_S, _SITES, _ECHANTILLON).
  *   Service statique mutualisé (T2-13, APP-03, ADR-20 ; facultatif, tout ou rien, nécessite le moteur) :
  *   SOUVERAIN_STATIQUE_S3, _REGION, _QUARANTAINE, _CLE_QUARANTAINE, _CLAMD, _GARAGE_COMMANDE, _AMONT_WEB,
  *                              _DOMAINE_WEB (détail : infra/statique-env.ts). Absent : un site statique est refusé en 501.
@@ -107,6 +108,7 @@ import { maintenanceDeLEnvironnement } from './infra/maintenance-env.js';
 import { sauvegardesDeLEnvironnement } from './infra/sauvegardes-env.js';
 import { ErreurMetier } from './domaine/erreurs.js';
 import type { PorteDonnees } from './domaine/deploiement.js';
+import { demarrerExercices } from './domaine/sauvegardes-exercices-fond.js';
 import { demarrerSauvegardes } from './domaine/sauvegardes-fond.js';
 import { porteSauvegardes, type MoteurSauvegardes } from './domaine/sauvegardes.js';
 import { registreHttp } from './infra/registre-oci.js';
@@ -879,6 +881,12 @@ export async function demarrer(
     sauvegardes === undefined || sauvegardesConfig === undefined
       ? (): Promise<void> => Promise.resolve()
       : demarrerSauvegardes(sauvegardes, sauvegardesConfig.intervalleMs);
+  // BAK-06 : exercices de restauration (échantillon hebdomadaire, classes mensuelles) et alerte de l'astreinte si un
+  // exercice échoue, est interrompu ou manque ; un tour à la fois, arrêté avec le reste.
+  const arreterExercices =
+    sauvegardes === undefined || sauvegardesConfig === undefined
+      ? (): Promise<void> => Promise.resolve()
+      : demarrerExercices(sauvegardesConfig.creerExercices(sauvegardes), sauvegardesConfig.exercicesIntervalleMs);
   const arreterPublieur = demarrerPublieur(
     pool,
     valkey,
@@ -925,6 +933,7 @@ export async function demarrer(
       await arreterExecutant();
       await arreterSuspensions();
       await arreterConsommation();
+      await arreterExercices();
       await arreterSauvegardes();
       await arreterPublieur();
       await arreterDns();

@@ -1,0 +1,16 @@
+# BAK-05, E-25 §3 : purge du dépôt restic, EXÉCUTÉE UNIQUEMENT sur le site de sauvegarde (jamais depuis la grappe), sur
+# l'heure d'arrivée des instantanés (rétention de 86 jours : décision E-25, T3-03 réserve 3). Le dépôt local et les
+# variables RESTIC_* viennent de /etc/souverain/sauvegarde-site.env (SOUVERAIN_RESTIC_DEPOT) : absent = échec, jamais de
+# dépôt par défaut. Le dernier instantané reçu de chaque flux n'est jamais retiré (purge_restic.py).
+[Unit]
+Description=Purge du dépôt restic du site de sauvegarde, 86 jours depuis l'arrivée (BAK-05)
+
+[Service]
+Type=oneshot
+User=sauv-purge
+EnvironmentFile=/etc/souverain/sauvegarde-site.env
+ExecStart=/usr/bin/python3 -I /usr/local/lib/souverain/backup/purge_restic.py --depot ${SOUVERAIN_RESTIC_DEPOT} --retention-jours 86
+TimeoutStartSec=1800
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes

@@ -1,0 +1,11 @@
+# BAK-05, E-25 §3 : purge QUOTIDIENNE des instantanés ZFS de plus de 35 jours (hold levé seulement après 35 j).
+[Unit]
+Description=Purge des instantanés ZFS de plus de 35 jours (BAK-05)
+
+[Timer]
+OnCalendar=*-*-* 03:17:00
+Persistent=true
+Unit=zfs-instantanes-purger.service
+
+[Install]
+WantedBy=timers.target
