@@ -439,17 +439,18 @@ export async function enregistrerExercicePerteDeSite(
   const reussi = o.reussi && tenu;
   const periode = periodeDe('perte_de_site', o.debut);
   const sujet = `site:${o.site}`;
+  // Les droits de l'API n'autorisent que l'ouverture (EN_COURS) puis la clôture : même chemin que les exercices automatiques.
   const r = await m.pool.query<{ id: string }>(
-    `INSERT INTO exercices_restauration (type, periode, sujet, auteur, debut, fin, etat, erreur_code, resultat)
-     VALUES ('perte_de_site', $1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+    `INSERT INTO exercices_restauration (type, periode, sujet, auteur, debut) VALUES ('perte_de_site', $1, $2, $3, $4) RETURNING id`,
+    [periode, sujet, o.auteur, o.debut],
+  );
+  await m.pool.query(
+    "UPDATE exercices_restauration SET etat = $2, erreur_code = $3, fin = $4, resultat = $5 WHERE id = $1 AND etat = 'EN_COURS'",
     [
-      periode,
-      sujet,
-      o.auteur,
-      o.debut,
-      o.fin,
+      r.rows[0]?.id ?? '',
       reussi ? 'REUSSI' : 'ECHEC',
       reussi ? null : tenu ? 'EXERCICE_NON_REUSSI' : 'RTO_DEPASSE',
+      o.fin,
       JSON.stringify({ duree_secondes: duree, rto_secondes: o.rtoSecondes, rto_tenu: tenu, preuve: o.preuve }),
     ],
   );
