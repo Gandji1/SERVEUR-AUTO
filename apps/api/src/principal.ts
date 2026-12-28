@@ -39,8 +39,11 @@ import { isIP } from 'node:net';
  *   SOUVERAIN_MODELE_ESPACE    infra/platform/admission/espace-locataire.yaml
  *   SOUVERAIN_QUOTAS_DEFAUT    JSON {memoireOctets, processeurMillicoeurs, disqueOctets} des organisations sans quotas
  *   SOUVERAIN_BANC_SANS_GVISOR « oui » : nœuds sans gVisor (dev seulement)
- *   L'API Kubernetes est celle de la grappe (compte de service du pod) ; aucun service de données (PorteDonnees) ni
- *   magasin d'archives n'est branché : suppression et migration restent refusées, l'archive ZIP reste fermée.
+ *   L'API Kubernetes est celle de la grappe (compte de service du pod) ; aucun service de données (PorteDonnees)
+ *   n'est branché : suppression et migration restent refusées.
+ *   Service statique mutualisé (T2-13, APP-03, ADR-20 ; facultatif, tout ou rien, nécessite le moteur) :
+ *   SOUVERAIN_STATIQUE_S3, _REGION, _QUARANTAINE, _CLE_QUARANTAINE, _CLAMD, _GARAGE_COMMANDE, _AMONT_WEB,
+ *                              _DOMAINE_WEB (détail : infra/statique-env.ts). Absent : un site statique est refusé en 501.
  *   Consommation par locataire (ADM-09) et convergence des suspensions (ADM-08) :
  *   SOUVERAIN_CONSOMMATION_JOURNAL  dossier du journal d'accès des passerelles (lu par ce processus) : mesure du
  *                              trafic ; obligatoire en prod (échec fermé : sans lui, le trafic ne serait pas mesuré)
@@ -84,6 +87,7 @@ import { politiqueSortie } from './http/sortie.js';
 import { executantsNoeuds, reconcilierNoeuds, SIGNAL_S, type PorteGrappe } from './domaine/noeuds.js';
 import { grappeKubernetes } from './infra/grappe-k8s.js';
 import { espacesKubernetes } from './infra/espaces-k8s.js';
+import { statiqueDeLEnvironnement } from './infra/statique-env.js';
 import { registreHttp } from './infra/registre-oci.js';
 import { executantsApplications, nomsHebergesParApplication, type Moteur } from './domaine/applications.js';
 import { analyseOsvHorsLigne, sbomSyft } from './domaine/construction.js';
@@ -137,7 +141,11 @@ export function moteurDeLEnvironnement(
   dossierServiceAccount = '/var/run/secrets/kubernetes.io/serviceaccount',
 ): Moteur | undefined {
   const registreInterne = env['SOUVERAIN_REGISTRE_INTERNE'];
+  // T2-13 : service statique mutualisé ; absent, un site statique est refusé en 501 ; à moitié posé, démarrage refusé.
+  const statique = statiqueDeLEnvironnement(env);
   if (registreInterne === undefined || registreInterne === '') {
+    if (statique !== undefined)
+      throw new Error('SOUVERAIN_STATIQUE_* posées sans SOUVERAIN_REGISTRE_INTERNE : moteur de déploiement requis');
     if (profil === 'prod')
       throw new Error('profil prod refusé : SOUVERAIN_REGISTRE_INTERNE requise (moteur de déploiement, T2-11)');
     return undefined;
@@ -182,6 +190,7 @@ export function moteurDeLEnvironnement(
     quotas,
     modeleEspace: lireModeleEspace(exiger(env, 'SOUVERAIN_MODELE_ESPACE')),
     options: sansGvisor ? { bancSansGvisor: true } : {},
+    ...(statique !== undefined ? { statique: statique.statique, archives: statique.archives } : {}),
   };
 }
 
@@ -578,6 +587,8 @@ export interface Intervalles {
 export async function demarrer(
   env: Env,
   intervalles: Intervalles = { surveillanceMs: 60_000, alertesMs: 5_000 },
+  /** Dossier du compte de service du pod (ca.crt, token) ; l'emplacement standard par défaut, un essai en désigne un autre. */
+  dossierServiceAccount?: string,
 ): Promise<{ fermer: () => Promise<void>; adresse: string }> {
   const brut = env['SOUVERAIN_PROFIL'] ?? 'prod';
   if (brut !== 'dev' && brut !== 'prod') throw new Error('SOUVERAIN_PROFIL : dev ou prod');
@@ -615,11 +626,11 @@ export async function demarrer(
   const [hoteProxy, portProxy] = proxy?.split(':') ?? [];
   const grappe = grappeDeLEnvironnement(env);
   const clesConfiguration = clesConfigurationDeLEnvironnement(env, profil);
-  const moteur = moteurDeLEnvironnement(env, profil, pool);
+  const moteur = moteurDeLEnvironnement(env, profil, pool, dossierServiceAccount);
   // T2-08 : routes de médias (stockage Garage, clamd) ; absentes, elles répondent 503 ; la purge démarre avec le serveur.
   const medias = mediasDeLEnvironnement(env, pool);
   // ADM-09 : lue (et refusée si incomplète en prod) avant de démarrer quoi que ce soit.
-  const consommation = consommationDeLEnvironnement(env, profil, pool);
+  const consommation = consommationDeLEnvironnement(env, profil, pool, dossierServiceAccount);
   const chainePubliee = chainePublieeDeLEnvironnement(env);
   const config: ConfigApi = {
     profil,
