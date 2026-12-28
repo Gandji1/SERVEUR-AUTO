@@ -62,6 +62,9 @@ import { isIP } from 'node:net';
  *                              entre démarrages et ordre : tables delestage_* (exploitation). Sans adresse, ou sans configuration
  *                              valide en base : la boucle ne démarre pas (écrit au journal). Aucun exécutant d'arrêt/reprise livré :
  *                              les gestes échouent fermés et sont alertés (non vérifié, ENG-07).
+ *   Autonomie (T3-06, OBS-11 ; facultatif) : SOUVERAIN_AUTONOMIE_MESURES (chemin absolu du fichier texte Prometheus écrit à partir du
+ *                              journal d'audit : dernière intervention humaine, actions automatiques, changements) et
+ *                              SOUVERAIN_AUTONOMIE_INTERVALLE_S (60 s par défaut). Absent : aucun export.
  *   Consommation par locataire (ADM-09) et convergence des suspensions (ADM-08) :
  *   SOUVERAIN_CONSOMMATION_JOURNAL  dossier du journal d'accès des passerelles (lu par ce processus) : mesure du
  *                              trafic ; obligatoire en prod (échec fermé : sans lui, le trafic ne serait pas mesuré)
@@ -118,6 +121,8 @@ import { sauvegardesDeLEnvironnement } from './infra/sauvegardes-env.js';
 import { ErreurMetier } from './domaine/erreurs.js';
 import type { PorteDonnees } from './domaine/deploiement.js';
 import { demarrerMinuterieBornee } from './domaine/minuterie-bornee.js';
+import { ecrireMesuresAudit } from './outils/exporter-autonomie.js';
+import { autonomieDeLEnvironnement } from './infra/autonomie-env.js';
 import { demarrerDelestage } from './domaine/delestage-fond.js';
 import { delestageDeLEnvironnement } from './infra/delestage-env.js';
 import { lireChargePrometheus } from './infra/delestage-prometheus.js';
@@ -652,6 +657,8 @@ export async function demarrer(
   const gardeMaintenance = maintenanceDeLEnvironnement(env);
   // T3-10 : suivi de la remédiation (refuse une variable d'exécutants réels : aucun n'est livré).
   const remediation = remediationDeLEnvironnement(env);
+  // T3-06 : export des mesures d'autonomie, lu (et refusé si invalide) avant de démarrer quoi que ce soit.
+  const autonomie = autonomieDeLEnvironnement(env);
   const proprietaire = creerPool(exiger(env, 'SOUVERAIN_PG_MIGRATION'), { max: 1 });
   try {
     await migrer(proprietaire, fileURLToPath(new URL('../migrations', import.meta.url)));
@@ -929,6 +936,19 @@ export async function demarrer(
       intervalleMs: delestage.config.intervalleMs,
       journal: (niveau, message, champs) => config.journal?.(niveau, message, champs),
     });
+  // OBS-11 (T3-06) : le journal d'audit est exporté périodiquement vers le fichier du collecteur de fichiers texte.
+  const arreterAutonomie =
+    autonomie === undefined
+      ? (): Promise<void> => Promise.resolve()
+      : demarrerMinuterieBornee(
+          () => ecrireMesuresAudit(pool, autonomie.chemin),
+          autonomie.intervalleMs,
+          (e: unknown) => {
+            config.journal?.('alerte', 'export des mesures d’autonomie en échec (OBS-11)', {
+              nom: e instanceof Error ? e.name : '',
+            });
+          },
+        );
   const arreterPublieur = demarrerPublieur(
     pool,
     valkey,
@@ -978,6 +998,7 @@ export async function demarrer(
       await arreterExercices();
       await arreterRemediation();
       await arreterDelestage();
+      await arreterAutonomie();
       await arreterSauvegardes();
       await arreterPublieur();
       await arreterDns();
