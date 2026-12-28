@@ -97,6 +97,7 @@ beforeAll(async () => {
     if (!inotify) throw e;
     throw new Error(
       'NON VÉRIFIÉ : limite fs.inotify de l’hôte, grappe privée à 3 serveurs impossible (échec, jamais un succès)',
+      { cause: e },
     );
   }
 }, 600_000);
