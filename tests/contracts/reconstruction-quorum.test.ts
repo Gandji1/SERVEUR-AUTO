@@ -122,7 +122,7 @@ describe('INV-04, CLU-22 : garde d’intégrité avant écriture', () => {
       'EMPREINTE_CONFIRMEE_DIFFERENTE',
     ],
   ] as const)('INV-04 : %s refuse l’écriture', (_n, defaut, motif) => {
-    const v = evaluerIntegrite({ ...sain, ...defaut } as ConstatIntegrite, SANS);
+    const v = evaluerIntegrite({ ...sain, ...defaut }, SANS);
     expect(v.ok).toBe(false);
     expect(v.motifs).toEqual([motif]);
   });

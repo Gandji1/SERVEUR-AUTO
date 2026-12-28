@@ -59,7 +59,7 @@ const depot = new DepotMemoire();
 const sources = new SourcesMemoire();
 let pool: pg.Pool;
 let proprietaire: pg.Pool;
-let fermer: () => Promise<void>;
+let fermer: () => Promise<void> = () => Promise.resolve();
 let nomBase = '';
 let url = '';
 let urlApp = '';
@@ -87,7 +87,7 @@ async function ecrire(n: number, tag: string): Promise<void> {
 
 /** Une base du plan de contrôle neuve, avec des écritures confirmées scellées ; sources et ancre rebranchées dessus. */
 async function nouveauPlan(): Promise<void> {
-  if (fermer !== undefined) await fermer().catch(() => undefined);
+  await fermer().catch(() => undefined);
   ({ pool, proprietaire, fermer, nom: nomBase, url, urlApp } = await baseDeTest());
   sources.parSujet.set('plateforme:controle', sourcePostgresqlVerifiable(pgExec, [nomBase]));
   await proprietaire.query('CREATE TABLE essai_registre (id int PRIMARY KEY, v text)');
@@ -360,7 +360,7 @@ describe('INV-04 : la base tient elle-même la garde d’écriture', () => {
             tete.rang === 0 ? Buffer.from([0]) : Buffer.from(tete.empreinte, 'hex'),
           ])
           .then((r) => r.rows[0]?.e)
-          .catch((e: { code?: string }) => e.code);
+          .catch((e: unknown) => (e as { code?: string }).code);
         expect(sql, `${etat} + ${ev}`).toBe(attendu.ok ? attendu.etat : '55000');
       }
   });

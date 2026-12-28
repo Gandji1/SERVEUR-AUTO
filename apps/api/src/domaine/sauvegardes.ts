@@ -47,7 +47,8 @@ export const ETATS_SAUVEGARDES = [
   'RETOUR_ARRIERE',
 ] as const;
 
-export type Sujet = `application:${string}` | 'plateforme:supervision' | 'plateforme:registre-images' | 'plateforme:controle';
+export type Sujet =
+  `application:${string}` | 'plateforme:supervision' | 'plateforme:registre-images' | 'plateforme:controle';
 export type NatureElement =
   | 'base-logique'
   | 'base-physique'
