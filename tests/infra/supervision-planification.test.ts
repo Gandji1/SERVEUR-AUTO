@@ -16,9 +16,9 @@ const SUP = join(R, 'infra/supervision');
 /** Exécution asynchrone : le faux Prometheus tourne dans ce processus et doit pouvoir répondre. */
 const lancer = (env: Record<string, string>): Promise<{ status: number; stderr: string }> =>
   new Promise((ok) => {
-    execFile(join(SUP, 'rapport-mensuel.sh'), [], { encoding: 'utf8', env }, (e, _sortie, stderr) =>
-      ok({ status: e === null ? 0 : typeof e.code === 'number' ? e.code : -1, stderr }),
-    );
+    execFile(join(SUP, 'rapport-mensuel.sh'), [], { encoding: 'utf8', env }, (e, _sortie, stderr) => {
+      ok({ status: e === null ? 0 : typeof e.code === 'number' ? e.code : -1, stderr });
+    });
   });
 
 const timer = readFileSync(join(SUP, 'systemd/rapport-mensuel.timer'), 'utf8');
@@ -141,13 +141,12 @@ describe('OBS-05 — planification mensuelle du rapport de disponibilité', () =
 
   it('OBS-05 : sans adresse de Prometheus ou sans dossier, la tâche refuse de démarrer (aucune valeur inventée)', async () => {
     for (const manquante of ['SOUVERAIN_PROMETHEUS_URL', 'SOUVERAIN_RAPPORTS_DIR']) {
-      const env: Record<string, string> = {
+      const complet: Record<string, string> = {
         PATH: process.env['PATH'] ?? '',
         SOUVERAIN_PROMETHEUS_URL: urlProm,
         SOUVERAIN_RAPPORTS_DIR: dossier,
       };
-      delete env[manquante];
-      const r = await lancer(env);
+      const r = await lancer(Object.fromEntries(Object.entries(complet).filter(([k]) => k !== manquante)));
       expect(r.status, manquante).not.toBe(0);
       expect(r.stderr).toContain(manquante);
     }
