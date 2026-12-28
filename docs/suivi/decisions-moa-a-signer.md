@@ -55,6 +55,22 @@ Ordre de lecture : d'abord ce qui bloque un « fait » logiciel, ensuite les val
 | D11 | Cache partagé : instance dédiée ou `noeviction` ; 256 Mo / `allkeys-lru`. |
 | D12 | Délais de la charte JUR-01 (signature du MOA requise). |
 
+## F. Décisions ajoutées par les lots T3-02, T3-06, T3-07, T3-09, T3-10, T3-11, T3-12 (colonnes « Décision » et « Approuvé par » vides)
+| # | Sujet | Décision | Approuvé par |
+|---|---|---|---|
+| F1 | CLU-12 : RTO de la classe Or ≤ 30 s. Mesuré 40–48 s pour la base. Soit une ADR (seuil), soit une détection de nœud plus serrée (faux positifs). L'essai reste ROUGE tant que non tranché. | | |
+| F2 | Valeurs de tolérance par classe posées par l'admission (E-34). | | |
+| F3 | Opérateur CloudNativePG en 1 réplique : point unique pour la bascule (deux répliques ou anti-affinité). | | |
+| F4 | OBS-10 : bascule automatique vers la liaison de secours, ni implémentée ni testée. | | |
+| F5 | E-05 : le cordon est refusé pendant les 60 min de démarrage à froid alors que E-05 dit qu'il n'est jamais gelé. | | |
+| F6 | T3-09 : double approbation du lancement de la reconstruction ; période de sauvegarde de `plateforme:controle` ; période d'ancrage de l'audit ; signature du manifeste ; RPO etcd 6 h. | | |
+| F7 | T3-09 : activation par défaut de la garde de reconstruction en production (aujourd'hui opt-in : `SOUVERAIN_QUORUM_GARDE`). | | |
+| F8 | T3-11 : contenu et format du lot de reconstruction ; clé de signature ; parts de Shamir. | | |
+| F9 | T3-12 : silence de source de temps 5 min ; marge de renouvellement des certificats 24 h ; tolérance 10 min ; période du tour d'horloge 60 s ; `exp` des JWT jugé sur l'horloge du système. | | |
+| F10 | T3-07 : seuils 40/20, hystérésis, délai de démarrage étalé, ordre d'arrêt de production (valeurs sans source). | | |
+| F11 | Droit de lecture de `/remediations` ; authentification du scrape Prometheus. | | |
+| F12 | `fs.inotify.max_user_instances` de l'hôte d'essai : relever, ou autoriser l'essai de T3-01 sur la grappe partagée (bloque aussi `tests/grappe/quorum.test.ts`). | | |
+
 ## E. Ce qui ne se ferme pas par du logiciel (matériel ou durée réelle)
 Essai sous charge sur grappe réelle (T3-01, nécessite une seconde grappe : limite `fs.inotify.max_user_instances` de l'hôte d'essai), ZFS réel et site de sauvegarde physique, modems GSM, onduleurs et capteurs, groupe électrogène, effacement cryptographique réel, 72 h et 30 jours d'essai, liaison d'opérateur réelle, Garage réel sur trois machines, MariaDB Galera sur trois machines.
 Ces points restent « non vérifié » ; leurs dispositions logicielles (règles, guides, essais prêts) sont livrées.
