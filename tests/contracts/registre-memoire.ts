@@ -144,13 +144,16 @@ export function registreMemoire(plafondLocataire = Number.MAX_SAFE_INTEGER): Reg
               l.aPublierDepuis.getTime() <= avant.getTime() &&
               (l.prochainEssai === null || l.prochainEssai.getTime() <= maintenant.getTime()),
           )
-          .sort((x, y) => x.tentatives - y.tentatives || x.aPublierDepuis!.getTime() - y.aPublierDepuis!.getTime())
+          .sort(
+            (x, y) =>
+              x.tentatives - y.tentatives || (x.aPublierDepuis?.getTime() ?? 0) - (y.aPublierDepuis?.getTime() ?? 0),
+          )
           .slice(0, limite),
       );
     },
     signalerEchecPublication(id: string, maintenant: Date): Promise<void> {
       const l = lignes.get(id);
-      if (l?.aPublierDepuis != null) {
+      if (l?.aPublierDepuis !== null && l?.aPublierDepuis !== undefined) {
         const t = l.tentatives + 1;
         const minutes =
           t <= ESSAIS_SANS_REPORT ? 0 : Math.min(2 ** Math.min(t - ESSAIS_SANS_REPORT, 12), REPORT_MAX_MINUTES);

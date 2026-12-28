@@ -88,7 +88,12 @@ const autreProcessus = (r: RegistreUsage): RegistreUsage =>
 const suspendre = (s: Depot, cle: string, rempli: number) => {
   let liberer: () => void = () => undefined;
   const porte = new Promise<void>((ok) => (liberer = ok));
-  const etat = { atteint: false, liberer: () => liberer() };
+  const etat = {
+    atteint: false,
+    liberer: () => {
+      liberer();
+    },
+  };
   s.avantDeposer = async (c, o) => {
     if (c === cle && o[9] === rempli) {
       etat.atteint = true;
@@ -448,6 +453,8 @@ describe('INV-04, DAT-12 — sur PostgreSQL réel : connexion coupée par la bas
       const e = await preparer(registre, t, q, 'm/k.png', 50 + i);
       rempli.set(e.reservation, 50 + i);
       promotions.push(promo(registre, t, e.reservation, q, s));
+      // Confirmations espacées : des confirmations simultanées de la même clé échouent en 40001 (sérialisable), sans rapport ici.
+      await attendre(async () => (await registre.lire(e.reservation))?.etat === 'CONFIRMEE');
     }
     await pause(500);
     const sonde = await Promise.race([

@@ -613,8 +613,7 @@ class RegistreUsagePgDelegue implements RegistreUsage {
   publierSousVerrou: RegistreUsage['publierSousVerrou'] = (...a) => this.r.publierSousVerrou(...a);
   marquerPubliee: RegistreUsage['marquerPubliee'] = (...a) => this.r.marquerPubliee(...a);
   publicationsEnAttente: RegistreUsage['publicationsEnAttente'] = (...a) => this.r.publicationsEnAttente(...a);
-  signalerEchecPublication: RegistreUsage['signalerEchecPublication'] = (...a) =>
-    this.r.signalerEchecPublication(...a);
+  signalerEchecPublication: RegistreUsage['signalerEchecPublication'] = (...a) => this.r.signalerEchecPublication(...a);
   autrePublicationEnCours: RegistreUsage['autrePublicationEnCours'] = (...a) => this.r.autrePublicationEnCours(...a);
 }
 

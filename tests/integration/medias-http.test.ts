@@ -76,6 +76,7 @@ const medias: ConfigMedias = {
   plafonds: { application: 100_000, locataire: 100_000 },
   fichierOctets: 50_000,
   purgeMs: 100,
+  attentePublicationMs: 400,
 };
 
 beforeAll(async () => {
@@ -370,6 +371,56 @@ describe('DAT-10, DAT-11, DAT-12 — routes HTTP des médias (serveur réel)', (
     const r = await lireBrut(l.jeton, `/api/v1/applications/${a.id}/media?cle=media/reconcilie.png`);
     expect(r.statut, 'le tour de fond n’a pas rendu l’objet servi').toBe(200);
     expect(r.corps[9]).toBe(8);
+    expect([...d.servi.m.keys()].filter((k) => k.startsWith('_publication/'))).toEqual([]);
+  });
+
+  it('DAT-12 (R3) : une promotion qui attend plus longtemps que la borne la publication précédente de la même clé répond 503 PUBLICATION_BUSY avec Retry-After (jamais une erreur brute de la base) ; la confirmation subsiste et le rejeu rend 200', async () => {
+    const l = await b.locataire();
+    const a = await creerApplication(b, l);
+    const d = depotsDe(a.technique);
+    const reserver = async (rempli: number) => {
+      const e = await envoyer(l, a.id, { cle: 'media/occupee.png', type: 'image/png', taille: 1000 });
+      expect(e.statut, JSON.stringify(e.corps)).toBe(201);
+      const id = String(e.corps['reservation']);
+      d.quarantaine.m.set(`q/${id}`, PNG(1000, rempli));
+      return id;
+    };
+    const promouvoirRoute = (id: string) =>
+      requete(b.serveur, 'POST', `/api/v1/applications/${a.id}/media/uploads/${id}/actions/promouvoir`, {
+        jeton: l.jeton,
+      });
+    const premiere = await reserver(2);
+    const seconde = await reserver(3);
+    const deposer = d.servi.deposer.bind(d.servi);
+    let liberer: () => void = () => undefined;
+    const porte = new Promise<void>((ok) => (liberer = ok));
+    const etat = { atteint: false };
+    d.servi.deposer = async (c, o, t) => {
+      if (c === 'media/occupee.png' && o[9] === 2) {
+        etat.atteint = true;
+        await porte;
+      }
+      await deposer(c, o, t);
+    };
+    try {
+      const p1 = promouvoirRoute(premiere);
+      for (let i = 0; i < 100 && !etat.atteint; i++) await new Promise((ok) => setTimeout(ok, 20));
+      expect(etat.atteint).toBe(true);
+      const p2 = await promouvoirRoute(seconde);
+      expect(p2.statut, JSON.stringify(p2.corps)).toBe(503);
+      expect(p2.corps['code']).toBe('PUBLICATION_BUSY');
+      expect(p2.entetes['retry-after']).toBe('5');
+      liberer();
+      expect((await p1).statut).toBe(200);
+    } finally {
+      d.servi.deposer = deposer;
+      liberer();
+    }
+    const rejeu = await promouvoirRoute(seconde);
+    expect(rejeu.statut, JSON.stringify(rejeu.corps)).toBe(200);
+    const r = await lireBrut(l.jeton, `/api/v1/applications/${a.id}/media?cle=media/occupee.png`);
+    expect(r.statut).toBe(200);
+    expect(r.corps[9], 'la clé servie n’est pas la dernière confirmée').toBe(3);
     expect([...d.servi.m.keys()].filter((k) => k.startsWith('_publication/'))).toEqual([]);
   });
 

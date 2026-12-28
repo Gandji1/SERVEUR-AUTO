@@ -63,6 +63,7 @@ T2-15 (ADM-08, ADM-09), valeurs posées sans source, à fixer ou valider par le 
 défaut) ; période de collecte de la consommation (300 s par défaut, bornes 5 s à 24 h) ; délai de grâce de fin de fenêtre du trafic (5 s) ;
 plafond d'un export (20 000 mesures, 366 jours) ; rattachement d'une mesure à l'intervalle ]début, fin] par la fin de sa période (granularité de
 facturation FIN-02, T5-06) ; trafic d'un site hors passerelle, volumes persistants et bases : non mesurés.
+T2-08 (g4, publication DAT-12/INV-04), valeurs posées sans source, à valider par le MOA : attente maximale de la publication précédente d'une même clé (20 s, au-dessous du délai de 30 s d'un PUT) ; reprise espacée des publications en échec (3 essais à chaque tour, puis 2^n minutes jusqu'à 6 h) ; une publication `_publication/<id>` de la courante est retenue tant qu'une publication plus ancienne de la même clé reste à achever (surcoût de stockage temporaire, jamais permanent). Limite connue : le garde-fou entre processus (autre réplique) repose sur la vérification après écriture, pas sur une exclusion.
 
 ## Procédure d'intégration
 EDMOND pousse `edmond/<ticket>` avec rapport en tête du dernier message de commit. Le PRINCIPAL fusionne, rejoue portes
