@@ -401,3 +401,43 @@ export async function demarrerAFroid(pool: pg.Pool, p: PortesDemarrage, o: Optio
     actionManuelleRequise: echec || unitesEnEchec,
   };
 }
+
+export interface ResumeCycle {
+  readonly id: string;
+  readonly region: string;
+  readonly etat: 'EN_COURS' | 'TERMINE' | 'ECHEC';
+  readonly debut: string | null;
+  readonly fin: string | null;
+  readonly verdict: VerdictCibles | { interrompu: true } | null;
+  readonly etapes: readonly { etape: string; unite: string; resultat: string; tentatives: number }[];
+}
+
+/** Lecture seule du dernier cycle d'une région (panneau, GET à câbler) : état, verdict d'AUT-07 et trace par étape. */
+export async function lireDernierCycle(pool: pg.Pool, region: string): Promise<ResumeCycle | null> {
+  const c = await pool.query<{
+    id: string;
+    region: string;
+    etat: ResumeCycle['etat'];
+    debut: Date | null;
+    fin: Date | null;
+    verdict: ResumeCycle['verdict'];
+  }>(
+    'SELECT id, region, etat, debut, fin, verdict FROM demarrage_froid_cycles WHERE region = $1 ORDER BY ouvert_le DESC, id DESC LIMIT 1',
+    [region],
+  );
+  const l = c.rows[0];
+  if (l === undefined) return null;
+  const t = await pool.query<{ etape: string; unite: string; resultat: string; tentatives: number }>(
+    'SELECT etape, unite, resultat, tentatives FROM demarrage_froid_traces WHERE cycle = $1 ORDER BY demarre_le NULLS LAST, etape, unite',
+    [l.id],
+  );
+  return {
+    id: l.id,
+    region: l.region,
+    etat: l.etat,
+    debut: l.debut?.toISOString() ?? null,
+    fin: l.fin?.toISOString() ?? null,
+    verdict: l.verdict,
+    etapes: t.rows,
+  };
+}

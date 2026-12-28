@@ -21,7 +21,7 @@
  * Tours : SOUVERAIN_TOURS (2 par défaut).
  */
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { parse } from 'yaml';
@@ -433,11 +433,13 @@ describe(`AUT-07 CLU-20 TST-32 — coupure totale répétée (${String(TOURS)} t
       // Ordre des étapes dans les appels aux actionneurs (journal du test, horodaté).
       const ordreEtapes = t.appels.filter((a) => a.appel.startsWith('demarrer:')).map((a) => a.appel.slice(9));
       expect(ordreEtapes).toEqual(ordreTopologique(GRAPHE_K3D.noeuds));
-      console.info(
+      const ligne =
         `tour ${String(i)} : coupure → tout en service en ${(t.duree / 1000).toFixed(0)} s (dont ${String(ENERGIE_ABSENTE_S)} s d'énergie absente simulée) ; ` +
-          `plan de contrôle à ${((b.verdict?.planDeControleMs ?? 0) / 1000).toFixed(0)} s du chronomètre ; ` +
-          `étalement ${String(DELAI_S)} s ; ${String(confirmees.length)} écritures confirmées relues`,
-      );
+        `plan de contrôle à ${((b.verdict?.planDeControleMs ?? 0) / 1000).toFixed(0)} s du chronomètre ; ` +
+        `étalement ${String(DELAI_S)} s ; ${String(confirmees.length)} écritures confirmées relues\n`;
+      // Mesures : lisibles même quand l'essai réussit (la sortie standard de vitest n'est pas conservée).
+      const sortie = process.env['SOUVERAIN_MESURES'];
+      if (sortie !== undefined) appendFileSync(sortie, ligne);
     }, 1_500_000);
   }
 

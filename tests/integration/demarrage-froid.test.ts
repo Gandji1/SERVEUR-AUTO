@@ -17,6 +17,7 @@ import {
   DELAI_SONDE_MS,
   PAS_MS,
   demarrerAFroid,
+  lireDernierCycle,
   ordreTopologique,
   verdictCibles,
   type BilanDemarrage,
@@ -263,6 +264,35 @@ describe('AUT-02 CLU-20 — le démarrage suit le graphe : une étape après ses
     expect((relance?.t ?? 0) - (demarre?.t ?? 0)).toBeGreaterThanOrEqual(DELAI_SONDE_MS);
     expect(b.etapes['etcd']).toBe('en_service');
     expect(b.actionManuelleRequise).toBe(false);
+  });
+});
+
+describe('AUT-07 — lecture du dernier cycle', () => {
+  it('AUT-07 : le dernier cycle d’une région rend son état, son verdict et sa trace ; une région sans cycle rend null', async () => {
+    const b = await lancer(monde());
+    const reg = (
+      await proprietaire.query<{ region: string }>('SELECT region FROM demarrage_froid_cycles WHERE id = $1', [b.cycle])
+    ).rows[0]?.region as string;
+    const c = await lireDernierCycle(pool, reg);
+    expect(c?.etat).toBe('TERMINE');
+    expect(c?.debut).toBe(new Date(T_DEPART).toISOString());
+    expect(c?.etapes.filter((e) => e.unite === '' && e.etape !== 'alimenter')).toHaveLength(21);
+    expect((c?.verdict as { ok?: boolean } | null)?.ok).toBe(true);
+    expect(await lireDernierCycle(pool, 'region-sans-cycle')).toBeNull();
+  });
+
+  it('AUT-07 : un cycle laissé ouvert par un arrêt brutal est clos en échec (interrompu) à la reprise ; un seul cycle ouvert par région', async () => {
+    const r = 'region-interrompue';
+    await proprietaire.query('INSERT INTO demarrage_froid_cycles (region) VALUES ($1)', [r]);
+    await expect(proprietaire.query('INSERT INTO demarrage_froid_cycles (region) VALUES ($1)', [r])).rejects.toThrow(
+      /unique/,
+    );
+    await demarrerAFroid(pool, ports(monde()), { region: r, auteur: 'systeme:demarrage', graphe, emettre });
+    const c = await proprietaire.query<{ etat: string }>(
+      'SELECT etat FROM demarrage_froid_cycles WHERE region = $1 ORDER BY ouvert_le',
+      [r],
+    );
+    expect(c.rows.map((l) => l.etat)).toEqual(['ECHEC', 'TERMINE']);
   });
 });
 

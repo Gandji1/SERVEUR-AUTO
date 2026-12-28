@@ -58,6 +58,31 @@ mutation M19-pin-nue-fermee "$DV" "p.t === undefined
       ? Number.POSITIVE_INFINITY" "${TESTS_DV[@]}"
 mutation M20-repli-non-renouvele "$DV" "UPDATE deverrouillage_repli SET renouvele_le = now() WHERE noeud = \$1 AND renouvele_le IS NULL" "SELECT 1 WHERE \$1::text IS NULL" "${TESTS_DV[@]}"
 
+# Mutations rejouées sur la grappe k3d partagée (lentes : ~4 min chacune, sous flock) : GRAPPE=1 bash infra/demarrage/mutations.sh
+if [[ "${GRAPPE:-0}" == "1" ]]; then
+  mutation_grappe() {
+    local id="$1" f="$2" ancien="$3" nouveau="$4"
+    [[ -n "$filtre" && "$id" != *"$filtre"* ]] && return 0
+    cp "$f" "$f.orig"
+    trap 'mv -f "$f.orig" "$f" 2>/dev/null' RETURN
+    python3 - "$f" "$ancien" "$nouveau" <<'PY' || { echo "ERREUR $id : mutation non applicable"; survivantes=$((survivantes + 1)); return 0; }
+import sys
+f, a, n = sys.argv[1:4]
+s = open(f, encoding='utf8').read()
+if s.count(a) != 1:
+    sys.exit(f"motif trouvé {s.count(a)} fois (attendu 1) : {a[:70]}")
+open(f, 'w', encoding='utf8').write(s.replace(a, n))
+PY
+    if SOUVERAIN_TOURS=1 flock /tmp/grappe.lock npx vitest run -c "$CONF" tests/grappe/demarrage-froid.test.ts >/tmp/mutation-grappe-$$.log 2>&1; then
+      echo "SURVIVANTE $id (grappe : essai vert)"; survivantes=$((survivantes + 1))
+    else
+      echo "TUÉE       $id (grappe : $(grep -E 'AssertionError|Error:' /tmp/mutation-grappe-$$.log | head -1 | cut -c1-140))"
+    fi
+  }
+  mutation_grappe G1-etalement-supprime "$DF" "if (attente > 0) await p.pause(attente);" ""
+  mutation_grappe G2-energie-ignoree "$DF" "niveau === 2 ? false : classe === null || p.prioritaire(classe) || niveau === 0" "true"
+  rm -f /tmp/mutation-grappe-$$.log
+fi
 rm -f /tmp/mutation-$$.log
 echo "mutations survivantes ou inapplicables : $survivantes"
 exit $((survivantes > 0))
