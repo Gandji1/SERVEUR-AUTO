@@ -11,7 +11,8 @@
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as attente } from 'node:timers/promises';
 import { parse } from 'yaml';
@@ -508,6 +509,94 @@ describe('T2-10 — isolement et admission', () => {
       .poll(() => appliquer(podConforme('retabli-cles'), true).statut, { timeout: 90_000, interval: 3000 })
       .toBe(0);
   }, 400_000);
+
+  it('SEC-11 : une signature produite par l’outil cosign LUI-MÊME (génération de clés, signature) — signée par la clé configurée : admise ; non signée, ou signée par une autre paire cosign : refusée', async () => {
+    // Les autres essais écrivent la signature à la main au format cosign ; celui-ci emploie le binaire `cosign`
+    // officiel (versions : voir le rapport de T2-10), avec des clés ÉPHÉMÈRES hors du dépôt, détruites à la fin.
+    const cosign = process.env['SOUVERAIN_COSIGN'] ?? join(R, '.outils/bin/cosign');
+    expect(existsSync(cosign), `binaire cosign introuvable (${cosign}) : essai non vérifiable`).toBe(true);
+    const dossier = mkdtempSync(join(tmpdir(), 'cosign-sec11-'));
+    const mdp = randomBytes(16).toString('hex');
+    const cosignEnv = { ...process.env, COSIGN_PASSWORD: mdp };
+    const lancer = (args: string[], cwd: string): string => {
+      const r = spawnSync(cosign, args, { cwd, env: cosignEnv, encoding: 'utf8', timeout: 120_000 });
+      expect(r.status, `cosign ${args.slice(0, 2).join(' ')} : ${r.stderr}`).toBe(0);
+      return r.stdout;
+    };
+    /** Paire de clés produite par `cosign generate-key-pair` ; la publique est lue telle que cosign l'écrit (PEM). */
+    const paire = (nom: string): { cle: string; publique: string } => {
+      const d = join(dossier, nom);
+      mkdirSync(d);
+      lancer(['generate-key-pair'], d);
+      return { cle: join(d, 'cosign.key'), publique: readFileSync(join(d, 'cosign.pub'), 'utf8') };
+    };
+    const ca = join(dossier, 'ca.crt');
+    writeFileSync(ca, zot.ca);
+    /** Signature par le binaire cosign : sans journal de transparence ni service public (E-19, E-28 §3). */
+    const signer = (cle: string, depot: string, d: string, format: 'bundle' | 'legacy'): void => {
+      lancer(
+        [
+          'sign',
+          '--key',
+          cle,
+          '--yes',
+          '--use-signing-config=false',
+          '--tlog-upload=false',
+          `--new-bundle-format=${String(format === 'bundle')}`,
+          '--registry-cacert',
+          ca,
+          `${zot.adresse}/${depot}@${d}`,
+        ],
+        dossier,
+      );
+    };
+    const imageCosign = (depot: string): { d: string; pod: (nom: string) => string } => {
+      const d = pousserImage(zot, PAUSE_MIROIR, depot, 'essai');
+      importerSurNoeuds(depot, d);
+      return {
+        d,
+        pod: (nom) => podConforme(nom).replace(`${IMAGE_PAUSE}@${empreintePause}`, `${REGISTRE}/${depot}@${d}`),
+      };
+    };
+    try {
+      const moa = paire('moa');
+      const autre = paire('autre');
+      expect(moa.publique, 'clé publique cosign inattendue').toContain('BEGIN PUBLIC KEY');
+      // Mêmes images, mêmes dépôts : seule la signature (ou son absence) diffère.
+      const nonSigne = imageCosign('cosign-non-signe');
+      const parAutre = imageCosign('cosign-autre-paire');
+      const bundle = imageCosign('cosign-bundle');
+      const legacy = imageCosign('cosign-legacy');
+      signer(autre.cle, 'cosign-autre-paire', parAutre.d, 'legacy');
+      signer(moa.cle, 'cosign-bundle', bundle.d, 'bundle');
+      signer(moa.cle, 'cosign-legacy', legacy.d, 'legacy');
+      poserRegistres({ 'zot-essai': `${REGISTRE}/` });
+      // La clé publique du MOA, écrite par cosign, est la SEULE clé de la configuration.
+      poserCles(moa.publique);
+      const verdict = (pod: string): number | null => appliquer(pod, true).statut;
+      // Le format par défaut de cosign (signature rangée comme « référent » OCI) et le format historique (étiquette .sig).
+      await expect.poll(() => verdict(legacy.pod('cosign-legacy')), { timeout: 90_000, interval: 3000 }).toBe(0);
+      expect(verdict(bundle.pod('cosign-bundle')), 'image signée par cosign (format bundle) : refusée à tort').toBe(0);
+      const refuse = (pod: string, quoi: string): void => {
+        const r = appliquer(pod, true);
+        expect(r.statut, `${quoi} : image admise`).not.toBe(0);
+        expect(r.sortie, quoi).toContain('souverain-signatures-images');
+      };
+      refuse(nonSigne.pod('cosign-non-signe'), 'image non signée');
+      refuse(parAutre.pod('cosign-autre-paire'), 'image signée par une autre paire cosign');
+      // La signature de l'autre paire vaut pour ELLE : si sa clé publique est configurée, l'image est admise
+      // (la preuve que le refus vient de la clé et non d'un défaut de l'image ou de sa signature).
+      poserCles(autre.publique);
+      await expect.poll(() => verdict(parAutre.pod('cosign-autre-paire')), { timeout: 90_000, interval: 3000 }).toBe(0);
+      refuse(legacy.pod('cosign-legacy'), 'image signée par la paire MOA, clé retirée de la configuration');
+    } finally {
+      poserCles(cleA.publique);
+      rmSync(dossier, { recursive: true, force: true });
+    }
+    await expect
+      .poll(() => appliquer(podConforme('retabli-cosign'), true).statut, { timeout: 90_000, interval: 3000 })
+      .toBe(0);
+  }, 600_000);
 
   it('APP-13 : conteneur privilégié, élévation, capacités conservées, exécution en root — tous refusés', () => {
     const fautifs: [string, string][] = [
