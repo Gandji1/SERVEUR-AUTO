@@ -18,6 +18,7 @@ import type pg from 'pg';
 import { MASQUE, valeurSecrete } from '../donnees/secrets.js';
 import { auditer } from '../donnees/audit.js';
 import { transaction, type Client } from '../donnees/base.js';
+import { journaliserActionAutomatique } from './actions-automatiques.js';
 import { ErreurMetier } from './erreurs.js';
 
 /**
@@ -70,6 +71,9 @@ export type ResultatRemediation =
 /** ADM-12 : le détail d'un exécutant n'est journalisé que s'il ne ressemble pas à un secret. */
 const detailSur = (d: string | undefined): string | null =>
   d === undefined ? null : valeurSecrete(d) ? MASQUE : d.slice(0, 200);
+const MOTIF_PAR_DEFAUT = 'panne signalée par la supervision (AUT-08)';
+const motifAction = (m: string | undefined): string =>
+  m === undefined || m.trim() === '' ? MOTIF_PAR_DEFAUT : m.slice(0, 500);
 const plus = (d: Date, ms: number): Date => new Date(d.getTime() + ms);
 const moins = (d: Date, ms: number): Date => new Date(d.getTime() - ms);
 
@@ -277,7 +281,13 @@ async function escalader(
  */
 export async function remedier(
   pool: pg.Pool,
-  demande: { readonly ressource: string; readonly action: string; readonly acteur: string },
+  demande: {
+    readonly ressource: string;
+    readonly action: string;
+    readonly acteur: string;
+    /** AUT-12 : la règle ou l'alerte qui déclenche l'action (500 caractères au plus) ; à défaut, la panne signalée. */
+    readonly motif?: string;
+  },
   executants: Executants,
   deps: Deps,
 ): Promise<ResultatRemediation> {
@@ -415,6 +425,16 @@ export async function remedier(
         resultat: ok ? 'reussie' : 'echec',
         actionId: debut.id,
       },
+    });
+    // AUT-12, OBS-12 : chaque action exécutée est aussi une action AUTOMATIQUE du journal (vue supervision_actions).
+    await journaliserActionAutomatique(c, {
+      composant: 'remediation',
+      verbe: demande.action,
+      ressource: demande.ressource,
+      motif: motifAction(demande.motif),
+      resultat: ok ? 'reussie' : 'echec',
+      tentative: debut.tentative,
+      apres: { actionId: debut.id, acteur: demande.acteur },
     });
     return {
       statut: ok ? ('reussie' as const) : ('echec' as const),
@@ -601,6 +621,14 @@ export async function mettreAEchelle(
         action: ok ? 'echelle.appliquee' : 'echelle.echec',
         ressource,
         apres: { de: dec.de, vers: dec.vers, motif: dec.motif, actionId: debut },
+      });
+      await journaliserActionAutomatique(c, {
+        composant: 'remediation',
+        verbe: 'mettre_a_echelle',
+        ressource,
+        motif: `mise à l’échelle (AUT-10) : ${dec.motif}`,
+        resultat: ok ? 'reussie' : 'echec',
+        apres: { de: dec.de, vers: dec.vers, actionId: debut, acteur: entree.acteur },
       });
     });
     sortie.push(ok ? { ...dec, applique: true } : { ...dec, applique: false, refus: 'ECHEC' });

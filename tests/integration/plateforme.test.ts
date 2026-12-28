@@ -595,6 +595,9 @@ describe('ADM-01 — matrice rôles × routes de la plateforme, éprouvée contr
     'GET /api/v1/nodes': 'noeud.lire',
     'GET /api/v1/uplink-capacity': 'noeud.lire',
     'POST /api/v1/uplink-measurements': 'region.gerer',
+    // T3-10 (AUT-12, OBS-02) : actions automatiques de la remédiation et métrique du disjoncteur (lecture de l'infrastructure).
+    'GET /api/v1/remediations': 'noeud.lire',
+    'GET /api/v1/remediations/metrics': 'noeud.lire',
     'POST /api/v1/nodes/enrollment-tokens': 'jeton_noeud.creer',
     'POST /api/v1/nodes/:noeudId/actions/approuver': 'noeud.approuver',
     'POST /api/v1/nodes/:noeudId/actions/rejeter': 'noeud.approuver',

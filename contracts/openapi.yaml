@@ -900,6 +900,60 @@ paths:
                         mesureLe: { $ref: '#/components/schemas/Horodatage' }
                   suivant: { type: 'null' }
         default: { $ref: '#/components/responses/Probleme' }
+  /remediations:
+    get:
+      tags: [infrastructure]
+      operationId: lireActionsRemediation
+      description: >-
+        T3-10, AUT-12 — actions automatiques de la remédiation (liste fermée d'AUT-08) et mises à l'échelle, de la plus récente
+        à la plus ancienne. Droit noeud.lire (portée globale) : un compte de locataire n'y a pas accès (403).
+      parameters:
+        - name: region
+          in: query
+          schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$' }
+        - name: limite
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        '200':
+          description: Actions automatiques
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [elements, suivant]
+                properties:
+                  elements:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, famille, ressource, action, tentative, resultat, acteur, debut]
+                      properties:
+                        id: { $ref: '#/components/schemas/Uuid' }
+                        famille: { enum: [remediation, echelle] }
+                        ressource: { type: string }
+                        action: { type: string }
+                        tentative: { type: integer, minimum: 0, maximum: 3 }
+                        resultat: { enum: [en_cours, reussie, echec, abandonnee] }
+                        acteur: { type: string }
+                        debut: { $ref: '#/components/schemas/Horodatage' }
+                  suivant: { type: 'null' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /remediations/metrics:
+    get:
+      tags: [infrastructure]
+      operationId: lireMetriquesRemediation
+      description: >-
+        T3-10, AUT-09, OBS-02 — exposition texte Prometheus de l'état du disjoncteur par région :
+        `remediation_disjoncteur_ouvert{ressource="<région>"}` vaut 1 (ouvert, actions automatiques gelées) ou 0. Droit noeud.lire.
+        Le réarmement reste manuel.
+      responses:
+        '200':
+          description: Série Prometheus
+          content:
+            text/plain:
+              schema: { type: string }
+        default: { $ref: '#/components/responses/Probleme' }
   /uplink-measurements:
     post:
       tags: [infrastructure]
