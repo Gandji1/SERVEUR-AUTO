@@ -100,8 +100,17 @@ async function arretsOuverts(pool: pg.Pool): Promise<{ service: string; niveau: 
   );
   return r.rows;
 }
-const niveauDe = (a: readonly { niveau: number }[]): Niveau =>
-  a.some((x) => x.niveau === 2) ? 2 : a.length > 0 ? 1 : 0;
+/**
+ * Niveau en vigueur d'après les arrêts ouverts. Le niveau enregistré d'un arrêt est celui auquel il a été posé et ne change
+ * jamais : une fois les services prioritaires repris (niveau 2 quitté), les non prioritaires restent arrêtés « au niveau 2 »
+ * sans que ce niveau soit encore en vigueur. Le niveau 2 n'est donc en vigueur que tant qu'un service PRIORITAIRE arrêté à ce
+ * niveau reste à reprendre ; sinon l'hystérésis du niveau 2 (seuil d'arrêt + marge) rouvrirait un arrêt ordonné dès que la
+ * charge repasse sous cette marge, alors qu'elle est restée au-dessus du seuil d'arrêt (arrêt/redémarrage en rafale).
+ */
+const niveauDe = (a: readonly { service: string; niveau: number }[], ordre: readonly ServiceDelestage[]): Niveau => {
+  const prioritaires = new Set(ordre.filter((s) => s.prioritaire).map((s) => s.service));
+  return a.some((x) => x.niveau === 2 && prioritaires.has(x.service)) ? 2 : a.length > 0 ? 1 : 0;
+};
 
 /** Un tour du moteur : arrête dans l'ordre si la charge est sous un seuil, reprend (étalé) si elle est remontée. */
 export async function tourDelestage(pool: pg.Pool, p: PortesDelestage): Promise<BilanTour> {
@@ -120,7 +129,7 @@ export async function tourDelestage(pool: pg.Pool, p: PortesDelestage): Promise<
     return bilan;
   }
   let ouverts = await arretsOuverts(pool);
-  bilan.niveau = niveauDe(ouverts);
+  bilan.niveau = niveauDe(ouverts, ordre);
   let charge: number;
   try {
     charge = await p.lireCharge();
@@ -213,6 +222,6 @@ export async function tourDelestage(pool: pg.Pool, p: PortesDelestage): Promise<
       premier = false;
     }
   }
-  bilan.niveau = niveauDe(await arretsOuverts(pool));
+  bilan.niveau = niveauDe(await arretsOuverts(pool), ordre);
   return bilan;
 }
