@@ -497,6 +497,7 @@ function repondreProbleme(config: ConfigApi, req: Requete, rep: FastifyReply, e:
   const correlation = req.souverain?.correlation ?? correlationDe(req.headers);
   const p = enProbleme(e, correlation, req.url.split('?')[0]);
   if (p.code === 'CONFLICT_RETRY') void rep.header('retry-after', '1');
+  if (p.code === 'PUBLICATION_BUSY') void rep.header('retry-after', '5');
   if (p.status >= 500)
     config.journal?.('erreur', 'erreur interne', { correlation, nom: e instanceof Error ? e.name : typeof e });
   void rep.code(p.status).header('content-type', TYPE_PROBLEME).header('x-correlation-id', correlation).send(p);
@@ -2063,6 +2064,7 @@ class ControleurMedias {
       ...(m.typesAdmis ? { typesAdmis: m.typesAdmis } : {}),
       ...(m.sensible !== undefined ? { sensible: m.sensible } : {}),
       ...(m.cleDonnees ? { cleDonnees: m.cleDonnees } : {}),
+      ...(m.attentePublicationMs !== undefined ? { attentePublicationMs: m.attentePublicationMs } : {}),
       journal: (e) => this.config.journal?.('info', 'médias', { ...e }),
     });
     if ('refus' in r) {

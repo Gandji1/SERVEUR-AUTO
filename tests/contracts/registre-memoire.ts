@@ -12,11 +12,19 @@ import type {
   ReservationPurgee,
   ResultatReservation,
 } from '../../apps/api/src/donnees/usage-stockage.js';
+import {
+  ATTENTE_PUBLICATION_MS,
+  ESSAIS_SANS_REPORT,
+  REPORT_MAX_MINUTES,
+} from '../../apps/api/src/donnees/usage-stockage.js';
+import { FileParCle, cleDeFile } from '../../apps/api/src/domaine/file-par-cle.js';
 
 interface Ligne extends Reservation {
   echeance: Date;
   /** Publication à achever depuis cette date (comme `a_publier_depuis` de RegistreUsagePg) ; `null` : rien à achever. */
   aPublierDepuis: Date | null;
+  tentatives: number;
+  prochainEssai: Date | null;
 }
 
 export interface RegistreMemoire extends RegistreUsage {
@@ -27,7 +35,7 @@ export interface RegistreMemoire extends RegistreUsage {
 export function registreMemoire(plafondLocataire = Number.MAX_SAFE_INTEGER): RegistreMemoire {
   const lignes = new Map<string, Ligne>();
   let n = 0;
-  const verrous = new Map<string, Promise<void>>();
+  const file = new FileParCle();
   const total = (): number =>
     [...lignes.values()].filter((l) => l.etat !== 'LIBEREE').reduce((a, l) => a + l.octets, 0);
   return {
@@ -56,6 +64,8 @@ export function registreMemoire(plafondLocataire = Number.MAX_SAFE_INTEGER): Reg
         uploadId: null,
         echeance: o.echeance ?? new Date(Date.now() + 3_600_000),
         aPublierDepuis: null,
+        tentatives: 0,
+        prochainEssai: null,
       });
       return Promise.resolve({ reservation: id });
     },
@@ -108,18 +118,9 @@ export function registreMemoire(plafondLocataire = Number.MAX_SAFE_INTEGER): Reg
         }
       return Promise.resolve(r);
     },
-    // Même contrat que RegistreUsagePg : un verrou par clé (file d'attente de promesses) tenu pendant tout le travail.
-    async publierSousVerrou(locataire, application, cle, travail): Promise<void> {
-      const k = JSON.stringify([locataire, application, cle]);
-      const precedent = verrous.get(k) ?? Promise.resolve();
-      let libere: () => void = () => undefined;
-      const mien = new Promise<void>((ok) => (libere = ok));
-      verrous.set(
-        k,
-        precedent.then(() => mien),
-      );
-      await precedent;
-      try {
+    // Même contrat que RegistreUsagePg : une file par clé EN MÉMOIRE, la courante lue après l'obtention du tour.
+    async publierSousVerrou(locataire, application, cle, travail, attenteMs = ATTENTE_PUBLICATION_MS): Promise<void> {
+      await file.executer(cleDeFile(locataire, application, cle), attenteMs, async () => {
         const courante = [...lignes.values()]
           .reverse()
           .find(
@@ -127,20 +128,46 @@ export function registreMemoire(plafondLocataire = Number.MAX_SAFE_INTEGER): Reg
               l.locataire === locataire && l.application === application && l.cle === cle && l.etat === 'CONFIRMEE',
           );
         await travail(courante ?? null);
-      } finally {
-        libere();
-      }
+      });
     },
     marquerPubliee(id: string): Promise<void> {
       const l = lignes.get(id);
-      if (l) lignes.set(id, { ...l, aPublierDepuis: null });
+      if (l) lignes.set(id, { ...l, aPublierDepuis: null, tentatives: 0, prochainEssai: null });
       return Promise.resolve();
     },
-    publicationsEnAttente(avant: Date, limite = 200): Promise<Reservation[]> {
+    publicationsEnAttente(avant: Date, limite = 200, maintenant = new Date()): Promise<Reservation[]> {
       return Promise.resolve(
         [...lignes.values()]
-          .filter((l) => l.aPublierDepuis !== null && l.aPublierDepuis.getTime() <= avant.getTime())
+          .filter(
+            (l) =>
+              l.aPublierDepuis !== null &&
+              l.aPublierDepuis.getTime() <= avant.getTime() &&
+              (l.prochainEssai === null || l.prochainEssai.getTime() <= maintenant.getTime()),
+          )
+          .sort((x, y) => x.tentatives - y.tentatives || x.aPublierDepuis!.getTime() - y.aPublierDepuis!.getTime())
           .slice(0, limite),
+      );
+    },
+    signalerEchecPublication(id: string, maintenant: Date): Promise<void> {
+      const l = lignes.get(id);
+      if (l?.aPublierDepuis != null) {
+        const t = l.tentatives + 1;
+        const minutes =
+          t <= ESSAIS_SANS_REPORT ? 0 : Math.min(2 ** Math.min(t - ESSAIS_SANS_REPORT, 12), REPORT_MAX_MINUTES);
+        lignes.set(id, { ...l, tentatives: t, prochainEssai: new Date(maintenant.getTime() + minutes * 60_000) });
+      }
+      return Promise.resolve();
+    },
+    autrePublicationEnCours(locataire: string, application: string, cle: string, sauf: string): Promise<boolean> {
+      return Promise.resolve(
+        [...lignes.values()].some(
+          (l) =>
+            l.id !== sauf &&
+            l.locataire === locataire &&
+            l.application === application &&
+            l.cle === cle &&
+            l.aPublierDepuis !== null,
+        ),
       );
     },
   };

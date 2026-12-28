@@ -1,5 +1,11 @@
 import type pg from 'pg';
 import { transaction, type Client } from './base.js';
+import { FileParCle, cleDeFile } from '../domaine/file-par-cle.js';
+
+export { PublicationOccupee } from '../domaine/file-par-cle.js';
+
+/** Attente maximale (ms) de la publication précédente de la même clé avant `PublicationOccupee` (503, à rejouer). */
+export const ATTENTE_PUBLICATION_MS = 20_000;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -82,25 +88,34 @@ export interface RegistreUsage {
   /** Abandonne les réservations RESERVEE dont l'échéance est passée (horloge fournie) et rend leur quota. */
   purgerExpirees(maintenant: Date, limite?: number): Promise<ReservationPurgee[]>;
   /**
-   * PUBLICATION d'une clé servie, SÉRIALISÉE par clé (INV-04) : `travail` s'exécute seul pour cette clé (verrou
-   * consultatif PostgreSQL tenu pendant tout le travail, y compris l'écriture dans le dépôt) et reçoit la dernière
-   * réservation CONFIRMEE de la clé, lue SOUS le verrou. Une confirmation concurrente n'est pas bloquée : sa propre
-   * publication attend, puis s'exécute APRÈS la précédente. L'objet servi est donc toujours celui de la dernière
-   * confirmation, jamais celui d'une promotion plus ancienne qui écrirait en retard.
+   * PUBLICATION d'une clé servie, SÉRIALISÉE par clé DANS LE PROCESSUS (INV-04) : `travail` s'exécute seul pour cette
+   * clé (file en mémoire, aucune connexion de la base tenue : ni pendant l'attente, ni pendant l'écriture dans le dépôt)
+   * et reçoit la dernière réservation CONFIRMEE de la clé, lue APRÈS l'obtention du tour. L'attente est bornée par
+   * `attenteMs` (`ATTENTE_PUBLICATION_MS` par défaut) : au-delà, `PublicationOccupee`. Entre processus, aucune
+   * exclusion : c'est la vérification qui suit chaque écriture (`publier`) qui ramène la clé servie à la courante.
    */
   publierSousVerrou(
     locataire: string,
     application: string,
     cle: string,
     travail: (courante: Reservation | null) => Promise<void>,
+    attenteMs?: number,
   ): Promise<void>;
   /** Atteste que la publication de la réservation est achevée (copie faite, ou publication périmée effacée). Idempotent. */
   marquerPubliee(reservation: string): Promise<void>;
   /**
-   * Réservations dont la publication reste à achever (confirmées, ou fermées par une purge) depuis avant `avant`.
-   * Le délai de grâce évite de disputer une promotion encore en cours.
+   * Réservations dont la publication reste à achever (confirmées, ou fermées par une purge) depuis avant `avant`
+   * et dont le prochain essai (reprise après échec) est échu à `maintenant` (maintenant par défaut). Les moins
+   * essayées d'abord : une ligne en échec permanent ne prive jamais une ligne saine de son tour.
    */
-  publicationsEnAttente(avant: Date, limite?: number): Promise<Reservation[]>;
+  publicationsEnAttente(avant: Date, limite?: number, maintenant?: Date): Promise<Reservation[]>;
+  /** Consigne l'échec d'un achèvement : le prochain essai est reporté (reprise espacée, plafonnée à 6 h). */
+  signalerEchecPublication(reservation: string, maintenant: Date): Promise<void>;
+  /**
+   * Vrai si une AUTRE réservation de la clé a une publication encore à achever : son écriture peut encore atterrir
+   * (elle est alors périmée) et aura besoin de la publication de la courante pour la rétablir.
+   */
+  autrePublicationEnCours(locataire: string, application: string, cle: string, sauf: string): Promise<boolean>;
 }
 
 class RefusQuotaApplication extends Error {}
@@ -108,7 +123,14 @@ class RefusQuotaApplication extends Error {}
 const SQL_CONFIRMEE = `WHERE organisation_id = $1 AND application = $2 AND cle = $3 AND etat = 'CONFIRMEE'
        ORDER BY cree_le DESC, id DESC LIMIT 1`;
 
+/** Échecs consécutifs d'achèvement rejoués à chaque tour avant que la reprise ne soit espacée (panne passagère). */
+export const ESSAIS_SANS_REPORT = 3;
+/** Plafond de l'espacement des reprises (minutes) : une ligne en échec permanent est retentée au moins toutes les 6 h. */
+export const REPORT_MAX_MINUTES = 360;
+
 export class RegistreUsagePg implements RegistreUsage {
+  private readonly file = new FileParCle();
+
   constructor(private readonly pool: pg.Pool) {}
 
   reserver(
@@ -221,43 +243,56 @@ export class RegistreUsagePg implements RegistreUsage {
     application: string,
     cle: string,
     travail: (courante: Reservation | null) => Promise<void>,
+    attenteMs: number = ATTENTE_PUBLICATION_MS,
   ): Promise<void> {
-    // Transaction en READ COMMITTED (et non SERIALIZABLE) : l'instantané de chaque requête est pris APRÈS l'obtention
-    // du verrou, donc la lecture de la dernière confirmée est celle d'après la publication précédente.
-    const c = await this.pool.connect();
-    let rompue = false;
-    try {
-      await c.query('BEGIN');
-      try {
-        await c.query("SET LOCAL lock_timeout = '30s'");
-        await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
-          JSON.stringify([locataire, application, cle]),
-        ]);
-        const courante = await this.selectionDe(c, SQL_CONFIRMEE, [locataire, application, cle]);
-        await travail(courante);
-        await c.query('COMMIT');
-      } catch (e) {
-        await c.query('ROLLBACK').catch(() => {
-          rompue = true;
-        });
-        throw e;
-      }
-    } finally {
-      c.release(rompue);
-    }
+    // Aucune connexion tenue : la file est en mémoire et la lecture de la courante est une requête isolée, faite
+    // APRÈS l'obtention du tour (la publication précédente est alors achevée).
+    await this.file.executer(cleDeFile(locataire, application, cle), attenteMs, async () => {
+      await travail(await this.lireConfirmee(locataire, application, cle));
+    });
   }
 
   async marquerPubliee(reservation: string): Promise<void> {
     if (!UUID.test(reservation)) return;
-    await this.pool.query('UPDATE reservations_stockage SET a_publier_depuis = NULL WHERE id = $1', [reservation]);
+    await this.pool.query(
+      `UPDATE reservations_stockage
+       SET a_publier_depuis = NULL, tentatives_publication = 0, prochain_essai_publication = NULL WHERE id = $1`,
+      [reservation],
+    );
   }
 
-  publicationsEnAttente(avant: Date, limite = 200): Promise<Reservation[]> {
+  publicationsEnAttente(avant: Date, limite = 200, maintenant: Date = new Date()): Promise<Reservation[]> {
     return this.selections(
       this.pool,
-      'WHERE a_publier_depuis IS NOT NULL AND a_publier_depuis <= $1 ORDER BY a_publier_depuis LIMIT $2',
-      [avant, limite],
+      `WHERE a_publier_depuis IS NOT NULL AND a_publier_depuis <= $1
+         AND (prochain_essai_publication IS NULL OR prochain_essai_publication <= $3)
+       ORDER BY tentatives_publication, a_publier_depuis LIMIT $2`,
+      [avant, limite, maintenant],
     );
+  }
+
+  async signalerEchecPublication(reservation: string, maintenant: Date): Promise<void> {
+    if (!UUID.test(reservation)) return;
+    await this.pool.query(
+      `UPDATE reservations_stockage
+       SET tentatives_publication = tentatives_publication + 1,
+           prochain_essai_publication = $2::timestamptz
+             + make_interval(mins => CASE WHEN tentatives_publication + 1 <= $3::int THEN 0
+                 ELSE LEAST(power(2, LEAST(tentatives_publication + 1 - $3::int, 12))::int, $4::int) END)
+       WHERE id = $1 AND a_publier_depuis IS NOT NULL`,
+      [reservation, maintenant, ESSAIS_SANS_REPORT, REPORT_MAX_MINUTES],
+    );
+  }
+
+  async autrePublicationEnCours(locataire: string, application: string, cle: string, sauf: string): Promise<boolean> {
+    if (!UUID.test(sauf)) return false;
+    const r = await this.pool.query(
+      `SELECT 1 FROM reservations_stockage
+       WHERE organisation_id = $1 AND application = $2 AND cle = $3 AND id <> $4 AND a_publier_depuis IS NOT NULL
+       LIMIT 1`,
+      [locataire, application, cle, sauf],
+    );
+    return r.rowCount === 1;
   }
 
   async lierUpload(reservation: string, uploadId: string): Promise<string | null> {
