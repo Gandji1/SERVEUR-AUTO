@@ -1,0 +1,13 @@
+# Source « Journal d'audit » (OBS-12) : lecture seule de la VUE supervision_actions (migration 0054) par le rôle souverain_supervision
+# (infra/supervision/journal-audit-lecteur.sql). Le mot de passe vient de l'environnement de Grafana (secret SOPS en production), jamais du dépôt.
+# Séparée de sources.yml : elle n'existe que là où la base d'audit est joignable. sslmode « disable » valable pour le banc seulement.
+apiVersion: 1
+datasources:
+  - name: Journal d'audit
+    uid: journal-audit
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: sup-journal-audit:5432
+    user: souverain_supervision
+    jsonData: { database: souverain, sslmode: disable, postgresVersion: 1700, timescaledb: false }
+    secureJsonData: { password: $GRAFANA_AUDIT_PASSWORD }

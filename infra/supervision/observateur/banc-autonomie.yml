@@ -1,0 +1,8 @@
+# Prometheus de l'observateur sur le banc d'autonomie (T3-06, OBS-10) : sa propre mesure des liaisons, sans lien avec celui de la région.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+rule_files:
+  - /etc/prometheus/regles-autonomie/*.yml
+scrape_config_files:
+  - /etc/prometheus/scrape/*.yml

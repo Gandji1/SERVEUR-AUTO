@@ -1,0 +1,31 @@
+# OBS-10 : l'observateur extérieur (OBS-03) mesure lui-même chaque liaison d'opérateur, par SON Prometheus, sans dépendre de celui
+# de la région. Les alias des cibles (alloy/liaisons-observateur.alloy) sont ceux du banc.
+scrape_configs:
+  - job_name: liaisons-observateur
+    scrape_interval: 15s
+    scrape_timeout: 12s
+    metrics_path: /api/v0/component/prometheus.exporter.blackbox.liens/metrics
+    params: { module: [http_liaison] }
+    static_configs:
+      - targets: ['http://lien-a/']
+        labels: { liaison: lien-a, point_de_vue: observateur }
+      - targets: ['http://lien-b/']
+        labels: { liaison: lien-b, point_de_vue: observateur }
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: sup-obs-sonde-liaisons:12345
+  # Le débit vient d'un fichier texte (autonomie/debit_vers_metriques.py) qui porte lui-même `point_de_vue`.
+  - job_name: debit-liaisons-observateur
+    scrape_interval: 60s
+    honor_labels: true
+    metrics_path: /api/v0/component/prometheus.exporter.unix.debit/metrics
+    static_configs:
+      - targets: ['sup-obs-sonde-liaisons:12345']
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'liaison_.*'
+        action: keep

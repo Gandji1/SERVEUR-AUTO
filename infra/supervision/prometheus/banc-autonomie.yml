@@ -1,0 +1,11 @@
+# Prometheus du banc d'autonomie (T3-06) : mêmes fragments de collecte et mêmes règles que la production
+# (prometheus.yml principal les charge par les mêmes motifs) ; rien d'autre.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    region: region-1
+rule_files:
+  - /etc/prometheus/regles-autonomie/*.yml
+scrape_config_files:
+  - /etc/prometheus/scrape/*.yml
