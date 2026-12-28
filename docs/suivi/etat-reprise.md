@@ -40,3 +40,10 @@ Chaque patch s'applique (`git apply`) sur la branche `agent-<code>` à sa base i
 2. Appliquer les patchs ci-dessus dans l'ordre g1, f1, c1, c2, c3, d1 (conflits probables dans `principal.ts`, `serveur.ts`, `applications.ts`).
 3. Re-vérification indépendante (agent `verificateur`) avant tout changement de `plan/statut.csv`.
 4. Restant : T3-03, L3 (47 exigences), L4 à L7 (matériel, tests longs).
+
+## Vérification indépendante de la fusion Edmond (T2-04, T2-12) — ACCEPTÉ SOUS RÉSERVE
+PKI-05, PKI-06, CLU-09, PRF-04 restent `a_faire` (aucune n'est refusée) :
+1. PKI-06 : le câblage de `POST /extensions` n'est prouvé que par des tests Keycloak (`echeances`, `plateforme`), non exécutés ici (quay.io bloqué) : à rejouer avec Keycloak.
+2. PKI-05 (site, 10 jours) : aucune alerte de site réelle (source des certificats de site à désigner, ENG-11). PRF-04 : sans `limits.bandwidthMbps` aucune évaluation, alors que le déploiement applique 10 Mbit/s par défaut (décision MOA : compter le défaut ou rendre le plafond obligatoire) ; verrou consultatif de région non couvert par un test ; aucune péremption des mesures ; débit réel d'une liaison non mesuré (matériel).
+3. CLU-09 : étalement par zone en `DoNotSchedule` non éprouvé sur le vrai ordonnanceur (`tests/grappe/placement-zones.test.ts` à rejouer) ; aucun code ne pose l'étiquette de zone ; cas « zéro zone étiquetée » non testé ; Longhorn `replica-zone-soft-anti-affinity=true` à ratifier.
+4. PKI-05 : seuil 180 jours de la racine vient d'E-18 §4 (appliqué par délégation, ratification attendue).
