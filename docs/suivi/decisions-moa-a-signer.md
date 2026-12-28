@@ -1,0 +1,60 @@
+# Décisions du MOA en attente (synthèse)
+
+État au 2026-12-28. Aucune de ces décisions n'a été prise par les agents : elles sont posées ici pour être tranchées en une seule fois.
+Le détail de chacune est dans `docs/suivi/coordination.md` (entrée du ticket) et dans le rapport du vérificateur.
+Les colonnes « Décision » et « Approuvé par » restent vides : elles sont à remplir par le MOA seul.
+
+Ordre de lecture : d'abord ce qui bloque un « fait » logiciel, ensuite les valeurs sans source, ensuite les composants.
+
+## A. Bloque le passage en « fait » d'une exigence logicielle
+| # | Sujet | Exigence(s) | Choix proposé | Décision | Approuvé par |
+|---|---|---|---|---|---|
+| A1 | Seconde approbation du retrait d'un nœud et de la suppression d'une organisation (E-32 §4, non ratifié) | CLU-05, ADM-01 | Table `approbations_noeud` calquée sur la migration 0046, route `.../actions/retirer/approuver`, super-administrateur humain distinct, contrainte unique (tâche, approbateur). En attendant : refus fermé (403). | | |
+| A2 | Composant d'archivage des journaux d'écriture PostgreSQL | BAK-07, BAK-02 (instant donné) | (a) Barman Cloud avec le prototype T0-07, ou (b) ADR de remplacement (ENG-15). Tant que non tranché, l'alerte de retard d'archivage ne s'évalue pas en production. | | |
+| A3 | Plafond de débit absent du manifeste | PRF-04 | Compter le défaut de 10 Mbit/s, ou rendre le plafond obligatoire. | | |
+| A4 | Plafond `parametres_derogation.duree_max_secondes` | PKI-07, SEC-10 | À poser ; sans lui toute approbation de dérogation est refusée (échec fermé voulu). | | |
+| A5 | Source des certificats de site (alerte à 10 jours) | PKI-05 | Désigner la source (ENG-11). | | |
+| A6 | Étiquette de zone obligatoire à l'inscription d'un nœud | CLU-09 | Poser l'étiquette lors de l'inscription, ou assouplir la contrainte de zone. Longhorn `replica-zone-soft-anti-affinity` à ratifier. | | |
+| A7 | Configuration des sauvegardes obligatoire en production | BAK-01 | Refuser le démarrage sans `SOUVERAIN_SAUVEGARDES_*` en profil prod ? | | |
+
+## B. Composants à figer (`versions.lock` ou ADR)
+| # | Composant | Remarque |
+|---|---|---|
+| B1 | `age` (chiffrement des sauvegardes, E-25 §1) | Empreinte et ADR à poser. |
+| B2 | `rest-server` (dépôt restic en ajout seul) | Ni dans `versions.lock` ni dans un ADR : figer ou remplacer. |
+| B3 | `cosign` v3.1.7 | Empreinte sha256 proposée : `51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe`. |
+| B4 | Planification des tâches périodiques | systemd (retenu par défaut, chemin `/usr/local/lib/souverain/supervision/`) ou CronJob. |
+| B5 | Passerelle SMS (SVC-10) | Composant non choisi ; le banc n'utilise qu'un récepteur d'essai. |
+| B6 | Module `caddy-ratelimit`, stockage de certificats partagé, EAB, passerelles actives/passives, PKI-03 DNS-01 (TDR) contre http-01 (E-18) | Décisions déjà ouvertes avant ce lot. |
+
+## C. Valeurs posées sans source (à valider ou corriger)
+| # | Valeur | Où |
+|---|---|---|
+| C1 | Attente maximale de publication d'une clé : 20 s, puis 503 ; reprise : 3 essais puis 2^n minutes jusqu'à 6 h | DAT-12 |
+| C2 | Rétention des sauvegardes : 30 j quotidiennes, 86 j références | BAK-01 |
+| C3 | Seuil de retard d'archivage : 5 min (E-25 §4) ou 15 min (BAK-07) ; niveau « erreur » à 15 min | BAK-07 |
+| C4 | Échantillon hebdomadaire de restauration : 10 % | BAK-06 |
+| C5 | Rétention de purge restic : 86 j d'après l'heure d'arrivée | BAK-05 |
+| C6 | Quorum d'écriture Valkey = 1 ; seuil « ≤ 50 % de la capacité de deux nœuds » d'E-27 non codé | CLU-05 |
+| C7 | Racine à 180 jours (E-18 §4) | PKI-05 |
+| C8 | Périodes de convergence (15 s), de collecte (300 s), plafond d'export (20 000 mesures) | ADM-08, ADM-09 |
+
+## D. Comportements à confirmer
+| # | Sujet |
+|---|---|
+| D1 | Quarantaine d'urgence d'un nœud en charge : possible sans garde de quorum, avec audit et alerte ; garde au retrait suivant. |
+| D2 | Retrait d'un serveur de contrôle déjà perdu : bloqué tant que le membre etcd n'est pas retiré à la main. |
+| D3 | Session du compte de secours refusée sur l'écriture et l'approbation des changements (SEC-07). |
+| D4 | Refus de tout `xn--` en sous-domaine aligné (restreint les IDN légitimes). |
+| D5 | Téléchargement de sauvegarde par un opérateur : « approbation distincte » non implémentée (refus 403). |
+| D6 | Le courriel n'est pas un canal hors bande tant que D7 est différé (E-24). |
+| D7 | MariaDB « lecture seule » qui garde DELETE/DROP (écart avec E-30). |
+| D8 | Non-câblage de DAT-14 (coffre de clés de données) : objets non chiffrés tant qu'aucun coffre n'existe. |
+| D9 | Provisionnement des compartiments Garage `c-<application>` / `q-<application>` et de leurs clés. |
+| D10 | Caractère obligatoire des médias en profil production ; plafonds des médias. |
+| D11 | Cache partagé : instance dédiée ou `noeviction` ; 256 Mo / `allkeys-lru`. |
+| D12 | Délais de la charte JUR-01 (signature du MOA requise). |
+
+## E. Ce qui ne se ferme pas par du logiciel (matériel ou durée réelle)
+Essai sous charge sur grappe réelle (T3-01, nécessite une seconde grappe : limite `fs.inotify.max_user_instances` de l'hôte d'essai), ZFS réel et site de sauvegarde physique, modems GSM, onduleurs et capteurs, groupe électrogène, effacement cryptographique réel, 72 h et 30 jours d'essai, liaison d'opérateur réelle, Garage réel sur trois machines, MariaDB Galera sur trois machines.
+Ces points restent « non vérifié » ; leurs dispositions logicielles (règles, guides, essais prêts) sont livrées.

@@ -1,0 +1,16 @@
+# BAK-05, E-25 §3 : lève le hold puis détruit les instantanés ZFS créés il y a plus de 35 jours (l'âge est jugé sur
+# l'horloge du site). Compte de délégation distinct : sauv-purge (release, destroy seulement). Mêmes conventions que
+# zfs-instantanes-creer.service (variables dans /etc/souverain/sauvegarde-site.env, aucune valeur par défaut).
+[Unit]
+Description=Purge des instantanés ZFS de plus de 35 jours (BAK-05)
+After=zfs.target
+
+[Service]
+Type=oneshot
+User=sauv-purge
+EnvironmentFile=/etc/souverain/sauvegarde-site.env
+ExecStart=/usr/local/lib/souverain/backup/zfs-instantanes.sh purger $SOUVERAIN_ZFS_DATASETS
+TimeoutStartSec=600
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes

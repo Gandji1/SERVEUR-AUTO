@@ -1,13 +1,26 @@
 #!/usr/bin/env python3
 """OBS-05 : disponibilité mesurée et budget d'erreur par classe de service, sur une fenêtre (30 j pour le rapport
 mensuel). Source : la série `up` des sites supervisés (contrôle toutes les 30 s), étiquette `classe`.
-Usage : python3 -I rapport_mensuel.py --prometheus URL [--fenetre 30d] [--objectifs fichier.json] [--json]"""
+OBS-11 : le rapport publie aussi les indicateurs d'autonomie du §3.2 (autonomie.py) ; --json reste la liste des classes,
+--json-complet donne {services, autonomie, recoupements}.
+Usage : python3 -I rapport_mensuel.py --prometheus URL [--fenetre 30d] [--objectifs fichier.json] [--json | --json-complet]"""
 import argparse
 import json
 import re
 import sys
 import urllib.parse
 import urllib.request
+import importlib.util
+import os
+
+def autonomie():
+    """Charge autonomie.py à côté de ce fichier (le mode isolé -I n'ajoute pas le dossier du script au chemin d'import)."""
+    chemin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "autonomie.py")
+    spec = importlib.util.spec_from_file_location("autonomie", chemin)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
 
 INTERVALLE_CONTROLE_S = 30  # scrape_interval du job « sites » (prometheus/prometheus.yml)
 
@@ -65,6 +78,7 @@ def main() -> int:
     a.add_argument("--fenetre", default="30d")
     a.add_argument("--objectifs", default=None)
     a.add_argument("--json", action="store_true")
+    a.add_argument("--json-complet", action="store_true")
     o = a.parse_args()
     chemin = o.objectifs or __file__.replace("rapport_mensuel.py", "objectifs-classes.json")
     with open(chemin, encoding="utf-8") as f:
@@ -72,6 +86,13 @@ def main() -> int:
     lignes = rapport(o.prometheus.rstrip("/"), o.fenetre, objectifs)
     if o.json:
         json.dump(lignes, sys.stdout, ensure_ascii=False, indent=1)
+        return 0
+    base = o.prometheus.rstrip("/")
+    aut = autonomie()
+    ind = aut.indicateurs(base, o.fenetre)
+    rec = aut.recoupements(base)
+    if o.json_complet:
+        json.dump({"services": lignes, "autonomie": ind, "recoupements": rec}, sys.stdout, ensure_ascii=False, indent=1)
         return 0
     print(f"# Rapport de service — fenêtre {o.fenetre}\n")
     print("| Classe | Objectif | Mesuré | Indisponibilité | Budget | Consommé | Couverture | Tenu |")
@@ -85,6 +106,7 @@ def main() -> int:
                 f"{l['budget_s']} s | {l['budget_consomme_pct']} % | {l['couverture_pct']} % | "
                 f"{'oui' if l['objectif_tenu'] else 'NON'} |"
             )
+    print(aut.en_markdown(ind, rec, o.fenetre))
     return 0
 
 

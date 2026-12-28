@@ -1,0 +1,14 @@
+// OBS-10 — mesure des liaisons d'opérateur DEPUIS L'OBSERVATEUR EXTÉRIEUR (OBS-03) : machine du MOA hors de la région,
+// qui atteint la région par chacune des liaisons. Mêmes séries que la vue de l'intérieur (probe_success, probe_duration_seconds,
+// liaison_debit_montant_mbps) ; l'étiquette `point_de_vue` les distingue dans Prometheus (scrape/liaisons-observateur.yml).
+// Cibles : les adresses de la région sur chaque liaison (observateur/scrape/liaisons-observateur.yml), à fixer par le MOA ; sur le banc, des alias d'émulateur.
+prometheus.exporter.blackbox "liens" {
+  config = "{ modules: { http_liaison: { prober: http, timeout: 4s, http: { preferred_ip_protocol: ip4, valid_status_codes: [200] } } } }"
+}
+
+prometheus.exporter.unix "debit" {
+  set_collectors = ["textfile"]
+  textfile {
+    directory = "/metriques"
+  }
+}

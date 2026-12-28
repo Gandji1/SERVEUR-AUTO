@@ -15,6 +15,8 @@ import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
 import { banc, requete, type Banc, type Locataire } from './api-base.js';
 import { creerApplication } from './application-essai.js';
 import { provisionnerCompte } from './comptes-plateforme.js';
+import { executerExercice, sauvegardeValidee } from '../../apps/api/src/domaine/sauvegardes-exercices.js';
+import type { SourceVerifiable } from '../../apps/api/src/domaine/sauvegardes-restauration.js';
 import { DepotMemoire, genererCles, octets, SourceMemoire, SourcesMemoire } from './sauvegardes-banc.js';
 
 const cles = genererCles();
@@ -89,6 +91,28 @@ describe('BAK-02, ADM-01 — lister : une organisation ne voit que ses sauvegard
     const croise = await requete(b.serveur, 'GET', base(z), { jeton: a.l.jeton });
     expect(croise).toMatchObject({ statut: 404, corps: { code: 'APPLICATION_NOT_FOUND' } });
     expect(JSON.stringify(croise.corps)).not.toContain(z.app.id.slice(0, 8) + 'zz');
+  });
+
+  it('BAK-06 : une sauvegarde jamais restaurée n’est pas déclarée valide (validee=false) ; elle l’est après un exercice réussi', async () => {
+    const a = await jeu();
+    const id = await sauvegarderManuelle(a);
+    const lire = async (): Promise<boolean | undefined> =>
+      ((await requete(b.serveur, 'GET', base(a), { jeton: a.l.jeton })).corps['elements'] as { validee: boolean }[])[0]
+        ?.validee;
+    expect(await lire()).toBe(false);
+    const v: SourceVerifiable = {
+      lister: () => a.source.lister(),
+      exporter: (e) => a.source.exporter(e),
+      restaurer: (e, o, c) => a.source.restaurer(e, o, c),
+      verifier: (e) => Promise.resolve({ element: e.nom, conforme: true, detail: 'identique' }),
+    };
+    const r = await executerExercice(
+      { ...moteur, verifiables: { pour: () => Promise.resolve(v) } },
+      { type: 'echantillon_hebdomadaire', periode: '2026-W01', sujet: `application:${a.app.id}`, sauvegardeId: id },
+    );
+    expect(r.etat).toBe('REUSSI');
+    expect(await lire()).toBe(true);
+    expect(await sauvegardeValidee(moteur, id)).toBe(true);
   });
 
   it('ADM-01 : sans la portée sauvegardes:restaurer, lister, restaurer et supprimer sont refusés (403)', async () => {
@@ -215,6 +239,98 @@ describe('BAK-02 — restaurer', () => {
     } finally {
       (b.config as { sauvegardes?: MoteurSauvegardes }).sauvegardes = moteur;
     }
+    expect(a.source.restaurations).toHaveLength(0);
+  });
+});
+
+describe('BAK-03 — restaurer l’application complète par la route de restauration', () => {
+  const verifiable = (s: SourceMemoire, conforme = true): SourceVerifiable => ({
+    lister: () => s.lister(),
+    exporter: (e) => s.exporter(e),
+    restaurer: (e, o, c) => s.restaurer(e, o, c),
+    verifier: (e) => Promise.resolve({ element: e.nom, conforme, detail: conforme ? 'identique' : 'écart' }),
+  });
+  const complet = (a: Jeu, id: string): string => `${base(a)}/${id}/actions/restaurer`;
+
+  it('BAK-03 : « application: true » restaure tous les éléments, contrôle chacun, rend le rapport et audite', async () => {
+    const a = await jeu();
+    sources.parSujet.set(`application:${a.app.id}`, verifiable(a.source));
+    const id = await sauvegarderManuelle(a);
+    const r = await requete(b.serveur, 'POST', complet(a, id), {
+      jeton: a.l.jeton,
+      corps: { application: true, cible: { lieu: 'isole', espace: 'app1' } },
+    });
+    expect(r.statut, JSON.stringify(r.corps)).toBe(200);
+    expect(r.corps).toMatchObject({
+      restaures: ['base_a'],
+      conforme: true,
+      verifications: [{ element: 'base_a', conforme: true }],
+    });
+    expect(a.source.restaurations).toHaveLength(1);
+    expect((await audits('sauvegarde.restaurer_application')).map((x) => x.ressource)).toContain(`sauvegarde/${id}`);
+  });
+
+  it('BAK-03 : un contrôle en écart rend conforme=false (jamais un succès affirmé)', async () => {
+    const a = await jeu();
+    sources.parSujet.set(`application:${a.app.id}`, verifiable(a.source, false));
+    const id = await sauvegarderManuelle(a);
+    const r = await requete(b.serveur, 'POST', complet(a, id), {
+      jeton: a.l.jeton,
+      corps: { application: true, cible: { lieu: 'isole', espace: 'app2' } },
+    });
+    expect(r.corps).toMatchObject({ conforme: false, verifications: [{ conforme: false }] });
+  });
+
+  it('ADM-01 BAK-03 : un locataire ne restaure pas l’application d’un autre — 404, aucune restauration, aucun audit', async () => {
+    const a = await jeu();
+    const z = await jeu();
+    sources.parSujet.set(`application:${a.app.id}`, verifiable(a.source));
+    sources.parSujet.set(`application:${z.app.id}`, verifiable(z.source));
+    const idA = await sauvegarderManuelle(a);
+    const avant = (await audits('sauvegarde.restaurer_application')).length;
+    const corps = { application: true, cible: { lieu: 'isole', espace: 'app3' } };
+    expect(await requete(b.serveur, 'POST', complet(a, idA), { jeton: z.l.jeton, corps })).toMatchObject({
+      statut: 404,
+      corps: { code: 'APPLICATION_NOT_FOUND' },
+    });
+    expect(await requete(b.serveur, 'POST', complet(z, idA), { jeton: z.l.jeton, corps })).toMatchObject({
+      statut: 404,
+      corps: { code: 'BACKUP_NOT_FOUND' },
+    });
+    expect(a.source.restaurations).toHaveLength(0);
+    expect(z.source.restaurations).toHaveLength(0);
+    expect((await audits('sauvegarde.restaurer_application')).length).toBe(avant);
+  });
+
+  it('ADM-01 BAK-03 : sans la portée sauvegardes:restaurer, la restauration d’application est refusée (403)', async () => {
+    const a = await jeu();
+    sources.parSujet.set(`application:${a.app.id}`, verifiable(a.source));
+    const id = await sauvegarderManuelle(a);
+    const sans = await b.jetonDe(a.l, ['applications:lire', 'sauvegardes:telecharger']);
+    expect(
+      await requete(b.serveur, 'POST', complet(a, id), {
+        jeton: sans,
+        corps: { application: true, cible: { lieu: 'origine' } },
+      }),
+    ).toMatchObject({ statut: 403, corps: { code: 'SCOPE_INSUFFICIENT' } });
+    expect(a.source.restaurations).toHaveLength(0);
+  });
+
+  it('BAK-03 : « application » et « elements » s’excluent (422) ; une source non contrôlable est refusée (422), sans effet', async () => {
+    const a = await jeu(); // source en mémoire sans contrôle
+    const id = await sauvegarderManuelle(a);
+    expect(
+      await requete(b.serveur, 'POST', complet(a, id), {
+        jeton: a.l.jeton,
+        corps: { application: true, elements: ['base_a'], cible: { lieu: 'origine' } },
+      }),
+    ).toMatchObject({ statut: 422 });
+    expect(
+      await requete(b.serveur, 'POST', complet(a, id), {
+        jeton: a.l.jeton,
+        corps: { application: true, cible: { lieu: 'isole', espace: 'app4' } },
+      }),
+    ).toMatchObject({ statut: 422, corps: { code: 'BACKUP_SOURCE_NOT_VERIFIABLE' } });
     expect(a.source.restaurations).toHaveLength(0);
   });
 });
@@ -400,5 +516,53 @@ describe('ADM-01 — comptes de la plateforme (session du panneau) : le droit de
       ).toMatchObject({ statut: 403, corps: { code: 'FORBIDDEN' } });
     }
     expect(a.source.restaurations).toHaveLength(0);
+  });
+
+  const corpsPerte = (o: Record<string, unknown> = {}): Record<string, unknown> => ({
+    site: 'paris',
+    debut: '2026-09-03T08:00:00Z',
+    fin: '2026-09-03T20:00:00Z',
+    rtoSecondes: 86_400,
+    preuve: 'preuves/exercice-paris-2026-s2.sig',
+    reussi: true,
+    ...o,
+  });
+
+  it('BAK-06 : l’exercice de perte de site est enregistré par la route (RTO et preuve fournis) ; hors RTO, échec ; sans RTO ni preuve, refusé', async () => {
+    const sa = avec(await temoin(['super_administrateur']));
+    const url = '/api/v1/exercices/perte-de-site';
+    const ok = await requete(b.serveur, 'POST', url, { ...sa, corps: corpsPerte() });
+    expect(ok, JSON.stringify(ok.corps)).toMatchObject({ statut: 200, corps: { etat: 'REUSSI' } });
+    const ligne = await b.pool.query<{ resultat: { rto_secondes: number; preuve: string } }>(
+      'SELECT resultat FROM exercices_restauration WHERE id = $1',
+      [ok.corps['id']],
+    );
+    expect(ligne.rows[0]?.resultat).toMatchObject({
+      rto_secondes: 86_400,
+      preuve: 'preuves/exercice-paris-2026-s2.sig',
+    });
+    const trop = await requete(b.serveur, 'POST', url, {
+      ...sa,
+      corps: corpsPerte({ site: 'lyon', fin: '2026-09-05T20:00:00Z' }),
+    });
+    expect(trop.corps).toMatchObject({ etat: 'ECHEC' });
+    // Un seul exercice non échoué par site et par semestre : le doublon est un conflit, pas une erreur interne.
+    expect(await requete(b.serveur, 'POST', url, { ...sa, corps: corpsPerte() })).toMatchObject({
+      statut: 409,
+      corps: { code: 'EXERCICE_DEJA_ENREGISTRE' },
+    });
+    for (const retire of ['rtoSecondes', 'preuve']) {
+      const corps = Object.fromEntries(Object.entries(corpsPerte()).filter(([k]) => k !== retire));
+      expect((await requete(b.serveur, 'POST', url, { ...sa, corps })).statut, retire).toBe(400);
+    }
+    expect((await requete(b.serveur, 'POST', url, { ...sa, corps: corpsPerte({ rtoSecondes: 0 }) })).statut).toBe(400);
+  });
+
+  it('BAK-06 : un support et un auditeur n’enregistrent pas d’exercice de perte de site (403)', async () => {
+    for (const role of ['support', 'auditeur']) {
+      const s = avec(await temoin([role]));
+      const r = await requete(b.serveur, 'POST', '/api/v1/exercices/perte-de-site', { ...s, corps: corpsPerte() });
+      expect(r.statut, role).toBe(403);
+    }
   });
 });

@@ -1,0 +1,126 @@
+{
+  "uid": "souverain-actions-changements",
+  "title": "SouverainNet — actions automatiques et changements",
+  "tags": ["souverainnet", "OBS-12"],
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Actions automatiques (AUT-12) — journal d'audit",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "journal-audit"
+      },
+      "gridPos": {
+        "h": 12,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "journal-audit"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT date AS time, auteur, action, ressource, motif, resultat FROM supervision_actions WHERE categorie = 'automatique' ORDER BY date DESC LIMIT 200"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Changements (EXP-06) — journal d'audit",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "journal-audit"
+      },
+      "gridPos": {
+        "h": 12,
+        "w": 24,
+        "x": 0,
+        "y": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "journal-audit"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT date AS time, auteur, action, ressource FROM supervision_actions WHERE categorie = 'changement' ORDER BY date DESC LIMIT 200"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Actions automatiques journalisées",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "journal-audit"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "journal-audit"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) AS actions FROM supervision_actions WHERE categorie = 'automatique'"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Changements journalisés",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "journal-audit"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "journal-audit"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) AS changements FROM supervision_actions WHERE categorie = 'changement'"
+        }
+      ]
+    }
+  ]
+}

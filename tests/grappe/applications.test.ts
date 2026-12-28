@@ -58,22 +58,30 @@ import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
 import { espacesKubernetes, type AccesApi } from '../../apps/api/src/infra/espaces-k8s.js';
 import { registreHttp } from '../../apps/api/src/infra/registre-oci.js';
 import { banc, requete, type Banc, type Locataire } from '../integration/api-base.js';
+import { cleEphemere } from '../integration/outils/registre-essai.js';
+import { configurerKyverno } from './outils/kyverno-essai.js';
 import {
-  attendreZot,
-  cleEphemere,
-  construireEtPousser,
-  demarrerZot,
-  signerImage,
-  type ZotEssai,
-} from '../integration/outils/registre-essai.js';
+  attendreZotTls,
+  construireEtPousserTls,
+  demarrerZotTls,
+  signerImageTls,
+  type ZotTls,
+} from './outils/registre-tls.js';
 import type { Manifeste } from '../../contracts/src/manifeste.js';
 
 const R = new URL('../../', import.meta.url).pathname;
 const GRAPPE = 'souverain-grappe-essai';
 // Code de l'agent qui lance l'essai : noms de conteneur, de registre admis et de clé de ConfigMap propres à chacun.
 const AGENT = process.env['SOUVERAIN_AGENT'] ?? 'a6';
-const REG = `registre-${AGENT}.interne:5000`;
+// Registre interne d'essai (Zot, TLS) : son nom est celui de son conteneur sur le réseau Docker de la grappe, que
+// Kyverno (vérification des signatures, SEC-11) et les nœuds (tirage des images) savent résoudre.
+const ZOT_NOM = `${GRAPPE}-zot-${AGENT}-app`;
+const REG = `${ZOT_NOM}:5000`;
 const CLE_REGISTRE = `${AGENT}-t211`;
+
+// Syft interroge le Zot d'essai en TLS (autorité d'essai éphémère) : vérification du certificat désactivée pour ce
+// client d'essai seulement ; Kyverno et les nœuds, eux, font confiance à l'autorité d'essai.
+process.env['SYFT_REGISTRY_INSECURE_SKIP_TLS_VERIFY'] = 'true';
 
 const docker = (...a: string[]): string =>
   execFileSync('docker', a, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).trim();
@@ -97,7 +105,8 @@ const existeEspace = (ns: string): boolean => kubectlSoft('get', 'namespace', ns
 
 let pool: pg.Pool;
 let fermerBase: () => Promise<void>;
-let zot: ZotEssai;
+let zot: ZotTls;
+let rendreKyverno: () => void = () => undefined;
 let acces: AccesApi;
 let org = '';
 let api: Banc;
@@ -118,8 +127,8 @@ const DOCKERFILE_MAUVAISE = 'FROM mirror.gcr.io/library/busybox:1.37.0\nUSER 655
 /** Pousse l'image au Zot, la signe, et la rend disponible sur chaque nœud sous son nom interne (sans téléchargement). */
 async function preparerImage(nom: string, dockerfile: string): Promise<void> {
   const depot = `${orgIdent}/${nom}`;
-  const digest = construireEtPousser(zot, depot, 'v1', dockerfile);
-  await signerImage(zot, depot, digest, cle.privee);
+  const digest = construireEtPousserTls(zot, depot, 'v1', dockerfile);
+  await signerImageTls(zot, depot, digest, cle.privee);
   const ref = `${REG}/${depot}@${digest}`;
   const archive = execFileSync('docker', ['save', `${zot.adresse}/${depot}:v1`], { maxBuffer: 256 * 1024 * 1024 });
   for (const n of noeuds()) {
@@ -191,7 +200,7 @@ beforeAll(async () => {
     cle: Buffer.from(us?.['client-key-data'] ?? '', 'base64'),
   };
   // Admission de la grappe (T2-10) : posée seulement si elle ne l'est pas déjà (ne jamais écraser la liste d'un autre essai).
-  if (kubectlSoft('get', 'validatingadmissionpolicy', 'souverain-charges-locataires').statut !== 0)
+  if (kubectlSoft('get', 'validatingpolicies.policies.kyverno.io', 'souverain-charges-locataires').statut !== 0)
     expect(
       appliquerYaml(readFileSync(join(R, 'infra/platform/admission/politique-locataires.yaml'), 'utf8')).statut,
     ).toBe(0);
@@ -210,8 +219,11 @@ beforeAll(async () => {
     JSON.stringify({ data: { [CLE_REGISTRE]: `${REG}/` } }),
   );
   modeleEspace = readFileSync(join(R, 'infra/platform/admission/espace-locataire.yaml'), 'utf8');
-  zot = demarrerZot(`${AGENT}-zot-app`);
-  await attendreZot(zot);
+  zot = demarrerZotTls(ZOT_NOM, `k3d-${GRAPPE}`);
+  await attendreZotTls(zot);
+  rendreKyverno = configurerKyverno(GRAPPE, zot, cle.publique);
+  // Kyverno propage une configuration modifiée à ses webhooks en quelques secondes.
+  await new Promise((r) => setTimeout(r, 20_000));
   await preparerImage('v1', dockerfileHttp('v1'));
   await preparerImage('v2', dockerfileHttp('v2'));
   await preparerImage('v3', dockerfileHttp('v3'));
@@ -231,15 +243,16 @@ afterAll(async () => {
     '-p',
     JSON.stringify([{ op: 'remove', path: `/data/${CLE_REGISTRE}` }]),
   );
+  rendreKyverno();
   zot.arreter();
   await fermerBase();
 }, 120_000);
 
 const chaine = (o: Partial<ChaineConstruction> = {}): ChaineConstruction => ({
-  registre: registreHttp(`http://${zot.adresse}`),
+  registre: registreHttp(`https://${zot.adresse}`, Buffer.from(zot.ca)),
   adresseRegistre: zot.adresse,
   cles: [{ pem: cle.publique }],
-  sbom: sbomSyft(join(R, '.outils/bin/syft'), true),
+  sbom: sbomSyft(join(R, '.outils/bin/syft'), false),
   // L'analyse réelle (osv-scanner) est INDISPONIBLE d'ici : prouvée dans chaine-construction.test.ts. Ici, injectée.
   analyse: { analyser: () => Promise.resolve({ outil: 'injecte', failles: [] }) },
   ...o,
@@ -1120,7 +1133,6 @@ describe('APP-01 — arrêt brutal de l’exécutant : reprise au redémarrage, 
 describe('APP-01 — création de bout en bout par l’API, image tirée du registre interne, en moins de 5 minutes', () => {
   const dockerfileAlpine = `FROM mirror.gcr.io/library/alpine:3.22\nRUN mkdir /www && echo ok > /www/ok && chown -R 65532 /www\nUSER 65532\nCMD ["httpd","-f","-p","8080","-h","/www"]\n`;
   const certs = `/var/lib/rancher/k3s/agent/etc/containerd/certs.d/${REG}`;
-  const reseau = `k3d-${GRAPPE}`;
   const nsPasserelle = `${AGENT}-passerelle`;
   const nsEtranger = `${AGENT}-etranger`;
   const dossiersBase: string[] = [];
@@ -1128,7 +1140,6 @@ describe('APP-01 — création de bout en bout par l’API, image tirée du regi
   afterAll(async () => {
     if (arreter !== undefined) await arreter();
     for (const n of noeuds()) spawnSync('docker', ['exec', n, 'rm', '-rf', certs]);
-    spawnSync('docker', ['network', 'disconnect', reseau, `${AGENT}-zot-app`]);
     for (const ns of [nsPasserelle, nsEtranger])
       kubectlSoft('delete', 'namespace', ns, '--ignore-not-found', '--wait=false');
     for (const d of dossiersBase) rmSync(d, { recursive: true, force: true });
@@ -1139,25 +1150,22 @@ describe('APP-01 — création de bout en bout par l’API, image tirée du regi
 
   it('APP-01 : POST /applications → EN_SERVICE, puis réponse HTTP par la passerelle ; durée < 5 min ; le namespace non étiqueté « passerelle » n’atteint pas l’application', async () => {
     // Outillage d'essai (hors mesure) : le registre est joignable des nœuds, et l'image n'y est PAS préchargée.
-    spawnSync('docker', ['network', 'connect', reseau, `${AGENT}-zot-app`]);
-    const ip = docker(
-      'inspect',
-      '-f',
-      `{{(index .NetworkSettings.Networks "${reseau}").IPAddress}}`,
-      `${AGENT}-zot-app`,
-    );
-    const hosts = `server = "http://${ip}:5000"\n[host."http://${ip}:5000"]\n  capabilities = ["pull", "resolve"]\n`;
-    for (const n of noeuds())
-      execFileSync('docker', ['exec', '-i', n, 'sh', '-c', `mkdir -p '${certs}' && cat > '${certs}/hosts.toml'`], {
-        input: hosts,
+    // Le Zot est sur le réseau Docker de la grappe (nom résolu par les nœuds) ; les nœuds ne lui font confiance que par
+    // l'autorité d'essai, posée ici comme le ferait l'inscription d'un nœud (hosts.toml de containerd).
+    const hosts = `server = "https://${REG}"\n[host."https://${REG}"]\n  capabilities = ["pull", "resolve"]\n  ca = "${certs}/ca.crt"\n`;
+    for (const n of noeuds()) {
+      execFileSync('docker', ['exec', '-i', n, 'sh', '-c', `mkdir -p '${certs}' && cat > '${certs}/ca.crt'`], {
+        input: zot.ca,
       });
+      execFileSync('docker', ['exec', '-i', n, 'sh', '-c', `cat > '${certs}/hosts.toml'`], { input: hosts });
+    }
     const depot = `${orgIdent}/bout-en-bout`;
-    const digest = construireEtPousser(zot, depot, 'v1', dockerfileAlpine);
-    await signerImage(zot, depot, digest, cle.privee);
+    const digest = construireEtPousserTls(zot, depot, 'v1', dockerfileAlpine);
+    await signerImageTls(zot, depot, digest, cle.privee);
     for (const n of noeuds())
       expect(docker('exec', n, 'ctr', '-n', 'k8s.io', 'images', 'ls'), `${n} : image préchargée`).not.toContain(digest);
     // Analyse réelle hors ligne : base locale sans faille applicable au paquet musl du SBOM de cette image.
-    const sbom = await sbomSyft(join(R, '.outils/bin/syft'), true).produire(`${zot.adresse}/${depot}@${digest}`);
+    const sbom = await sbomSyft(join(R, '.outils/bin/syft'), false).produire(`${zot.adresse}/${depot}@${digest}`);
     const musl = (JSON.parse(sbom.contenu) as { components: { purl?: string }[] }).components
       .map((x) => /^pkg:apk\/alpine\/([^@?]+)@([^?]+)\?.*distro=(?:alpine-)?(\d+\.\d+)/.exec(x.purl ?? ''))
       .find((m) => m !== null && m[1] === 'musl');
@@ -1234,7 +1242,29 @@ spec:
         ).rows[0]?.identifiant_technique ?? '',
       ),
     );
-    await attendreCondition(async () => (await etatApp(applicationId)) === 'EN_SERVICE', 300_000);
+    await attendreCondition(async () => (await etatApp(applicationId)) === 'EN_SERVICE', 300_000).catch(
+      async (e: unknown) => {
+        // Diagnostic : état de l'application, tâches, évènements et pods de l'espace.
+        const t = await pool.query('SELECT type, etat, erreur_code FROM taches ORDER BY cree_le DESC LIMIT 3');
+        const ns = espaceDe(
+          (
+            await pool.query<{ identifiant_technique: string }>(
+              'SELECT identifiant_technique FROM applications WHERE id = $1',
+              [applicationId],
+            )
+          ).rows[0]?.identifiant_technique ?? '',
+        );
+        throw new Error(
+          `${String(e)} état=${await etatApp(applicationId)} tâches=${JSON.stringify(t.rows)}\n${kubectlSoft(
+            '-n',
+            ns,
+            'get',
+            'pods,events',
+          ).sortie.slice(-2500)}`,
+          { cause: e },
+        );
+      },
+    );
     const amont =
       (
         await pool.query<{ amont: string }>('SELECT amont FROM routes_passerelle WHERE application_id = $1 AND actif', [

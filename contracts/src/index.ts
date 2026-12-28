@@ -12,3 +12,4 @@ export * from './montant.js';
 export * from './hameconnage.js';
 export * from './bandeau.js';
 export * from './maintenance-noeuds.js';
+export * from './remediation.js';
