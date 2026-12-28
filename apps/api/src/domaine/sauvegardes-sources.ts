@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import type { CibleRestauration, ElementRef, SourceSujet } from './sauvegardes.js';
+import type { SourceVerifiable, VerificationElement } from './sauvegardes-restauration.js';
 
 /**
  * Sources de données des sauvegardes (BAK-02, BAK-08). Chaque source rend le CLAIR d'un élément ; le chiffrement
@@ -106,8 +108,13 @@ export class SourceDossiers {
     return d;
   }
 
-  /** Archive déterministe (ordre, dates et propriétaires normalisés) : la même donnée donne la même somme. */
-  exporter(e: ElementRef): Promise<Uint8Array> {
+  private destination(e: ElementRef, cible: CibleRestauration): string {
+    const d = this.dossier(e);
+    return cible.lieu === 'origine' ? d : `${d}.isole-${cible.espace.replace(/[^a-z0-9_]/g, '')}`;
+  }
+
+  /** Archive déterministe d'un dossier (ordre, dates et propriétaires normalisés) : la même donnée donne la même somme. */
+  private archiver(dossier: string): Promise<Uint8Array> {
     return executerLocal([
       'tar',
       '--sort=name',
@@ -118,20 +125,48 @@ export class SourceDossiers {
       '-cf',
       '-',
       '-C',
-      this.dossier(e),
+      dossier,
       '.',
     ]);
   }
 
+  exporter(e: ElementRef): Promise<Uint8Array> {
+    return this.archiver(this.dossier(e));
+  }
+
   async restaurer(e: ElementRef, octets: Uint8Array, cible: CibleRestauration): Promise<void> {
-    const d = this.dossier(e);
-    const dest = cible.lieu === 'origine' ? d : `${d}.isole-${cible.espace.replace(/[^a-z0-9_]/g, '')}`;
+    const dest = this.destination(e, cible);
     mkdirSync(dest, { recursive: true });
     // Restauration complète : l'état d'origine remplace le contenu, il ne s'y ajoute pas.
     for (const f of readdirSync(dest)) rmSync(join(dest, f), { recursive: true, force: true });
     await executerLocal(['tar', '-xf', '-', '-C', dest], octets);
   }
+
+  /** Relecture comparée : l'archive déterministe du dossier restauré a la même somme que la sauvegarde. */
+  async verifier(e: ElementRef, clair: Uint8Array, cible: CibleRestauration): Promise<VerificationElement> {
+    const somme = (o: Uint8Array): string => createHash('sha256').update(o).digest('hex');
+    const conforme = somme(await this.archiver(this.destination(e, cible))) === somme(clair);
+    return {
+      element: e.nom,
+      conforme,
+      detail: conforme ? 'dossier identique à la sauvegarde' : 'dossier différent de la sauvegarde',
+    };
+  }
+
+  nettoyer(e: ElementRef, cible: CibleRestauration): Promise<void> {
+    if (cible.lieu === 'isole') rmSync(this.destination(e, cible), { recursive: true, force: true });
+    return Promise.resolve();
+  }
 }
+
+/** Dossiers sauvegardés, restaurables ET contrôlables (exercices de restauration, BAK-06). */
+export const dossiersVerifiables = (s: SourceDossiers): SourceVerifiable => ({
+  lister: () => Promise.resolve(s.lister()),
+  exporter: (e) => s.exporter(e),
+  restaurer: (e, o, c) => s.restaurer(e, o, c),
+  verifier: (e, o, c) => s.verifier(e, o, c),
+  nettoyer: (e, c) => s.nettoyer(e, c),
+});
 
 export const sourcePour = (s: SourcePostgresql | SourceDossiers): SourceSujet => ({
   lister: () => Promise.resolve(s.lister()),

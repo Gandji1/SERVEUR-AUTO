@@ -7,7 +7,7 @@
  * exécution des commandes de sauvegarde dans les pods.
  */
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,6 +26,7 @@ import { ChiffreurAge } from '../../apps/api/src/domaine/sauvegardes-chiffrement
 import type { MoteurSauvegardes } from '../../apps/api/src/domaine/sauvegardes.js';
 import { attribuer } from '../../apps/api/src/domaine/noms.js';
 import { creerOrganisation } from '../../apps/api/src/domaine/organisations.js';
+import { dossiersVerifiables, SourceDossiers } from '../../apps/api/src/domaine/sauvegardes-sources.js';
 import { executerSuivante } from '../../apps/api/src/domaine/taches.js';
 import { transaction } from '../../apps/api/src/donnees/base.js';
 import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
@@ -204,6 +205,148 @@ describe('BAK-01, BAK-04 — le point d’entrée lance les sauvegardes (tâche 
       await s.fermer();
     }
   }, 120_000);
+
+  it('BAK-06 : le point d’entrée lance les exercices : un exercice hebdomadaire restaure la sauvegarde dans un espace isolé, la contrôle, puis retire l’espace', async () => {
+    const s = await demarrer({
+      ...envBase(),
+      ...envSauvegardes(urlS3, {
+        SOUVERAIN_SAUVEGARDES_INTERVALLE_S: '1',
+        SOUVERAIN_SAUVEGARDES_EXERCICES_INTERVALLE_S: '1',
+        SOUVERAIN_SAUVEGARDES_IDENTITE: fichierIdentite,
+      }),
+    });
+    try {
+      const fin = Date.now() + 60_000;
+      let ligne: { etat: string; resultat: { verifications: { conforme: boolean; detail: string }[] } } | undefined;
+      while (Date.now() < fin && ligne === undefined) {
+        ligne = (
+          await base.pool.query<{ etat: string; resultat: { verifications: { conforme: boolean; detail: string }[] } }>(
+            "SELECT etat, resultat FROM exercices_restauration WHERE type = 'echantillon_hebdomadaire' AND sujet = 'plateforme:supervision' AND etat = 'REUSSI'",
+          )
+        ).rows[0];
+        if (ligne === undefined) await new Promise((ok) => setTimeout(ok, 500));
+      }
+      expect(ligne, 'aucun exercice hebdomadaire exécuté par le point d’entrée').toBeDefined();
+      expect(ligne?.resultat.verifications.every((v) => v.conforme)).toBe(true);
+      expect(ligne?.resultat.verifications[0]?.detail).toMatch(/identique/);
+    } finally {
+      await s.fermer();
+    }
+    // L'espace isolé de l'exercice est retiré ; la donnée en service n'a pas bougé.
+    expect(readdirSync(dossier).filter((f) => f.includes('.isole-'))).toEqual([]);
+    expect(readdirSync(donneesPlateforme)).toEqual(['regles.yaml']);
+  }, 120_000);
+
+  it('BAK-06 : un exercice qui échoue (identité de restauration non fournie) alerte l’astreinte', async () => {
+    const recues: string[] = [];
+    const astreinte = createServer((req, rep) => {
+      const morceaux: Buffer[] = [];
+      req.on('data', (c: Buffer) => morceaux.push(c));
+      req.on('end', () => {
+        recues.push(Buffer.concat(morceaux).toString('utf8'));
+        rep.writeHead(200);
+        rep.end();
+      });
+    });
+    await new Promise<void>((ok) => astreinte.listen(0, '127.0.0.1', ok));
+    const registre = join(dossier, 'registre-images');
+    mkdirSync(registre, { recursive: true });
+    writeFileSync(join(registre, 'index.json'), '{}');
+    const sources2 = join(dossier, 'sources-deux.json');
+    writeFileSync(
+      sources2,
+      JSON.stringify({
+        plateforme: {
+          supervision: { dossiers: { regles: donneesPlateforme } },
+          'registre-images': { dossiers: { index: registre } },
+        },
+      }),
+    );
+    const s = await demarrer({
+      ...envBase(),
+      ...envSauvegardes(urlS3, {
+        SOUVERAIN_SAUVEGARDES_SOURCES: sources2,
+        SOUVERAIN_SAUVEGARDES_INTERVALLE_S: '1',
+        SOUVERAIN_SAUVEGARDES_EXERCICES_INTERVALLE_S: '1',
+        SOUVERAIN_SAUVEGARDES_ECHANTILLON: '1',
+      }),
+      SOUVERAIN_ALERTES_URL: `http://127.0.0.1:${String((astreinte.address() as { port: number }).port)}/alertes`,
+    });
+    try {
+      const fin = Date.now() + 60_000;
+      while (Date.now() < fin && !recues.some((r) => /exercice de restauration/.test(r)))
+        await new Promise((ok) => setTimeout(ok, 500));
+      expect(
+        recues.some((r) => /exercice de restauration échoué : plateforme:registre-images/.test(r)),
+        recues.join('|'),
+      ).toBe(true);
+      const ex = await base.pool.query<{ etat: string; erreur_code: string }>(
+        "SELECT etat, erreur_code FROM exercices_restauration WHERE sujet = 'plateforme:registre-images'",
+      );
+      expect(ex.rows[0]).toMatchObject({ etat: 'ECHEC', erreur_code: 'RESTORE_KEY_UNAVAILABLE' });
+    } finally {
+      await s.fermer();
+      astreinte.close();
+    }
+  }, 120_000);
+
+  it('BAK-03 BAK-06 : volumes et objets (restic), secrets et registre sont des sources du fichier SOURCES ; une entrée incohérente est refusée', async () => {
+    const avec = (entree: unknown): string => {
+      const f = join(dossier, `sources-${randomBytes(4).toString('hex')}.json`);
+      writeFileSync(f, JSON.stringify({ applications: { 'app-1': entree } }));
+      return f;
+    };
+    const ok = {
+      commande: ['/usr/bin/kubectl', 'exec', 'pod'],
+      bases: ['app_1'],
+      secrets: '/etc/secrets/app-1',
+      registre: true,
+      restic: { etiquette: 'app-1', jeux: [{ nature: 'volume', nom: 'donnees', chemin: '/srv/donnees' }] },
+    };
+    const complete = envSauvegardes('http://garage-sauvegarde.invalid:3900');
+    expect(() => sauvegardesDeLEnvironnement({ ...complete, SOUVERAIN_SAUVEGARDES_SOURCES: avec(ok) })).not.toThrow();
+    const refus: [string, unknown][] = [
+      ['restic sans commande', { restic: ok.restic }],
+      [
+        'jeu restic invalide',
+        { ...ok, restic: { etiquette: 'x', jeux: [{ nature: 'base', nom: 'n', chemin: '/a' }] } },
+      ],
+      ['restic sans jeu', { ...ok, restic: { etiquette: 'x', jeux: [] } }],
+      ['secrets relatif', { ...ok, secrets: 'secrets' }],
+      ['registre non booléen', { ...ok, registre: 'oui' }],
+    ];
+    for (const [nom, e] of refus)
+      expect(() => sauvegardesDeLEnvironnement({ ...complete, SOUVERAIN_SAUVEGARDES_SOURCES: avec(e) }), nom).toThrow(
+        'SOUVERAIN_SAUVEGARDES_SOURCES',
+      );
+  });
+
+  it('BAK-06 : un dossier restauré est CONTRÔLÉ : identique à la sauvegarde, ou écart détecté', async () => {
+    const d = join(dossier, 'controle');
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, 'a.txt'), 'a');
+    const v = dossiersVerifiables(new SourceDossiers({ d }));
+    const e = { nature: 'archive-dossier', nom: 'd' } as const;
+    const archive = await v.exporter(e);
+    const cible = { lieu: 'isole', espace: 'ctl1' } as const;
+    await v.restaurer(e, archive, cible);
+    expect((await v.verifier(e, archive, cible)).conforme).toBe(true);
+    writeFileSync(join(`${d}.isole-ctl1`, 'a.txt'), 'altéré');
+    expect((await v.verifier(e, archive, cible)).conforme).toBe(false);
+    await v.nettoyer?.(e, cible);
+    expect(readdirSync(dossier)).not.toContain('controle.isole-ctl1');
+  });
+
+  it('BAK-06 : variables des exercices invalides refusées au démarrage', () => {
+    const complete = envSauvegardes('http://garage-sauvegarde.invalid:3900');
+    for (const [nom, v] of [
+      ['SOUVERAIN_SAUVEGARDES_EXERCICES_INTERVALLE_S', '0'],
+      ['SOUVERAIN_SAUVEGARDES_SITES', 'Paris,'],
+      ['SOUVERAIN_SAUVEGARDES_ECHANTILLON', '1.5'],
+      ['SOUVERAIN_SAUVEGARDES_ECHANTILLON', '0'],
+    ] as const)
+      expect(() => sauvegardesDeLEnvironnement({ ...complete, [nom]: v }), `${nom}=${v}`).toThrow(nom);
+  });
 
   it('BAK-01 : sans variable SOUVERAIN_SAUVEGARDES_*, rien n’est sauvegardé et rien n’est faussement réussi (aucune ligne de catalogue)', async () => {
     const avant = Number(
