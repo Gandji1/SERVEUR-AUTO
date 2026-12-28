@@ -33,7 +33,9 @@ Numéros de migration : PRINCIPAL 0035 à 0049 ; EDMOND 0050 à 0079.
 | T3-05 supervision (OBS 01→06) | EDMOND | libre |
 | T3-14 migrations compatibles (ENG-09) | EDMOND | libre |
 | T3-13 correctifs et détection à l'exécution (SEC 04, 12) | EDMOND | libre, après T3-05 |
-| T3-03 sauvegardes (BAK 01, 02, 04, 07, 08) | à décider | dépend du moteur T2-11 : après sa fusion |
+| T3-03 sauvegardes (BAK 01, 02, 04, 07, 08) | PRINCIPAL | T2-11 fusionné ; en cours (agent h1) |
+| T3-02 tolérance aux pannes (CLU 12, 21 ; INV 04) | PRINCIPAL | après correction T2-08 (g4) |
+| T3-01 extension/retrait de nœuds (CLU 05, 06 ; EXP 08) | EDMOND ou libre | libre ; ne pas toucher serveur.ts, principal.ts, applications.ts, passerelles.ts |
 | T4-*, T5-*, T6-*, T7-* | non commencés | après L3 ; plusieurs exigent du matériel, des appareils, 72 h ou 30 jours réels |
 
 Fichiers sensibles partagés (ne les modifier qu'en bloc minimal et séparé, signaler dans le rapport) :
