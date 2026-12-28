@@ -1243,7 +1243,29 @@ spec:
         ).rows[0]?.identifiant_technique ?? '',
       ),
     );
-    await attendreCondition(async () => (await etatApp(applicationId)) === 'EN_SERVICE', 300_000);
+    await attendreCondition(async () => (await etatApp(applicationId)) === 'EN_SERVICE', 300_000).catch(
+      async (e: unknown) => {
+        // Diagnostic : état de l'application, tâches, évènements et pods de l'espace.
+        const t = await pool.query('SELECT type, etat, erreur_code FROM taches ORDER BY cree_le DESC LIMIT 3');
+        const ns = espaceDe(
+          (
+            await pool.query<{ identifiant_technique: string }>(
+              'SELECT identifiant_technique FROM applications WHERE id = $1',
+              [applicationId],
+            )
+          ).rows[0]?.identifiant_technique ?? '',
+        );
+        throw new Error(
+          `${String(e)} état=${await etatApp(applicationId)} tâches=${JSON.stringify(t.rows)}\n${kubectlSoft(
+            '-n',
+            ns,
+            'get',
+            'pods,events',
+          ).sortie.slice(-2500)}`,
+          { cause: e },
+        );
+      },
+    );
     const amont =
       (
         await pool.query<{ amont: string }>('SELECT amont FROM routes_passerelle WHERE application_id = $1 AND actif', [
