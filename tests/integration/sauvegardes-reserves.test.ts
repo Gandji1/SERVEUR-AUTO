@@ -175,7 +175,7 @@ describe('M18b BAK-04 — vérification hebdomadaire des journaux archivés', ()
   });
 });
 
-describe('BAK-02 (d) — la base refuse la fin de vie avant l’échéance de rétention (0052)', () => {
+describe('BAK-02 (d) — la base refuse la fin de vie avant l’échéance de rétention (0053)', () => {
   const reussie = async (fin: Date, retention: Date): Promise<string> => {
     const id = await creerApplicationEtat(proprietaire, 'EN_SERVICE');
     const s = await pool.query<{ id: string }>(

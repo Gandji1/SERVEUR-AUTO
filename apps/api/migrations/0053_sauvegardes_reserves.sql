@@ -1,4 +1,4 @@
--- 0052 — T3-03, réserves de vérification : (1) la fin de vie d'une sauvegarde (REUSSIE vers EXPIREE) est refusée par la
+-- 0053 — T3-03, réserves de vérification : (1) la fin de vie d'une sauvegarde (REUSSIE vers EXPIREE) est refusée par la
 -- base avant l'échéance de rétention ; (2) une copie physique PostgreSQL enregistre le segment de journal de son départ
 -- (lu de backup_label), pour que la restauration à un instant donné exige une chaîne de journaux qui commence là.
 -- Compatible avec la version précédente (ENG-09) : colonne facultative, fonction remplacée en place (la 0047 n'est
