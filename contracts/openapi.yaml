@@ -578,6 +578,151 @@ paths:
             application/octet-stream: { schema: { type: string, format: binary } }
         '404': { $ref: '#/components/responses/Probleme' }
         default: { $ref: '#/components/responses/Probleme' }
+  /applications/{applicationId}/backups:
+    parameters: [{ $ref: '#/components/parameters/ApplicationId' }]
+    get:
+      tags: [applications]
+      operationId: listerSauvegardes
+      description: >-
+        BAK-02 — sauvegardes de l'application (catalogue : jamais de contenu). Droit `sauvegarde.restaurer` (ADM-01) :
+        portée `sauvegardes:restaurer` pour un jeton d'API, rôle de la plateforme sinon. L'application d'une autre
+        organisation est introuvable (404). Sans service de sauvegarde configuré : 503 `BACKUP_SERVICE_NOT_CONFIGURED`.
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Limite'
+      responses:
+        '200':
+          description: Page de sauvegardes (plus récentes d'abord)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    required: [elements]
+                    properties:
+                      elements: { type: array, items: { $ref: '#/components/schemas/Sauvegarde' } }
+        '403': { $ref: '#/components/responses/Probleme' }
+        '404': { $ref: '#/components/responses/Probleme' }
+        '503': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /applications/{applicationId}/backups/{sauvegardeId}/actions/restaurer:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+      - $ref: '#/components/parameters/SauvegardeId'
+    post:
+      tags: [applications]
+      operationId: restaurerSauvegarde
+      description: >-
+        BAK-02 — restaure la sauvegarde complète ou des éléments choisis (une seule base), vers l'origine ou un espace
+        ISOLÉ. La cible est obligatoire (aucun écrasement implicite). Tout est lu, contrôlé et déchiffré AVANT la
+        première écriture. Droit `sauvegarde.restaurer`. Opération synchrone ; l'identité de restauration est fournie
+        par le site de sauvegarde (absente : 503 `RESTORE_KEY_UNAVAILABLE`). Auditée (`sauvegarde.restaurer`).
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [cible]
+              properties:
+                elements:
+                  type: array
+                  minItems: 1
+                  maxItems: 64
+                  uniqueItems: true
+                  items: { type: string, pattern: '^[A-Za-z0-9_.-]{1,120}$' }
+                cible:
+                  oneOf:
+                    - type: object
+                      additionalProperties: false
+                      required: [lieu]
+                      properties:
+                        lieu: { const: origine }
+                    - type: object
+                      additionalProperties: false
+                      required: [lieu, espace]
+                      properties:
+                        lieu: { const: isole }
+                        espace: { type: string, pattern: '^[a-z0-9_]{1,30}$' }
+      responses:
+        '200':
+          description: Éléments restaurés
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [restaures]
+                properties:
+                  restaures: { type: array, items: { type: string } }
+        '404': { $ref: '#/components/responses/Probleme' }
+        '409': { $ref: '#/components/responses/Probleme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        '503': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /applications/{applicationId}/backups/{sauvegardeId}/actions/supprimer:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+      - $ref: '#/components/parameters/SauvegardeId'
+    post:
+      tags: [applications]
+      operationId: supprimerSauvegarde
+      description: >-
+        BAK-02 — demande la suppression d'une sauvegarde SELON LA RÉTENTION : refusée avant l'échéance (409
+        `RETENTION_ACTIVE`) et pour la dernière sauvegarde réussie (409 `LAST_BACKUP`). Elle ne détruit rien : la
+        sauvegarde passe à EXPIREE et la purge est demandée au site de sauvegarde (BAK-05). Droit `sauvegarde.restaurer`
+        (aucun droit de suppression distinct dans la table des droits). Auditée (`sauvegarde.supprimer`).
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        '200':
+          description: Purge demandée
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, etat]
+                properties:
+                  id: { $ref: '#/components/schemas/Uuid' }
+                  etat: { const: EXPIREE }
+        '404': { $ref: '#/components/responses/Probleme' }
+        '409': { $ref: '#/components/responses/Probleme' }
+        '503': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /applications/{applicationId}/backups/{sauvegardeId}/elements/{element}/download:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+      - $ref: '#/components/parameters/SauvegardeId'
+      - name: element
+        in: path
+        required: true
+        schema: { type: string, pattern: '^[A-Za-z0-9_.-]{1,120}$' }
+    get:
+      tags: [applications]
+      operationId: telechargerSauvegarde
+      description: >-
+        BAK-02, BAK-04 — remet l'élément CHIFFRÉ (age) tel que déposé, jamais le clair ; la somme est contrôlée avant
+        remise (422 `BACKUP_CORRUPTED` sinon) et rappelée dans `X-Content-Sha256`. Droit `sauvegarde.telecharger`
+        (portée `sauvegardes:telecharger`) ; un opérateur de la plateforme exige une approbation distincte (non
+        livrée : 403 `APPROVAL_REQUIRED`). Auditée (`sauvegarde.telecharger`).
+      responses:
+        '200':
+          description: Objet chiffré
+          headers:
+            X-Content-Sha256: { schema: { type: string, pattern: '^[0-9a-f]{64}$' } }
+          content:
+            application/octet-stream: { schema: { type: string, format: binary } }
+        '404': { $ref: '#/components/responses/Probleme' }
+        '410': { $ref: '#/components/responses/Probleme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        '503': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
   /jobs/{tacheId}:
     parameters:
       - name: tacheId
@@ -1569,6 +1714,11 @@ components:
       in: path
       required: true
       schema: { $ref: '#/components/schemas/Uuid' }
+    SauvegardeId:
+      name: sauvegardeId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Uuid' }
     ChangementId:
       name: changementId
       in: path
@@ -1796,6 +1946,28 @@ components:
         date: { $ref: '#/components/schemas/Horodatage' }
         empreinte: { type: string, pattern: '^[0-9a-f]{64}$' }
         empreintePrecedente: { type: string, pattern: '^[0-9a-f]{64}$' }
+    Sauvegarde:
+      type: object
+      required: [id, declencheur, reference, etat, debut]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        declencheur: { enum: [automatique, manuelle, pre_migration, finale] }
+        reference: { type: boolean, description: Sauvegarde complète de référence (BAK-01). }
+        etat: { enum: [EN_COURS, REUSSIE, ECHEC, EXPIREE] }
+        erreur: { type: string, description: Code d'échec (jamais de détail). }
+        debut: { $ref: '#/components/schemas/Horodatage' }
+        fin: { $ref: '#/components/schemas/Horodatage' }
+        retentionJusquA: { $ref: '#/components/schemas/Horodatage' }
+        elements:
+          type: array
+          items:
+            type: object
+            required: [nom, nature, tailleChiffree, sha256Chiffre]
+            properties:
+              nom: { type: string }
+              nature: { enum: [base-logique, base-physique, archive-dossier] }
+              tailleChiffree: { type: integer }
+              sha256Chiffre: { type: string, pattern: '^[0-9a-f]{64}$' }
     Portee:
       description: API-05 — liste fermée, identique à PORTEES (apps/api/src/domaine/jetons-api.ts).
       enum:
@@ -1810,6 +1982,8 @@ components:
         - crochets:gerer
         - jetons:gerer
         - consommation:lire
+        - sauvegardes:restaurer
+        - sauvegardes:telecharger
     NouveauJetonApi:
       type: object
       additionalProperties: false

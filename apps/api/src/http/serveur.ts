@@ -31,6 +31,7 @@ import type { Redis } from 'iovalkey';
 import type pg from 'pg';
 import { creerCrochet, verifierDestination, type ConfigCrochets } from '../domaine/crochets.js';
 import { ErreurMetier } from '../domaine/erreurs.js';
+import { restaurer, supprimerSelonRetention, telecharger, type MoteurSauvegardes } from '../domaine/sauvegardes.js';
 import {
   authentifierJeton,
   creerJeton,
@@ -160,6 +161,8 @@ export interface ConfigApi {
   readonly moteur?: Moteur;
   /** DAT-10 à DAT-12 : stockage des médias (envoi présigné, promotion, service) ; absent : routes en 503. */
   readonly medias?: ConfigMedias;
+  /** T3-03 : service de sauvegarde (BAK-01, BAK-02, BAK-04) ; absent : routes de sauvegarde en 503, rien n'est simulé. */
+  readonly sauvegardes?: MoteurSauvegardes;
 }
 
 /**
@@ -1636,6 +1639,204 @@ export interface Serveur {
   fermer(): Promise<void>;
 }
 
+/**
+ * T3-03 (BAK-02, BAK-04) : sauvegardes d'une application — lister, restaurer, télécharger CHIFFRÉ, demander la
+ * suppression selon la rétention. Routes mixtes : le jeton d'API d'une organisation (portées `sauvegardes:*`, jamais
+ * plus que le rôle de son créateur) OU un compte de la plateforme (droits `sauvegarde.restaurer` et
+ * `sauvegarde.telecharger` de la table, ADM-01). Une organisation ne voit que ses applications : celle d'une autre est
+ * introuvable (404). La condition « approbation distincte » du téléchargement par un opérateur n'est PAS gérée : refusée
+ * (403 APPROVAL_REQUIRED). Les accès sont audités par le moteur (`sauvegarde.restaurer`, `sauvegarde.telecharger`).
+ */
+@Controller('api/v1')
+class ControleurSauvegardes {
+  constructor(@Inject(CONFIG) private readonly config: ConfigApi) {}
+
+  private moteur(): MoteurSauvegardes {
+    if (this.config.sauvegardes === undefined)
+      throw new ErreurMetier('BACKUP_SERVICE_NOT_CONFIGURED', 503, 'service de sauvegarde non configuré');
+    return this.config.sauvegardes;
+  }
+
+  /** Application visée : celle de l'organisation du jeton ; un compte de la plateforme voit toutes les applications. */
+  private async application(req: Requete, id: string): Promise<string> {
+    identifiant(id, 'APPLICATION_NOT_FOUND');
+    const organisation = req.souverain?.plateforme === undefined ? contexteDe(req).principal.organisationId : null;
+    const r = await this.config.pool.query(
+      'SELECT 1 FROM applications WHERE id = $1 AND ($2::uuid IS NULL OR organisation_id = $2::uuid)',
+      [id, organisation],
+    );
+    if (r.rowCount !== 1) throw new ErreurMetier('APPLICATION_NOT_FOUND', 404, 'application introuvable');
+    return id;
+  }
+
+  /** La sauvegarde doit appartenir à CETTE application (une sauvegarde d'une autre organisation est introuvable). */
+  private async sauvegarde(applicationId: string, id: string): Promise<string> {
+    identifiant(id, 'BACKUP_NOT_FOUND');
+    const r = await this.config.pool.query('SELECT 1 FROM sauvegardes WHERE id = $1 AND application_id = $2', [
+      id,
+      applicationId,
+    ]);
+    if (r.rowCount !== 1) throw new ErreurMetier('BACKUP_NOT_FOUND', 404, 'sauvegarde introuvable');
+    return id;
+  }
+
+  private ecrire<T>(
+    req: Requete,
+    operation: string,
+    corps: unknown,
+    travail: (auteur: string, c: Client, adresse: string | undefined) => Promise<{ statut: number; reponse: T }>,
+  ): Promise<{ statut: number; reponse: T; rejoue: boolean }> {
+    return req.souverain?.plateforme !== undefined
+      ? idempotentPlateforme(this.config, req, operation, corps, (c, x) => travail(x.auteur, c, x.adresse))
+      : idempotent(this.config, req, operation, corps, (c, x) => travail(x.auteur, c, x.adresse));
+  }
+
+  @Get('applications/:applicationId/backups')
+  @Exige('sauvegardes:restaurer')
+  @Plateforme('sauvegarde.restaurer')
+  async lister(
+    @Req() req: Requete,
+    @Param('applicationId') id: string,
+    @Query() q: Record<string, unknown>,
+  ): Promise<unknown> {
+    const application = await this.application(req, id);
+    this.moteur();
+    const principal =
+      req.souverain?.plateforme !== undefined
+        ? `oidc:${req.souverain.plateforme.sujet}`
+        : `jeton:${contexteDe(req).principal.id}`;
+    const tri = `listerSauvegardes:${application}:-id`;
+    const d = lirePage(q, {}, this.config.curseurs, principal, tri);
+    const r = await this.config.pool.query<{
+      id: string;
+      declencheur: string;
+      reference: boolean;
+      etat: string;
+      erreur_code: string | null;
+      debut: Date;
+      fin: Date | null;
+      retention_jusqu_a: Date | null;
+      elements: { nom: string; nature: string; taille: number; sha: string }[];
+    }>(
+      `SELECT s.id, s.declencheur, s.reference, s.etat, s.erreur_code, s.debut, s.fin, s.retention_jusqu_a,
+              coalesce((SELECT json_agg(json_build_object('nom', e.nom, 'nature', e.nature,
+                                                          'taille', e.taille_chiffree, 'sha', e.sha256_chiffre) ORDER BY e.nom)
+                          FROM elements_sauvegarde e WHERE e.sauvegarde_id = s.id), '[]'::json) AS elements
+         FROM sauvegardes s
+        WHERE s.application_id = $1 AND ($2::uuid IS NULL OR s.id < $2::uuid)
+        ORDER BY s.id DESC LIMIT $3`,
+      [application, d.position?.[0] ?? null, d.limite + 1],
+    );
+    return construirePage(
+      r.rows,
+      d,
+      this.config.curseurs,
+      principal,
+      tri,
+      (l) => [l.id],
+      (l) => ({
+        id: l.id,
+        declencheur: l.declencheur,
+        reference: l.reference,
+        etat: l.etat,
+        ...(l.erreur_code !== null ? { erreur: l.erreur_code } : {}),
+        debut: horodatage(l.debut),
+        ...(l.fin !== null ? { fin: horodatage(l.fin) } : {}),
+        ...(l.retention_jusqu_a !== null ? { retentionJusquA: horodatage(l.retention_jusqu_a) } : {}),
+        elements: l.elements.map((e) => ({
+          nom: e.nom,
+          nature: e.nature,
+          tailleChiffree: e.taille,
+          sha256Chiffre: e.sha,
+        })),
+      }),
+    );
+  }
+
+  @Post('applications/:applicationId/backups/:sauvegardeId/actions/restaurer')
+  @Exige('sauvegardes:restaurer')
+  @Plateforme('sauvegarde.restaurer')
+  async restaurer(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Param('applicationId') id: string,
+    @Param('sauvegardeId') sauvegardeId: string,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    const n = validerCorps('restaurerSauvegarde', corps) as {
+      elements?: string[];
+      cible: { lieu: 'origine' } | { lieu: 'isole'; espace: string };
+    };
+    const application = await this.application(req, id);
+    const sauvegarde = await this.sauvegarde(application, sauvegardeId);
+    const m = this.moteur();
+    const r = await this.ecrire(req, 'restaurerSauvegarde', corps, async (auteur) => ({
+      statut: 200,
+      reponse: await restaurer(m, {
+        sauvegardeId: sauvegarde,
+        ...(n.elements !== undefined ? { elements: n.elements } : {}),
+        cible: n.cible,
+        auteur,
+      }),
+    }));
+    return envoyer(rep, r);
+  }
+
+  @Post('applications/:applicationId/backups/:sauvegardeId/actions/supprimer')
+  @Exige('sauvegardes:restaurer')
+  @Plateforme('sauvegarde.restaurer')
+  async supprimer(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Param('applicationId') id: string,
+    @Param('sauvegardeId') sauvegardeId: string,
+    @Body() corps: unknown,
+  ): Promise<unknown> {
+    validerCorps('supprimerSauvegarde', corps ?? {});
+    const application = await this.application(req, id);
+    const sauvegarde = await this.sauvegarde(application, sauvegardeId);
+    const m = this.moteur();
+    const r = await this.ecrire(req, 'supprimerSauvegarde', corps ?? {}, async (auteur, c, adresse) => {
+      await supprimerSelonRetention(m, sauvegarde);
+      await auditer(c, {
+        auteur,
+        action: 'sauvegarde.supprimer',
+        ressource: `sauvegarde/${sauvegarde}`,
+        apres: { etat: 'EXPIREE' },
+        ...(adresse ? { adresse } : {}),
+      });
+      return { statut: 200, reponse: { id: sauvegarde, etat: 'EXPIREE' } };
+    });
+    return envoyer(rep, r);
+  }
+
+  /** BAK-04 : l'élément est remis CHIFFRÉ, tel que déposé ; sa somme est contrôlée avant remise par le moteur. */
+  @Get('applications/:applicationId/backups/:sauvegardeId/elements/:element/download')
+  @Exige('sauvegardes:telecharger')
+  @Plateforme('sauvegarde.telecharger')
+  async telecharger(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Param('applicationId') id: string,
+    @Param('sauvegardeId') sauvegardeId: string,
+    @Param('element') element: string,
+  ): Promise<Buffer> {
+    const application = await this.application(req, id);
+    const sauvegarde = await this.sauvegarde(application, sauvegardeId);
+    if (!/^[A-Za-z0-9_.-]{1,120}$/.test(element))
+      throw new ErreurMetier('BACKUP_ELEMENT_NOT_FOUND', 404, 'élément introuvable');
+    const m = this.moteur();
+    const auteur = req.souverain?.plateforme !== undefined ? contextePlateforme(req).auteur : contexteDe(req).auteur;
+    const r = await telecharger(m, { sauvegardeId: sauvegarde, element, auteur });
+    void rep.header('content-type', 'application/octet-stream');
+    void rep.header('content-disposition', `attachment; filename="${element}.age"`);
+    void rep.header('x-content-sha256', r.sha256);
+    void rep.header('x-content-type-options', 'nosniff');
+    void rep.header('cache-control', 'no-store');
+    return Buffer.from(r.octets);
+  }
+}
+
 /** Contrôleurs de l'API (source unique : le module et l'inventaire des routes en dérivent). */
 /**
  * CLU-04 à CLU-08, E-20 : nœuds. Côté administration : jetons d'inscription, liste, actions (tâches 202, une route
@@ -2171,6 +2372,7 @@ const CONTROLEURS = [
   ControleurNoeuds,
   ControleurApplications,
   ControleurMedias,
+  ControleurSauvegardes,
   ControleurDerogations,
   ControleurChangements,
   ControleurMesuresMontantes,

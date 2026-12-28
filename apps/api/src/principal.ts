@@ -39,8 +39,12 @@ import { isIP } from 'node:net';
  *   SOUVERAIN_MODELE_ESPACE    infra/platform/admission/espace-locataire.yaml
  *   SOUVERAIN_QUOTAS_DEFAUT    JSON {memoireOctets, processeurMillicoeurs, disqueOctets} des organisations sans quotas
  *   SOUVERAIN_BANC_SANS_GVISOR « oui » : nœuds sans gVisor (dev seulement)
- *   L'API Kubernetes est celle de la grappe (compte de service du pod) ; aucun service de données (PorteDonnees)
- *   n'est branché : suppression et migration restent refusées.
+ *   L'API Kubernetes est celle de la grappe (compte de service du pod).
+ *   Sauvegardes (T3-03, BAK-01, BAK-02, BAK-04, BAK-08 ; facultatif, tout ou rien ; branche aussi Moteur.donnees :
+ *   sauvegarde avant migration et finale avant suppression) : SOUVERAIN_SAUVEGARDES_S3, _REGION, _COMPARTIMENT, _CLE,
+ *                              _DESTINATAIRE, _SOURCES (obligatoires), _IDENTITE, _INTERVALLE_S (facultatives) ; détail :
+ *                              infra/sauvegardes-env.ts. Absent : service désactivé, routes en 503, suppression d'une
+ *                              application refusée (aucune sauvegarde simulée). La migration d'application n'est pas livrée.
  *   Service statique mutualisé (T2-13, APP-03, ADR-20 ; facultatif, tout ou rien, nécessite le moteur) :
  *   SOUVERAIN_STATIQUE_S3, _REGION, _QUARANTAINE, _CLE_QUARANTAINE, _CLAMD, _GARAGE_COMMANDE, _AMONT_WEB,
  *                              _DOMAINE_WEB (détail : infra/statique-env.ts). Absent : un site statique est refusé en 501.
@@ -89,6 +93,11 @@ import { executantsNoeuds, reconcilierNoeuds, SIGNAL_S, type PorteGrappe } from 
 import { grappeKubernetes } from './infra/grappe-k8s.js';
 import { espacesKubernetes } from './infra/espaces-k8s.js';
 import { statiqueDeLEnvironnement } from './infra/statique-env.js';
+import { sauvegardesDeLEnvironnement } from './infra/sauvegardes-env.js';
+import { ErreurMetier } from './domaine/erreurs.js';
+import type { PorteDonnees } from './domaine/deploiement.js';
+import { demarrerSauvegardes } from './domaine/sauvegardes-fond.js';
+import { porteSauvegardes, type MoteurSauvegardes } from './domaine/sauvegardes.js';
 import { registreHttp } from './infra/registre-oci.js';
 import { executantsApplications, nomsHebergesParApplication, type Moteur } from './domaine/applications.js';
 import { analyseOsvHorsLigne, sbomSyft } from './domaine/construction.js';
@@ -129,6 +138,16 @@ export function grappeDeLEnvironnement(
 }
 
 /**
+ * T3-03 (APP-02, APP-06, BAK-02) : porte de données du moteur de déploiement — la sauvegarde précédant une migration et
+ * la sauvegarde FINALE avant toute suppression passent par le moteur de sauvegarde. La migration d'une application
+ * n'a pas d'exécutant de production : elle est refusée (501), jamais simulée.
+ */
+export function porteDonnees(sauvegardes: MoteurSauvegardes): PorteDonnees {
+  return porteSauvegardes(sauvegardes, () =>
+    Promise.reject(new ErreurMetier('MIGRATION_NOT_DELIVERED', 501, 'APP-06 : migration d’application non livrée')),
+  );
+}
+
 /**
  * T2-11 : moteur de déploiement. Obligatoire en production (la plateforme déploie des applications) ; en dev,
  * absent si SOUVERAIN_REGISTRE_INTERNE ne l'est pas, et alors les routes `/applications` répondent 503. Tout ou
@@ -140,6 +159,8 @@ export function moteurDeLEnvironnement(
   profil: Profil,
   pool: Parameters<typeof executerSuivante>[0],
   dossierServiceAccount = '/var/run/secrets/kubernetes.io/serviceaccount',
+  /** T3-03 : service de sauvegarde ; présent, il devient la porte de données du moteur (sauvegarde finale, BAK-02). */
+  sauvegardes?: MoteurSauvegardes,
 ): Moteur | undefined {
   const registreInterne = env['SOUVERAIN_REGISTRE_INTERNE'];
   // T2-13 : service statique mutualisé ; absent, un site statique est refusé en 501 ; à moitié posé, démarrage refusé.
@@ -192,6 +213,7 @@ export function moteurDeLEnvironnement(
     modeleEspace: lireModeleEspace(exiger(env, 'SOUVERAIN_MODELE_ESPACE')),
     options: sansGvisor ? { bancSansGvisor: true } : {},
     ...(statique !== undefined ? { statique: statique.statique, archives: statique.archives } : {}),
+    ...(sauvegardes !== undefined ? { donnees: porteDonnees(sauvegardes) } : {}),
   };
 }
 
@@ -596,6 +618,8 @@ export async function demarrer(
   const brut = env['SOUVERAIN_PROFIL'] ?? 'prod';
   if (brut !== 'dev' && brut !== 'prod') throw new Error('SOUVERAIN_PROFIL : dev ou prod');
   const profil: Profil = brut;
+  // T3-03 : lue (et refusée si incomplète) avant de démarrer quoi que ce soit.
+  const sauvegardesConfig = sauvegardesDeLEnvironnement(env);
   const proprietaire = creerPool(exiger(env, 'SOUVERAIN_PG_MIGRATION'), { max: 1 });
   try {
     await migrer(proprietaire, fileURLToPath(new URL('../migrations', import.meta.url)));
@@ -627,9 +651,16 @@ export async function demarrer(
         });
   const proxy = env['SOUVERAIN_PROXY_SORTIE'];
   const [hoteProxy, portProxy] = proxy?.split(':') ?? [];
+  const alerter = (niveau: 'alerte' | 'erreur', message: string, champs: Record<string, unknown>): void => {
+    local(niveau, message, champs);
+    astreintes?.envoyer(niveau, message, champs);
+  };
+  const sauvegardes = sauvegardesConfig?.creer(pool, alerter);
+  if (sauvegardes === undefined)
+    local('alerte', 'sauvegardes non configurées (SOUVERAIN_SAUVEGARDES_* absentes) : aucune sauvegarde (BAK-01)');
   const grappe = grappeDeLEnvironnement(env);
   const clesConfiguration = clesConfigurationDeLEnvironnement(env, profil);
-  const moteur = moteurDeLEnvironnement(env, profil, pool, dossierServiceAccount);
+  const moteur = moteurDeLEnvironnement(env, profil, pool, dossierServiceAccount, sauvegardes);
   // T2-08 : routes de médias (stockage Garage, clamd) ; absentes, elles répondent 503 ; la purge démarre avec le serveur.
   const medias = mediasDeLEnvironnement(env, pool);
   // ADM-09 : lue (et refusée si incomplète en prod) avant de démarrer quoi que ce soit.
@@ -641,6 +672,7 @@ export async function demarrer(
     ...(grappe !== undefined ? { grappe } : {}),
     ...(moteur !== undefined ? { moteur } : {}),
     ...(medias !== undefined ? { medias } : {}),
+    ...(sauvegardes !== undefined ? { sauvegardes } : {}),
     ...(clesConfiguration !== undefined ? { clesConfiguration } : {}),
     ...(chainePubliee !== undefined ? { chainePubliee } : {}),
     ...configurationIdentite(env),
@@ -818,6 +850,11 @@ export async function demarrer(
     consommation === undefined
       ? (): Promise<void> => Promise.resolve()
       : demarrerConsommation(consommation, alerterFond);
+  // BAK-01, BAK-04, BAK-07 : sauvegardes automatiques, vérification d'intégrité, rétention et alertes, un tour à la fois.
+  const arreterSauvegardes =
+    sauvegardes === undefined || sauvegardesConfig === undefined
+      ? (): Promise<void> => Promise.resolve()
+      : demarrerSauvegardes(sauvegardes, sauvegardesConfig.intervalleMs);
   const arreterPublieur = demarrerPublieur(
     pool,
     valkey,
@@ -864,6 +901,7 @@ export async function demarrer(
       await arreterExecutant();
       await arreterSuspensions();
       await arreterConsommation();
+      await arreterSauvegardes();
       await arreterPublieur();
       await arreterDns();
       await arreterPasserelles();

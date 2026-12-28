@@ -621,6 +621,12 @@ describe('ADM-01 — matrice rôles × routes de la plateforme, éprouvée contr
     'POST /api/v1/changes/:changementId/actions/revenir': 'changement.declencher',
     'POST /api/v1/changes/:changementId/actions/annuler': 'changement.demander',
     'POST /api/v1/freezes': 'gel.declarer',
+    // T3-03 (BAK-02, BAK-04) : sauvegardes d'une application (routes mixtes : jeton d'organisation ou compte de plateforme).
+    'GET /api/v1/applications/:applicationId/backups': 'sauvegarde.restaurer',
+    'POST /api/v1/applications/:applicationId/backups/:sauvegardeId/actions/restaurer': 'sauvegarde.restaurer',
+    'POST /api/v1/applications/:applicationId/backups/:sauvegardeId/actions/supprimer': 'sauvegarde.restaurer',
+    'GET /api/v1/applications/:applicationId/backups/:sauvegardeId/elements/:element/download':
+      'sauvegarde.telecharger',
   };
 
   it('ADM-01 : chaque route de plateforme est gardée par l’action attendue, et aucune route n’échappe à la liste', () => {
