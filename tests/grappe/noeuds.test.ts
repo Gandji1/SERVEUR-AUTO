@@ -284,7 +284,16 @@ const pretsTous = async (n: number): Promise<boolean> =>
 
 beforeAll(async () => {
   const sim = join(R, 'infra/grappe/simulation.sh');
-  execFileSync(sim, ['creer'], { env: ENV, stdio: 'pipe', timeout: 900_000 });
+  // Hôte partagé et chargé : « creer » est idempotent (grappe présente = réutilisée, images réimportées) ; relancé
+  // si un nœud met plus de 2 min à démarrer son containerd.
+  for (let essai = 1; ; essai++) {
+    try {
+      execFileSync(sim, ['creer'], { env: ENV, stdio: 'pipe', timeout: 1_200_000 });
+      break;
+    } catch (e) {
+      if (essai >= 3) throw e;
+    }
+  }
   execFileSync(join(R, 'infra/platform/cnpg/simulation.sh'), ['installer'], {
     env: ENV,
     stdio: 'pipe',
