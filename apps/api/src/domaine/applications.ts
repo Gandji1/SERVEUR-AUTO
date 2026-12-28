@@ -881,8 +881,12 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
     const id = app.identifiant_technique;
     if (!(await m.grappe.espaceExiste(espaceDe(id)))) return;
     const image = await sourceImage(m.pool, m.registreInterne, app.organisation_id, app.manifeste.spec['source']);
+    // La marque du dernier redémarrage fait partie de l'état réel : la retirer changerait le gabarit de pod et
+    // relancerait toutes les instances alors que l'action compensée n'a rien changé.
+    const redemarrage = (await m.grappe.etatDeploiement(espaceDe(id), NOM_CHARGE))?.redemarrage;
+    const base = redemarrage !== undefined ? { ...opt, redemarrage } : opt;
     await m.grappe.appliquer(
-      objetsCharge(id, app.manifeste, image.reference, app.etat === 'ARRETEE' ? { ...opt, instances: 0 } : opt),
+      objetsCharge(id, app.manifeste, image.reference, app.etat === 'ARRETEE' ? { ...base, instances: 0 } : base),
     );
     await c.query('UPDATE routes_application SET actif = $2, maj_le = now() WHERE application_id = $1', [
       app.id,
