@@ -69,3 +69,8 @@ facturation FIN-02, T5-06) ; trafic d'un site hors passerelle, volumes persistan
 ## Procédure d'intégration
 EDMOND pousse `edmond/<ticket>` avec rapport en tête du dernier message de commit. Le PRINCIPAL fusionne, rejoue portes
 et tests, lance le vérificateur indépendant, met à jour `plan/statut.csv`, pousse sur les trois branches.
+
+T3-05 (h2, supervision) : décisions en attente du MOA — composant de la passerelle SMS (SVC-10, le banc n'utilise qu'un récepteur
+d'essai) ; tableaux Grafana par locataire pour les journaux (OBS-04, aucune source Loki commune pour ne pas mélanger les locataires) ;
+exporteurs de production (onduleur, capteurs du local, grappe, moteur de remédiation) à choisir. Essai matériel prêt, non exécuté :
+`docs/exploitation/essai-hors-bande-materiel.md`.

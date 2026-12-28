@@ -1,0 +1,17 @@
+# Sources du tableau de bord (ADR-18, OBS-01) : Prometheus (séries et ALERTS), Alertmanager (alertes affichées avec
+# leurs annotations : cause probable, ressource, procédure). Pas de source Loki : les journaux sont cloisonnés par locataire
+# (OBS-04) et un tableau commun les mélangerait ; un tableau par locataire reste à définir (non vérifié).
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://sup-prometheus:9090
+    isDefault: true
+  - name: Alertmanager
+    uid: alertmanager
+    type: alertmanager
+    access: proxy
+    url: http://sup-alertmanager:9093
+    jsonData: { implementation: prometheus }
