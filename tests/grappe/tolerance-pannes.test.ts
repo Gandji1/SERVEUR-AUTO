@@ -450,19 +450,26 @@ describe('T3-02 — arrêts répétés d’un nœud sous écritures continues (C
           return !/ Ready /.test(l);
         });
         // Remise en service sans intervention : base, classes et instances replacées (CLU-21).
+        const blocage = { raison: '' };
         await attendre('base et classes rétablies', 420_000, async () => {
           const nouveau = await primaireNoeud();
-          if (nouveau === '' || nouveau === cible) return false;
-          if (Date.now() - (confirmes.at(-1)?.t ?? 0) > 2000) return false;
+          if (nouveau === '' || nouveau === cible) return !(blocage.raison = `primaire sur « ${nouveau} »`);
+          const sansEcriture = Date.now() - (confirmes.at(-1)?.t ?? 0);
+          if (sansEcriture > 2000)
+            return !(blocage.raison = `écritures interrompues depuis ${String(sansEcriture)} ms`);
           for (const c of CLASSES) {
             const s = sondes.sondes.get(c) ?? [];
             if (s.length < 10 || !s.slice(-8).every(([, ok]) => ok) || (s.at(-1)?.[0] ?? 0) < Date.now() - 4000) {
-              return false;
+              return !(blocage.raison = `sondes ${c} : ${String(s.length)}, dernières ${JSON.stringify(s.slice(-8).map(([, ok]) => ok))}`);
             }
             const ps = (await pods(NS, `app=h14-${c}`)).filter(pret);
-            if (ps.length !== INSTANCES[c] || ps.some((p) => p.spec.nodeName === cible)) return false;
+            if (ps.length !== INSTANCES[c] || ps.some((p) => p.spec.nodeName === cible)) {
+              return !(blocage.raison = `${c} prêtes sur ${JSON.stringify(ps.map((p) => p.spec.nodeName))}`);
+            }
           }
           return true;
+        }).catch((e: unknown) => {
+          throw new Error(`${String(e)} — ${blocage.raison}`);
         });
       } finally {
         await sondes.arreter();
