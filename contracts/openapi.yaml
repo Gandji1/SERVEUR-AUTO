@@ -2020,7 +2020,7 @@ components:
         empreintePrecedente: { type: string, pattern: '^[0-9a-f]{64}$' }
     Sauvegarde:
       type: object
-      required: [id, declencheur, reference, etat, debut]
+      required: [id, declencheur, reference, etat, debut, validee]
       properties:
         id: { $ref: '#/components/schemas/Uuid' }
         declencheur: { enum: [automatique, manuelle, pre_migration, finale] }
@@ -2030,6 +2030,11 @@ components:
         debut: { $ref: '#/components/schemas/Horodatage' }
         fin: { $ref: '#/components/schemas/Horodatage' }
         retentionJusquA: { $ref: '#/components/schemas/Horodatage' }
+        validee:
+          type: boolean
+          description: >-
+            BAK-06 — vrai seulement si cette sauvegarde a été RESTAURÉE avec succès par un exercice (une sauvegarde
+            jamais restaurée n'est pas déclarée valide).
         elements:
           type: array
           items:
@@ -2037,7 +2042,8 @@ components:
             required: [nom, nature, tailleChiffree, sha256Chiffre]
             properties:
               nom: { type: string }
-              nature: { enum: [base-logique, base-physique, archive-dossier] }
+              nature:
+                enum: [base-logique, base-physique, archive-dossier, noms, secrets, configuration, volume, objets]
               tailleChiffree: { type: integer }
               sha256Chiffre: { type: string, pattern: '^[0-9a-f]{64}$' }
     Portee:

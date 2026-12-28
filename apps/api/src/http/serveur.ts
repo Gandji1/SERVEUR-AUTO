@@ -1746,9 +1746,11 @@ class ControleurSauvegardes {
       debut: Date;
       fin: Date | null;
       retention_jusqu_a: Date | null;
+      validee: boolean;
       elements: { nom: string; nature: string; taille: number; sha: string }[];
     }>(
       `SELECT s.id, s.declencheur, s.reference, s.etat, s.erreur_code, s.debut, s.fin, s.retention_jusqu_a,
+              EXISTS (SELECT 1 FROM exercices_restauration x WHERE x.sauvegarde_id = s.id AND x.etat = 'REUSSI') AS validee,
               coalesce((SELECT json_agg(json_build_object('nom', e.nom, 'nature', e.nature,
                                                           'taille', e.taille_chiffree, 'sha', e.sha256_chiffre) ORDER BY e.nom)
                           FROM elements_sauvegarde e WHERE e.sauvegarde_id = s.id), '[]'::json) AS elements
@@ -1773,6 +1775,8 @@ class ControleurSauvegardes {
         debut: horodatage(l.debut),
         ...(l.fin !== null ? { fin: horodatage(l.fin) } : {}),
         ...(l.retention_jusqu_a !== null ? { retentionJusquA: horodatage(l.retention_jusqu_a) } : {}),
+        // BAK-06 : « validée » = restaurée avec succès par un exercice (même règle que `sauvegardeValidee`).
+        validee: l.validee,
         elements: l.elements.map((e) => ({
           nom: e.nom,
           nature: e.nature,

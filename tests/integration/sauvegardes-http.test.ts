@@ -15,6 +15,7 @@ import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
 import { banc, requete, type Banc, type Locataire } from './api-base.js';
 import { creerApplication } from './application-essai.js';
 import { provisionnerCompte } from './comptes-plateforme.js';
+import { executerExercice, sauvegardeValidee } from '../../apps/api/src/domaine/sauvegardes-exercices.js';
 import type { SourceVerifiable } from '../../apps/api/src/domaine/sauvegardes-restauration.js';
 import { DepotMemoire, genererCles, octets, SourceMemoire, SourcesMemoire } from './sauvegardes-banc.js';
 
@@ -90,6 +91,28 @@ describe('BAK-02, ADM-01 — lister : une organisation ne voit que ses sauvegard
     const croise = await requete(b.serveur, 'GET', base(z), { jeton: a.l.jeton });
     expect(croise).toMatchObject({ statut: 404, corps: { code: 'APPLICATION_NOT_FOUND' } });
     expect(JSON.stringify(croise.corps)).not.toContain(z.app.id.slice(0, 8) + 'zz');
+  });
+
+  it('BAK-06 : une sauvegarde jamais restaurée n’est pas déclarée valide (validee=false) ; elle l’est après un exercice réussi', async () => {
+    const a = await jeu();
+    const id = await sauvegarderManuelle(a);
+    const lire = async (): Promise<boolean | undefined> =>
+      ((await requete(b.serveur, 'GET', base(a), { jeton: a.l.jeton })).corps['elements'] as { validee: boolean }[])[0]
+        ?.validee;
+    expect(await lire()).toBe(false);
+    const v: SourceVerifiable = {
+      lister: () => a.source.lister(),
+      exporter: (e) => a.source.exporter(e),
+      restaurer: (e, o, c) => a.source.restaurer(e, o, c),
+      verifier: (e) => Promise.resolve({ element: e.nom, conforme: true, detail: 'identique' }),
+    };
+    const r = await executerExercice(
+      { ...moteur, verifiables: { pour: () => Promise.resolve(v) } },
+      { type: 'echantillon_hebdomadaire', periode: '2026-W01', sujet: `application:${a.app.id}`, sauvegardeId: id },
+    );
+    expect(r.etat).toBe('REUSSI');
+    expect(await lire()).toBe(true);
+    expect(await sauvegardeValidee(moteur, id)).toBe(true);
   });
 
   it('ADM-01 : sans la portée sauvegardes:restaurer, lister, restaurer et supprimer sont refusés (403)', async () => {
