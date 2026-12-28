@@ -18,7 +18,9 @@ ALLOY=mirror.gcr.io/grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334e
 GRAFANA=mirror.gcr.io/grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
 BUSYBOX=mirror.gcr.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
 PYTHON=mirror.gcr.io/library/python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
-POSTGRES=mirror.gcr.io/library/postgres:17
+# PostgreSQL : l'image figée de versions.lock (ADR-04), comme les essais d'intégration (uuidv7 exige PostgreSQL 18).
+RACINE="$(cd "$ICI/../../.." && pwd)"
+POSTGRES="$(awk '/^\[postgresql\]/{f=1;next} /^\[/{f=0} f&&$1=="image"{i=$3} f&&$1=="empreinte"{e=$3} END{print i"@"e}' "$RACINE/versions.lock")"
 IPERF=souverain-iperf3-banc:essai
 CONTENEURS="sources lien-a lien-b iperf-a iperf-b sonde-liaisons obs-sonde-liaisons debit-int debit-obs prometheus obs-prometheus journal-audit grafana client"
 RESEAUX="interne obs lien-a-int lien-a-ext lien-b-int lien-b-ext"
@@ -50,7 +52,7 @@ case ${1:-creer} in
     # Mesures d'environnement et d'énergie ÉCRITES : valeurs de départ plausibles d'un site au repos.
     docker run -d --name "$P-sources" --network "$P-interne" --network-alias sup-sources-mesures -v "$ICI/mesure.sh:/mesure.sh:ro" "$BUSYBOX" sh -c \
       'mkdir -p /www && printf "%s\n" \
-      "local_temperature_celsius{ressource=\"local-1\"} 24" "local_temperature_reference_celsius{ressource=\"local-1\"} 24.5" \
+      "local_temperature_celsius{ressource=\"local-1\"} 24" "local_temperature_seuil_constructeur_celsius{ressource=\"local-1\"} 45" "local_temperature_reference_celsius{ressource=\"local-1\"} 24.5" \
       "local_humidite_pourcent{ressource=\"local-1\"} 45" "local_eau_detectee{ressource=\"local-1\"} 0" \
       "local_fumee_detectee{ressource=\"local-1\"} 0" "local_porte_ouverte{ressource=\"local-1\"} 0" \
       "climatisation_unite_en_marche{ressource=\"local-1\",unite=\"a\"} 1" "climatisation_unite_en_marche{ressource=\"local-1\",unite=\"b\"} 0" \
@@ -97,7 +99,10 @@ case ${1:-creer} in
       -v "$CONF/prometheus/regles-autonomie:/etc/prometheus/regles-autonomie:ro" -v "$P-obs-prom-donnees:/prometheus" "$PROM" \
       --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus --storage.tsdb.retention.time=1y >/dev/null
     # Journal d'audit (OBS-12) : PostgreSQL réel, joignable depuis l'hôte (port publié sur le réseau par défaut) et par Grafana.
-    docker run -d --name "$P-journal-audit" -e POSTGRES_PASSWORD=essai-banc -e POSTGRES_DB=souverain -p 127.0.0.1::5432 "$POSTGRES" >/dev/null
+    docker run -d --name "$P-journal-audit" -p 127.0.0.1::5432 "$POSTGRES" bash -c \
+      'echo essai-banc > /tmp/pw && initdb -D /tmp/d -U postgres --encoding=UTF8 --locale=C --auth-local=trust --auth-host=scram-sha-256 --pwfile=/tmp/pw >/dev/null && echo "host all all 0.0.0.0/0 scram-sha-256" >> /tmp/d/pg_hba.conf && exec postgres -D /tmp/d -c listen_addresses="*" -c timezone=UTC -c cluster_name=souverain-essai' >/dev/null
+    for i in $(seq 1 60); do docker exec "$P-journal-audit" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && break; sleep 1; done
+    docker exec "$P-journal-audit" psql -U postgres -q -c 'CREATE DATABASE souverain' >/dev/null
     docker network connect --alias sup-journal-audit "$P-interne" "$P-journal-audit"
     docker run -d --name "$P-grafana" --network "$P-interne" --network-alias sup-grafana \
       -e GF_AUTH_ANONYMOUS_ENABLED=true -e GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer \

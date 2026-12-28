@@ -5,6 +5,10 @@ global:
   evaluation_interval: 15s
 rule_files:
   - /etc/prometheus/regles/*.yml
+  - /etc/prometheus/regles-autonomie/*.yml # T3-06 : mêmes règles de liaison que la région, évaluées par l'observateur
+# T3-06 (OBS-10) : mesure des liaisons depuis l'observateur ; fragments de observateur/scrape.
+scrape_config_files:
+  - /etc/prometheus/scrape/*.yml
 alerting:
   alertmanagers:
     - static_configs:

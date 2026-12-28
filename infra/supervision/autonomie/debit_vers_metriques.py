@@ -33,9 +33,11 @@ def collecter(dossier: str) -> tuple[dict[str, float], list[str]]:
         if not m:
             continue
         try:
-            series.setdefault(m.group(1), []).append(debit_mbps(chemin))
+            mbps = debit_mbps(chemin)
         except (ValueError, OSError):
             ecartees.append(os.path.basename(chemin))
+            continue
+        series.setdefault(m.group(1), []).append(mbps)
     return {k: min(v) for k, v in series.items()}, ecartees
 
 

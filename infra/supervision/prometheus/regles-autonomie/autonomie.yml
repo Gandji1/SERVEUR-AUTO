@@ -41,7 +41,7 @@ groups:
       - record: recoupement:ecart:batterie_charge
         expr: abs(batterie_charge_pourcent - on (ressource) batterie_charge_reference_pourcent)
       - alert: RecoupementEnergieDivergent
-        expr: recoupement:ecart:energie_consommee > 0.10
+        expr: recoupement:ecart:energie_consommee > 0.1
         for: 5m
         labels: { severity: moyenne }
         annotations:
