@@ -64,6 +64,7 @@ import { collecterConnexions, type ConfigCollecte } from './domaine/connexions-i
 import { creerPool, transaction } from './donnees/base.js';
 import { enregistrerEvenement } from './donnees/evenements.js';
 import { recontrolerExtensions } from './domaine/extensions.js';
+import { surveillerJournalChangements } from './domaine/surveillance-changements.js';
 import { inscrireCertificats, surveillerEcheances } from './domaine/echeances.js';
 import { lireChainePem } from './domaine/pki.js';
 import { clesDeConfiance } from './domaine/configuration-signee.js';
@@ -582,6 +583,8 @@ export interface Intervalles {
   readonly passerellesMs?: number;
   /** PKI-05 : surveillance des échéances de certificats (1 h par défaut ; les seuils sont en jours). */
   readonly echeancesMs?: number;
+  /** EXP-06 : vérification du journal des changements (60 s par défaut). */
+  readonly changementsMs?: number;
 }
 
 export async function demarrer(
@@ -721,6 +724,18 @@ export async function demarrer(
     });
   }, intervalles.surveillanceMs);
   ancrage.unref();
+  // EXP-06 : le journal chaîné des changements est revérifié (chaîne, contenu, ancre) ; toute rupture est alertée.
+  let tourChangements = false;
+  const verifChangements = setInterval(() => {
+    if (tourChangements) return;
+    tourChangements = true;
+    void surveillerJournalChangements(pool, (m, champs) => {
+      config.journal?.('alerte', m, champs);
+    }).finally(() => {
+      tourChangements = false;
+    });
+  }, intervalles.changementsMs ?? 60_000);
+  verifChangements.unref();
   const collecteConnexions = setInterval(() => {
     if (collecte === undefined) return;
     void collecterConnexions(pool, collecte).catch((e: unknown) => {
@@ -843,6 +858,7 @@ export async function demarrer(
       clearInterval(echeances);
       await tourEcheances;
       clearInterval(ancrage);
+      clearInterval(verifChangements);
       clearInterval(alertesSecours);
       clearInterval(collecteConnexions);
       await arreterExecutant();

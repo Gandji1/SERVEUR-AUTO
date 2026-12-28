@@ -32,3 +32,12 @@ sur une grappe saine, la mesure est « non vérifiée ». Piste, non décidée :
 - Reste non couvert : le même propriétaire retirant la dernière ligne des DEUX journaux avant que la copie hors site
   n'ait recopié l'audit (fenêtre entre deux copies), et la suppression d'entrées du journal des changements créées avant
   la migration (sans ancre). L'ancre hors site (`verifierAncre`) est la seule parade à ce niveau d'attaque.
+
+## Vérification périodique du journal (EXP-06, défense en profondeur)
+- `demarrer()` lance, toutes les 60 s (`Intervalles.changementsMs`), `verifierJournalChangements` (rangs, chaînage, contenu
+  scellé, ancre dans `journal_audit`). Toute rupture est alertée aux astreintes (`SOUVERAIN_ALERTES_URL`) avec son rang et
+  son motif ; une vérification qui échoue (base injoignable) l'est aussi. Aucune réparation automatique.
+- Preuve : `tests/integration/changements-surveillance.test.ts` (altération d'une ligne par le propriétaire, triggers levés →
+  alerte reçue par un récepteur HTTP réel ; tour retiré de `demarrer` → le test échoue).
+- Limite : l'alerte se répète à chaque tour tant que la rupture persiste (pas de dédoublonnage) ; la parade contre un
+  propriétaire qui réécrit les DEUX journaux reste la copie hors site de l'audit (limite 2).
