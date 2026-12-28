@@ -151,3 +151,49 @@ describe('PRF-04 — la capacité montante mesurée est prise en compte à la cr
     expect(await nbApplications(region)).toBe(1);
   });
 });
+
+describe('PRF-04 — deux créations simultanées ne se partagent pas deux fois la même capacité (verrou de région)', () => {
+  /**
+   * Transactions en READ COMMITTED, sur deux connexions : sans exclusion explicite, B ne voit pas la création non
+   * validée de A et l'admet (la capacité est partagée deux fois). L'isolation SERIALIZABLE de `transaction` ramènerait
+   * ce cas à un échec de sérialisation rejoué : ce test juge donc le verrou consultatif lui-même (pas l'isolation).
+   */
+  it('PRF-04 : B, lancée pendant que A n’a pas validé, attend A puis est refusée (une seule création tient dans la capacité mesurée)', async () => {
+    const region = `r-concurrent-${sfx}`;
+    await mesurer(region, 'lien-a', 940);
+    await mesurer(region, 'lien-b', 940);
+    const a = await pool.connect();
+    const b = await pool.connect();
+    try {
+      await a.query('BEGIN');
+      await b.query('BEGIN');
+      // A : 500 Mbit/s sur 940, créé mais NON validé.
+      await demanderCreation(a, x(), moteur(), org, manifeste(region, 500));
+      // B : 500 Mbit/s aussi ; 500 + 500 > 940 : ne doit pas passer. Lancée sans attendre A.
+      let fini = false;
+      const resultatB = demanderCreation(b, x(), moteur(), org, manifeste(region, 500)).then(
+        () => {
+          fini = true;
+          return undefined;
+        },
+        (e: unknown) => {
+          fini = true;
+          return e as { code: string; statut: number };
+        },
+      );
+      // Avec le verrou de région, B reste bloquée tant que A n'a pas validé ; sans lui, elle aboutirait ici.
+      await new Promise((r) => setTimeout(r, 1000));
+      expect(fini, 'B ne doit pas aboutir tant que A n’a pas validé').toBe(false);
+      await a.query('COMMIT');
+      const e = await resultatB;
+      expect(e).toMatchObject({ code: 'UPLINK_CAPACITY_EXCEEDED', statut: 422 });
+      await b.query('ROLLBACK');
+      expect(await nbApplications(region)).toBe(1);
+    } finally {
+      await a.query('ROLLBACK').catch(() => undefined);
+      await b.query('ROLLBACK').catch(() => undefined);
+      a.release();
+      b.release();
+    }
+  }, 30_000);
+});

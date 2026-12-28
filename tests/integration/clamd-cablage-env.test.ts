@@ -17,7 +17,9 @@ import { mediasDeLEnvironnement } from '../../apps/api/src/infra/medias-env.js';
 import { statiqueDeLEnvironnement } from '../../apps/api/src/infra/statique-env.js';
 
 const dossier = mkdtempSync(join(tmpdir(), 'clamd-cablage-'));
-afterAll(() => rmSync(dossier, { recursive: true, force: true }));
+afterAll(() => {
+  rmSync(dossier, { recursive: true, force: true });
+});
 
 const cle = (): { id: string; secret: string } => ({
   id: `GK${randomBytes(12).toString('hex')}`,
@@ -57,7 +59,7 @@ const envMedias = (clamd: string): Record<string, string> => ({
 /** Les deux câblages, vus comme « l'analyseur que le moteur utilisera ». */
 const cablages: [string, (clamd: string) => AnalyseurAntivirus | undefined][] = [
   ['SOUVERAIN_STATIQUE_CLAMD', (clamd) => statiqueDeLEnvironnement(envStatique(clamd))?.statique.analyseur],
-  ['SOUVERAIN_MEDIAS_CLAMD', (clamd) => mediasDeLEnvironnement(envMedias(clamd), {} as pg.Pool)?.analyseur],
+  ['SOUVERAIN_MEDIAS_CLAMD', (clamd) => mediasDeLEnvironnement(envMedias(clamd), {} as unknown as pg.Pool)?.analyseur],
 ];
 
 const serveurs: Server[] = [];
