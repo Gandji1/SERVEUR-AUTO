@@ -48,6 +48,10 @@ import { isIP } from 'node:net';
  *   Service statique mutualisé (T2-13, APP-03, ADR-20 ; facultatif, tout ou rien, nécessite le moteur) :
  *   SOUVERAIN_STATIQUE_S3, _REGION, _QUARANTAINE, _CLE_QUARANTAINE, _CLAMD, _GARAGE_COMMANDE, _AMONT_WEB,
  *                              _DOMAINE_WEB (détail : infra/statique-env.ts). Absent : un site statique est refusé en 501.
+ *   Maintenance des nœuds (T3-01, CLU-05, CLU-06 ; facultatif, tout ou rien) : SOUVERAIN_MAINTENANCE_KUBECTL (chemin absolu
+ *                              de kubectl, lecture seule), SOUVERAIN_MAINTENANCE_STATEFULSETS (groupes de répliques, JSON) ;
+ *                              détail : infra/maintenance-env.ts. Absent : `vidanger` et `retirer` d'un nœud refusés
+ *                              (CLUSTER_STATE_UNAVAILABLE, échec fermé) ; à moitié posé : démarrage refusé.
  *   Consommation par locataire (ADM-09) et convergence des suspensions (ADM-08) :
  *   SOUVERAIN_CONSOMMATION_JOURNAL  dossier du journal d'accès des passerelles (lu par ce processus) : mesure du
  *                              trafic ; obligatoire en prod (échec fermé : sans lui, le trafic ne serait pas mesuré)
@@ -93,6 +97,7 @@ import { executantsNoeuds, reconcilierNoeuds, SIGNAL_S, type PorteGrappe } from 
 import { grappeKubernetes } from './infra/grappe-k8s.js';
 import { espacesKubernetes } from './infra/espaces-k8s.js';
 import { statiqueDeLEnvironnement } from './infra/statique-env.js';
+import { maintenanceDeLEnvironnement } from './infra/maintenance-env.js';
 import { sauvegardesDeLEnvironnement } from './infra/sauvegardes-env.js';
 import { ErreurMetier } from './domaine/erreurs.js';
 import type { PorteDonnees } from './domaine/deploiement.js';
@@ -620,6 +625,8 @@ export async function demarrer(
   const profil: Profil = brut;
   // T3-03 : lue (et refusée si incomplète) avant de démarrer quoi que ce soit.
   const sauvegardesConfig = sauvegardesDeLEnvironnement(env);
+  // T3-01 : garde de maintenance des nœuds, lue (et refusée si incomplète) avant de démarrer quoi que ce soit.
+  const gardeMaintenance = maintenanceDeLEnvironnement(env);
   const proprietaire = creerPool(exiger(env, 'SOUVERAIN_PG_MIGRATION'), { max: 1 });
   try {
     await migrer(proprietaire, fileURLToPath(new URL('../migrations', import.meta.url)));
@@ -658,7 +665,12 @@ export async function demarrer(
   const sauvegardes = sauvegardesConfig?.creer(pool, alerter);
   if (sauvegardes === undefined)
     local('alerte', 'sauvegardes non configurées (SOUVERAIN_SAUVEGARDES_* absentes) : aucune sauvegarde (BAK-01)');
-  const grappe = grappeDeLEnvironnement(env);
+  if (gardeMaintenance === undefined)
+    local(
+      'alerte',
+      'maintenance des nœuds non configurée (SOUVERAIN_MAINTENANCE_* absentes) : vidange et retrait refusés (CLU-05)',
+    );
+  const grappe = grappeDeLEnvironnement(env, dossierServiceAccount);
   const clesConfiguration = clesConfigurationDeLEnvironnement(env, profil);
   const moteur = moteurDeLEnvironnement(env, profil, pool, dossierServiceAccount, sauvegardes);
   // T2-08 : routes de médias (stockage Garage, clamd) ; absentes, elles répondent 503 ; la purge démarre avec le serveur.
@@ -835,7 +847,7 @@ export async function demarrer(
     intervalles.passerellesMs ?? 30_000,
   );
   const executants = {
-    ...(grappe === undefined ? EXECUTANTS : { ...EXECUTANTS, ...executantsNoeuds() }),
+    ...(grappe === undefined ? EXECUTANTS : { ...EXECUTANTS, ...executantsNoeuds(gardeMaintenance) }),
     ...(moteur === undefined ? {} : executantsApplications(moteur)),
   };
   const arreterExecutant = demarrerExecutant(pool, executants, (e: unknown) => {

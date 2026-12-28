@@ -972,7 +972,18 @@ paths:
         description: Événement de la machine `contracts/machines/noeud.json` (CLU-04 à CLU-08, E-20).
         schema:
           enum:
-            [approuver, rejeter, cordonner, decordonner, vidanger, annuler, retirer, mettre_en_quarantaine, reinstaller]
+            [
+              approuver,
+              rejeter,
+              cordonner,
+              decordonner,
+              vidanger,
+              terminer_vidange,
+              annuler,
+              retirer,
+              mettre_en_quarantaine,
+              reinstaller,
+            ]
     post:
       tags: [infrastructure]
       operationId: agirSurNoeud

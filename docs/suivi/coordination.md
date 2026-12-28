@@ -81,9 +81,11 @@ T3-01 (h3, CLU-05, CLU-06, EXP-08), valeurs et choix posés sans source, à fixe
 (déduit de DAT-17, cache reconstructible) contre la majorité pour PostgreSQL, Garage et MariaDB ; seuil « ≤ 50 % de la capacité utile de deux
 nœuds » d'E-27 en P1 non codé (la garde de réserve applique « capacité restante après perte du plus grand domaine ≥ 0 », nœud en vidange compté hors
 service) ; retrait définitif d'un serveur refusé sous 3 serveurs ; sans état de grappe lisible, vidange et retrait refusés par prudence ;
-blocs minimaux à faire dans les fichiers réservés (signalés, non faits) : `principal.ts` doit passer une `GardeMaintenance`
-(`grappeKubectl(...)` ou lecture par l'API Kubernetes) à `executantsNoeuds`, `serveur.ts` doit exposer l'action `terminer_vidange`
-(VIDANGE → MAINTENANCE, déjà dans `ACTIONS_NOEUD`). Voir docs/exploitation/noeuds.md.
+blocs minimaux dans les fichiers réservés : FAITS par l'agent h9 (`principal.ts` : `SOUVERAIN_MAINTENANCE_KUBECTL` et
+`SOUVERAIN_MAINTENANCE_STATEFULSETS` → `GardeMaintenance` ; `serveur.ts` : action `terminer_vidange` ; preuve :
+tests/integration/noeuds-cablage.test.ts). Reste au MOA : (a) la route `retirer` déclare gérer `double_approbation` sans
+l'appliquer — forme de la seconde approbation d'un retrait de nœud à décider ; (b) RBAC de lecture du compte de service du plan
+de contrôle et présence de kubectl dans son image : non vérifiés, à fournir par l'exploitation. Voir docs/exploitation/noeuds.md.
 T3-01 : l'essai sous charge sur grappe réelle (`tests/grappe/noeuds.test.ts`, grappe privée `h3-t301`) est NON VÉRIFIÉ : l'hôte ne démarre pas une
 seconde grappe (inotify, le troisième serveur n'obtient pas son CRI). Décision à prendre par le MOA : relever `fs.inotify.max_user_instances` sur l'hôte
 d'essai, ou autoriser l'essai sur la grappe partagée (ajout d'un nœud, redémarrages un par un, remise en l'état). Tant qu'elle n'est pas prise, cet essai

@@ -603,6 +603,7 @@ describe('ADM-01 — matrice rôles × routes de la plateforme, éprouvée contr
     'POST /api/v1/nodes/:noeudId/actions/cordonner': 'noeud.maintenance',
     'POST /api/v1/nodes/:noeudId/actions/decordonner': 'noeud.maintenance',
     'POST /api/v1/nodes/:noeudId/actions/vidanger': 'noeud.maintenance',
+    'POST /api/v1/nodes/:noeudId/actions/terminer_vidange': 'noeud.maintenance',
     'POST /api/v1/nodes/:noeudId/actions/annuler': 'noeud.maintenance',
     'POST /api/v1/nodes/:noeudId/actions/retirer': 'noeud.retirer',
     'POST /api/v1/waf-derogations/:demandeId/actions/approuver': 'derogation.approuver',

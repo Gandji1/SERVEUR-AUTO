@@ -1952,6 +1952,17 @@ class ControleurNoeuds {
     return this.agir(q, r, id, b, 'vidanger');
   }
 
+  @Post('nodes/:noeudId/actions/terminer_vidange')
+  @Plateforme('noeud.maintenance')
+  terminerVidange(
+    @Req() q: Requete,
+    @Res({ passthrough: true }) r: FastifyReply,
+    @Param('noeudId') id: string,
+    @Body() b: unknown,
+  ): Promise<unknown> {
+    return this.agir(q, r, id, b, 'terminer_vidange');
+  }
+
   @Post('nodes/:noeudId/actions/annuler')
   @Plateforme('noeud.maintenance')
   annuler(
