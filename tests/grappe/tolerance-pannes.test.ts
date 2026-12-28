@@ -17,6 +17,7 @@
  * l'arrêt et la fin de la plus longue interruption des écritures confirmées.
  *
  * Injection de défaut (SOUVERAIN_DEFAUT), l'essai concerné doit ÉCHOUER :
+ *  - sans-tolerance-base : la grappe PostgreSQL n'a pas les tolérances courtes du manifeste de référence ;
  *  - failover-lent : la grappe PostgreSQL attend 120 s avant de basculer (RTO d'Or) ;
  *  - endpoints-fantomes : les services gardent les instances d'un nœud tombé (RTO d'Argent et d'Or) ;
  *  - tolerance-300 : les instances de Bronze tolèrent 300 s un nœud injoignable (RTO de Bronze) ;
@@ -25,8 +26,10 @@
  * classe Statique (mutualisée, non déployée sur ce banc), alerte OBS-01 au-delà de la capacité de réserve.
  */
 import { execFile, execFileSync, spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import pg from 'pg';
+import { parse } from 'yaml';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const NOM = 'souverain-grappe-essai';
@@ -327,6 +330,20 @@ export function rtoSondes(s: readonly [number, boolean][], tKill: number): numbe
   return dernierKo === undefined ? 0 : (dernierKo - tKill) / 1000;
 }
 
+/** Tolérances des instances de base, lues dans les manifestes de référence (mutualisé et dédié identiques). */
+function tolerancesDeReference(): unknown[] {
+  const lire = (f: string): unknown[] => {
+    const d = parse(readFileSync(`${R}infra/platform/cnpg/${f}`, 'utf8')) as {
+      spec: { affinity: { tolerations?: unknown[] } };
+    };
+    return d.spec.affinity.tolerations ?? [];
+  };
+  const m = lire('grappe-mutualisee.yaml');
+  expect(m, 'tolérances absentes du manifeste de référence').not.toHaveLength(0);
+  expect(lire('grappe-dediee.yaml')).toEqual(m);
+  return m;
+}
+
 // ─── Essai ──────────────────────────────────────────────────────────────────────────────────────────────────────
 interface Mesure {
   tour: number;
@@ -356,7 +373,13 @@ beforeAll(async () => {
       // DAT-03, INV-04 : mêmes réglages que la grappe mutualisée de référence (infra/platform/cnpg).
       postgresql: { synchronous: { method: 'any', number: 1, dataDurability: 'required' } },
       storage: { size: '1Gi', storageClass: 'local-path' },
-      affinity: { enablePodAntiAffinity: true, topologyKey: 'kubernetes.io/hostname', podAntiAffinityType: 'required' },
+      affinity: {
+        enablePodAntiAffinity: true,
+        topologyKey: 'kubernetes.io/hostname',
+        podAntiAffinityType: 'required',
+        // CLU-12 : tolérances du manifeste de référence (infra/platform/cnpg), non redéfinies ici.
+        ...(DEFAUT === 'sans-tolerance-base' ? {} : { tolerations: tolerancesDeReference() }),
+      },
     },
   });
   await appliquer({
@@ -516,8 +539,11 @@ describe('T3-02 — arrêts répétés d’un nœud sous écritures continues (C
       expect(await perdues(), 'des écritures confirmées ont disparu (INV-04)').toBe(0);
       // CLU-12 : détection puis RTO, plafonds du TDR §8.5.
       expect(detectionS, 'nœud injoignable constaté trop tard').toBeLessThanOrEqual(DETECTION_MAX_S);
-      expect(rtoS.base, 'RTO de la base de classe Or').toBeLessThanOrEqual(RTO_MAX_S.or);
-      for (const c of CLASSES) expect(rtoS[c], `RTO de la classe ${c}`).toBeLessThanOrEqual(RTO_MAX_S[c]);
+      // La base sert Argent (≤ 60 s) comme Or : son plafond le plus strict qui s'applique ici est celui d'Argent ;
+      // le plafond d'Or (30 s) est jugé à part, après les tours (voir le dernier essai).
+      expect(rtoS.base, 'RTO de la base (classe Argent)').toBeLessThanOrEqual(RTO_MAX_S.argent);
+      expect(rtoS.argent, 'RTO de la classe argent').toBeLessThanOrEqual(RTO_MAX_S.argent);
+      expect(rtoS.bronze, 'RTO de la classe bronze').toBeLessThanOrEqual(RTO_MAX_S.bronze);
       // CLU-21 : aucune instance ne reste sur le nœud tombé, toutes sont replacées ailleurs (réserve de capacité).
       for (const c of CLASSES) {
         expect(replacees[c]).toHaveLength(INSTANCES[c]);
@@ -525,4 +551,12 @@ describe('T3-02 — arrêts répétés d’un nœud sous écritures continues (C
       }
     }, 3_000_000);
   }
+
+  it('CLU-12 : RTO de la classe Or (instances et base) ≤ 30 s, plafond du TDR §8.5 — « à démontrer au lot 3, à défaut révisé par ADR »', () => {
+    expect(mesures.length, 'aucun tour mesuré').toBeGreaterThan(0);
+    for (const m of mesures) {
+      expect(m.rtoS.or, `tour ${String(m.tour)} : instances de la classe Or`).toBeLessThanOrEqual(RTO_MAX_S.or);
+      expect(m.rtoS.base, `tour ${String(m.tour)} : base de la classe Or`).toBeLessThanOrEqual(RTO_MAX_S.or);
+    }
+  });
 });
