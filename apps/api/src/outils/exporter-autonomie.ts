@@ -14,8 +14,9 @@ export async function mesuresAudit(pool: pg.Pool): Promise<string> {
     "SELECT extract(epoch FROM max(date))::bigint AS t FROM journal_audit WHERE auteur ~ '^oidc:'",
   );
   const derniere = h.rows[0]?.t;
+  // Le rôle applicatif n'a aucun droit sur la vue (migration 0072) : une fonction ne rend que le nombre d'entrées par catégorie.
   const n = await pool.query<{ categorie: string; n: string }>(
-    'SELECT categorie, count(*) AS n FROM supervision_actions GROUP BY categorie',
+    'SELECT categorie, n::text AS n FROM supervision_actions_par_categorie()',
   );
   const nb = (c: string): string => n.rows.find((r) => r.categorie === c)?.n ?? '0';
   const lignes = [

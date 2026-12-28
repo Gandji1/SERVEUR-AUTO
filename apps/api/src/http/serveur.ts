@@ -31,6 +31,7 @@ import type { Redis } from 'iovalkey';
 import type pg from 'pg';
 import { creerCrochet, verifierDestination, type ConfigCrochets } from '../domaine/crochets.js';
 import { ErreurMetier } from '../domaine/erreurs.js';
+import { listerActions, metriquesDisjoncteur } from '../domaine/remediation.js';
 import { restaurer, supprimerSelonRetention, telecharger, type MoteurSauvegardes } from '../domaine/sauvegardes.js';
 import { enregistrerExercicePerteDeSite } from '../domaine/sauvegardes-exercices.js';
 import { restaurerApplication, type SourceVerifiable } from '../domaine/sauvegardes-restauration.js';
@@ -2439,6 +2440,44 @@ class ControleurMesuresMontantes {
   }
 }
 
+/**
+ * T3-10 (AUT-12, OBS-02) : actions automatiques de la remédiation (panneau) et état du disjoncteur par région (métrique
+ * `remediation_disjoncteur_ouvert`, règle Prometheus RemediationDisjoncteurDeclenche). Lecture seule : le droit est celui de la
+ * lecture de l'infrastructure (`noeud.lire` : super-administrateur, opérateur, auditeur, portée globale) ; un compte de
+ * locataire, qui ne voit que son organisation, n'a aucun accès à ces ressources de la plateforme (403). Le réarmement du
+ * disjoncteur reste manuel et hors de ces routes.
+ */
+@Controller('api/v1')
+class ControleurRemediations {
+  constructor(@Inject(CONFIG) private readonly config: ConfigApi) {}
+
+  @Get('remediations')
+  @Plateforme('noeud.lire')
+  async lister(@Query() q: Record<string, unknown>): Promise<unknown> {
+    const region = q['region'];
+    if (region !== undefined && (typeof region !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(region)))
+      throw new ErreurMetier('VALIDATION_FAILED', 400, 'region invalide');
+    const brut = q['limite'];
+    const limite =
+      brut === undefined ? undefined : typeof brut === 'string' && /^\d{1,3}$/.test(brut) ? Number(brut) : 0;
+    if (limite !== undefined && (limite < 1 || limite > 500))
+      throw new ErreurMetier('VALIDATION_FAILED', 400, 'limite : entier entre 1 et 500');
+    const l = await listerActions(this.config.pool, {
+      ...(region !== undefined ? { region } : {}),
+      ...(limite !== undefined ? { limite } : {}),
+    });
+    return { elements: l, suivant: null };
+  }
+
+  /** Exposition texte Prometheus : 1 = disjoncteur ouvert (actions automatiques gelées), 0 = fermé. */
+  @Get('remediations/metrics')
+  @Plateforme('noeud.lire')
+  async metriques(@Res({ passthrough: true }) rep: FastifyReply): Promise<string> {
+    void rep.header('content-type', 'text/plain; version=0.0.4; charset=utf-8');
+    return metriquesDisjoncteur(this.config.pool);
+  }
+}
+
 const CONTROLEURS = [
   ControleurAudit,
   ControleurSecours,
@@ -2455,6 +2494,7 @@ const CONTROLEURS = [
   ControleurDerogations,
   ControleurChangements,
   ControleurMesuresMontantes,
+  ControleurRemediations,
 ] as const;
 
 export interface RoutePlateforme {

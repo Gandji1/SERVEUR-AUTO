@@ -53,6 +53,18 @@ import { isIP } from 'node:net';
  *                              de kubectl, lecture seule), SOUVERAIN_MAINTENANCE_STATEFULSETS (groupes de répliques, JSON) ;
  *                              détail : infra/maintenance-env.ts. Absent : `vidanger` et `retirer` d'un nœud refusés
  *                              (CLUSTER_STATE_UNAVAILABLE, échec fermé) ; à moitié posé : démarrage refusé.
+ *   Remédiation automatique (T3-10, AUT-08, AUT-09 ; facultatif) : SOUVERAIN_REMEDIATION_INTERVALLE_S (suivi des pannes, 60 s par
+ *                              défaut). Aucun exécutant réel n'est livré : aucune action n'est exécutée, toute ressource en panne est
+ *                              alertée (échec fermé, ENG-07) ; SOUVERAIN_REMEDIATION_EXECUTANTS est refusée (aucun exécutant livré).
+ *                              Routes : GET /remediations, GET /remediations/metrics (remediation_disjoncteur_ouvert).
+ *   Délestage sous seuil d'énergie (T3-07, INF-10, AUT-06 ; facultatif) : SOUVERAIN_DELESTAGE_PROMETHEUS (adresse de Prometheus,
+ *                              `batterie_charge_pourcent`) et SOUVERAIN_DELESTAGE_INTERVALLE_S (60 s par défaut). Seuils, hystérésis, délai
+ *                              entre démarrages et ordre : tables delestage_* (exploitation). Sans adresse, ou sans configuration
+ *                              valide en base : la boucle ne démarre pas (écrit au journal). Aucun exécutant d'arrêt/reprise livré :
+ *                              les gestes échouent fermés et sont alertés (non vérifié, ENG-07).
+ *   Autonomie (T3-06, OBS-11 ; facultatif) : SOUVERAIN_AUTONOMIE_MESURES (chemin absolu du fichier texte Prometheus écrit à partir du
+ *                              journal d'audit : dernière intervention humaine, actions automatiques, changements) et
+ *                              SOUVERAIN_AUTONOMIE_INTERVALLE_S (60 s par défaut). Absent : aucun export.
  *   Consommation par locataire (ADM-09) et convergence des suspensions (ADM-08) :
  *   SOUVERAIN_CONSOMMATION_JOURNAL  dossier du journal d'accès des passerelles (lu par ce processus) : mesure du
  *                              trafic ; obligatoire en prod (échec fermé : sans lui, le trafic ne serait pas mesuré)
@@ -108,6 +120,14 @@ import { maintenanceDeLEnvironnement } from './infra/maintenance-env.js';
 import { sauvegardesDeLEnvironnement } from './infra/sauvegardes-env.js';
 import { ErreurMetier } from './domaine/erreurs.js';
 import type { PorteDonnees } from './domaine/deploiement.js';
+import { demarrerMinuterieBornee } from './domaine/minuterie-bornee.js';
+import { ecrireMesuresAudit } from './outils/exporter-autonomie.js';
+import { autonomieDeLEnvironnement } from './infra/autonomie-env.js';
+import { demarrerDelestage } from './domaine/delestage-fond.js';
+import { delestageDeLEnvironnement } from './infra/delestage-env.js';
+import { lireChargePrometheus } from './infra/delestage-prometheus.js';
+import { tourSuiviRemediation } from './domaine/remediation-fond.js';
+import { remediationDeLEnvironnement } from './infra/remediation-env.js';
 import { demarrerExercices } from './domaine/sauvegardes-exercices-fond.js';
 import { demarrerSauvegardes } from './domaine/sauvegardes-fond.js';
 import { porteSauvegardes, type MoteurSauvegardes } from './domaine/sauvegardes.js';
@@ -635,6 +655,10 @@ export async function demarrer(
   const sauvegardesConfig = sauvegardesDeLEnvironnement(env);
   // T3-01 : garde de maintenance des nœuds, lue (et refusée si incomplète) avant de démarrer quoi que ce soit.
   const gardeMaintenance = maintenanceDeLEnvironnement(env);
+  // T3-10 : suivi de la remédiation (refuse une variable d'exécutants réels : aucun n'est livré).
+  const remediation = remediationDeLEnvironnement(env);
+  // T3-06 : export des mesures d'autonomie, lu (et refusé si invalide) avant de démarrer quoi que ce soit.
+  const autonomie = autonomieDeLEnvironnement(env);
   const proprietaire = creerPool(exiger(env, 'SOUVERAIN_PG_MIGRATION'), { max: 1 });
   try {
     await migrer(proprietaire, fileURLToPath(new URL('../migrations', import.meta.url)));
@@ -887,6 +911,44 @@ export async function demarrer(
     sauvegardes === undefined || sauvegardesConfig === undefined
       ? (): Promise<void> => Promise.resolve()
       : demarrerExercices(sauvegardesConfig.creerExercices(sauvegardes), sauvegardesConfig.exercicesIntervalleMs);
+  // T3-10 (AUT-08, AUT-09) : suivi des pannes de remédiation. Aucune action exécutée (aucun exécutant réel livré, ENG-07) :
+  // une ressource qui reste en panne est alertée à l'astreinte, une fois ; le réarmement du disjoncteur reste manuel.
+  const arreterRemediation = demarrerMinuterieBornee(
+    async () => {
+      await tourSuiviRemediation(pool, (niveau, message, champs) => {
+        alerter(niveau === 'critique' ? 'erreur' : 'alerte', message, champs);
+      });
+    },
+    remediation.intervalleMs,
+    (e: unknown) => {
+      config.journal?.('alerte', 'suivi de la remédiation en échec', { nom: e instanceof Error ? e.name : '' });
+    },
+  );
+  // T3-07 (INF-10, AUT-06) : boucle de délestage ; démarrée seulement si l'adresse de Prometheus ET la configuration de la base
+  // (seuils, hystérésis, délai, ordre) sont valides ; sinon le motif est écrit au journal et rien ne tourne.
+  const delestage = delestageDeLEnvironnement(env);
+  let arreterDelestage: () => Promise<void> = () => Promise.resolve();
+  if (delestage.config === undefined)
+    config.journal?.('alerte', delestage.refus ?? 'délestage non configuré', { exigence: 'INF-10' });
+  else
+    arreterDelestage = await demarrerDelestage(pool, {
+      lireCharge: lireChargePrometheus(delestage.config.urlPrometheus),
+      intervalleMs: delestage.config.intervalleMs,
+      journal: (niveau, message, champs) => config.journal?.(niveau, message, champs),
+    });
+  // OBS-11 (T3-06) : le journal d'audit est exporté périodiquement vers le fichier du collecteur de fichiers texte.
+  const arreterAutonomie =
+    autonomie === undefined
+      ? (): Promise<void> => Promise.resolve()
+      : demarrerMinuterieBornee(
+          () => ecrireMesuresAudit(pool, autonomie.chemin),
+          autonomie.intervalleMs,
+          (e: unknown) => {
+            config.journal?.('alerte', 'export des mesures d’autonomie en échec (OBS-11)', {
+              nom: e instanceof Error ? e.name : '',
+            });
+          },
+        );
   const arreterPublieur = demarrerPublieur(
     pool,
     valkey,
@@ -934,6 +996,9 @@ export async function demarrer(
       await arreterSuspensions();
       await arreterConsommation();
       await arreterExercices();
+      await arreterRemediation();
+      await arreterDelestage();
+      await arreterAutonomie();
       await arreterSauvegardes();
       await arreterPublieur();
       await arreterDns();
