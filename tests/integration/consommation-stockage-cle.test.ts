@@ -69,6 +69,8 @@ beforeAll(async () => {
           publierSousVerrou: (...a) => get().publierSousVerrou(...a),
           marquerPubliee: (...a) => get().marquerPubliee(...a),
           publicationsEnAttente: (...a) => get().publicationsEnAttente(...a),
+          signalerEchecPublication: (...a) => get().signalerEchecPublication(...a),
+          autrePublicationEnCours: (...a) => get().autrePublicationEnCours(...a),
         },
         portes: ({ application }): PortesApplication => ({
           acces: {
