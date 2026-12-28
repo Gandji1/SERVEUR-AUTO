@@ -60,6 +60,7 @@ export function argumentsFfmpeg(profil: ProfilTranscodage, entree: string, dossi
 export class FileTranscodage<T = void> {
   private actives = 0;
   private maxObserve = 0;
+  private suspendue = false;
   private readonly attente: (() => void)[] = [];
 
   constructor(
@@ -81,15 +82,38 @@ export class FileTranscodage<T = void> {
     return this.attente.length;
   }
 
+  get estSuspendue(): boolean {
+    return this.suspendue;
+  }
+
+  /**
+   * INF-10 (délestage) : plus aucune tâche ne démarre ; les tâches en cours se terminent, les autres restent en file (rien
+   * n'est perdu ni supprimé).
+   */
+  suspendre(): void {
+    this.suspendue = true;
+  }
+
+  /** Reprise : les tâches en attente démarrent, dans la limite de la concurrence. */
+  reprendre(): void {
+    this.suspendue = false;
+    while (this.actives < this.concurrence) {
+      const suivante = this.attente.shift();
+      if (suivante === undefined) return;
+      this.actives++;
+      suivante();
+    }
+  }
+
   async soumettre(tache: string): Promise<T> {
     if (this.attente.length >= this.tailleMax) throw new Error('file de transcodage pleine : tâche refusée');
-    if (this.actives >= this.concurrence) await new Promise<void>((ok) => this.attente.push(ok));
+    if (this.suspendue || this.actives >= this.concurrence) await new Promise<void>((ok) => this.attente.push(ok));
     else this.actives++;
     this.maxObserve = Math.max(this.maxObserve, this.actives);
     try {
       return await this.lancer(tache);
     } finally {
-      const suivante = this.attente.shift();
+      const suivante = this.suspendue ? undefined : this.attente.shift();
       // La place libérée passe directement à la tâche suivante : le nombre de tâches actives ne dépasse jamais la borne.
       if (suivante === undefined) this.actives--;
       else suivante();
