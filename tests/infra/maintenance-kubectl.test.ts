@@ -161,6 +161,29 @@ describe('CLU-05 — état de la grappe lu par kubectl', () => {
   });
 });
 
+describe('CLU-06 — attente de stabilité', () => {
+  const sain = { 'get nodes': { items: [noeudK('a1')] }, 'get pods -A': { items: [] } };
+
+  it('CLU-06 : un nœud « prêt » mais sans nouveau signal de vie n’est pas stable (état périmé après redémarrage)', async () => {
+    const { kubectl } = faux({ ...sain, '-n kube-node-lease get lease/a1': { spec: { renewTime: 'T0' } } });
+    const t0 = Date.now();
+    await grappeKubectl({ kubectl, machine, delaiStableMs: 300, intervalleMs: 20 }).attendreStable('a1');
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(290); // rend la main au délai, sans avoir déclaré le nœud stable
+  });
+
+  it('CLU-06 : dès qu’un nouveau signal de vie est émis et que la grappe est saine, il rend la main aussitôt', async () => {
+    let n = 0;
+    const base = faux(sain);
+    const kubectl = (a: readonly string[]): Promise<string> =>
+      a.includes('lease/a1')
+        ? Promise.resolve(JSON.stringify({ spec: { renewTime: `T${String(n++ < 2 ? 0 : 1)}` } }))
+        : base.kubectl(a);
+    const t0 = Date.now();
+    await grappeKubectl({ kubectl, machine, delaiStableMs: 5000, intervalleMs: 20 }).attendreStable('a1');
+    expect(Date.now() - t0).toBeLessThan(1000);
+  });
+});
+
 describe('CLU-05 — gestes de maintenance', () => {
   it('CLU-05 : la vidange en retrait ouvre la fenêtre CloudNativePG sans réutiliser le volume, bascule le primaire puis évince', async () => {
     const { kubectl, appels } = faux({

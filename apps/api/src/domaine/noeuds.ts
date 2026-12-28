@@ -1,5 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { appliquer, MACHINES } from '@souverainnet/contracts';
+import {
+  appliquer,
+  evaluerRetrait,
+  MACHINES,
+  repliquesReconstruites,
+  type EtatGrappe,
+  type RefusRetrait,
+} from '@souverainnet/contracts';
 import type pg from 'pg';
 import { auditer } from '../donnees/audit.js';
 import { transaction, type Client } from '../donnees/base.js';
@@ -333,6 +340,7 @@ export const ACTIONS_NOEUD = {
   cordonner: 'noeud.maintenance',
   decordonner: 'noeud.maintenance',
   vidanger: 'noeud.maintenance',
+  terminer_vidange: 'noeud.maintenance',
   annuler: 'noeud.maintenance',
   retirer: 'noeud.retirer',
   mettre_en_quarantaine: 'noeud.approuver',
@@ -340,11 +348,58 @@ export const ACTIONS_NOEUD = {
 } as const;
 export type ActionNoeud = keyof typeof ACTIONS_NOEUD;
 
-export function executantsNoeuds(): Readonly<Record<string, Executant>> {
+/**
+ * CLU-05 : état de la grappe au moment de la décision (nœuds, membres etcd, répliques, réserve), lu par
+ * l'exploitation (kubectl, apps/api/src/infra/maintenance-kubectl.ts). Sans lui, une vidange ou un retrait est
+ * refusé par prudence : on ne décide pas sans voir le quorum.
+ */
+export interface GardeMaintenance {
+  etatGrappe(): Promise<EtatGrappe>;
+}
+
+const detail = (r: readonly RefusRetrait[]): string => r.map((x) => `${x.code} : ${x.detail}`).join(' ; ');
+
+/**
+ * CLU-05 — garde `quorum_et_reserve_preserves` (vidange) et `repliques_reconstruites` (retrait d'un nœud en
+ * maintenance). Un nœud en quarantaine (perdu, volé) se retire sans condition : il est déjà hors de service.
+ */
+async function verifierMaintenance(
+  c: Client,
+  garde: GardeMaintenance | undefined,
+  id: string,
+  evenement: 'vidanger' | 'retirer',
+): Promise<void> {
+  const n = (
+    await c.query<{ etat: string; nom_hote: string | null }>('SELECT etat, nom_hote FROM noeuds WHERE id = $1', [id])
+  ).rows[0];
+  if (n === undefined || (evenement === 'retirer' && n.etat !== 'MAINTENANCE')) return; // transition refusée par la machine, ou quarantaine
+  const indisponible = (): ErreurMetier =>
+    new ErreurMetier(
+      'CLUSTER_STATE_UNAVAILABLE',
+      503,
+      'état de la grappe illisible : décision refusée par prudence (CLU-05)',
+    );
+  if (garde === undefined || n.nom_hote === null) throw indisponible();
+  const etat = await garde.etatGrappe().catch(() => {
+    throw indisponible();
+  });
+  const present = etat.noeuds.some((x) => x.nom === n.nom_hote);
+  const refus = present ? evaluerRetrait(etat, n.nom_hote, evenement === 'vidanger' ? 'vidange' : 'retrait') : [];
+  if (evenement === 'vidanger') {
+    if (refus.length > 0) throw new ErreurMetier('DRAIN_REFUSED', 409, `vidange refusée — ${detail(refus)}`);
+    return;
+  }
+  if (refus.length > 0) throw new ErreurMetier('REMOVAL_REFUSED', 409, `retrait refusé — ${detail(refus)}`);
+  if (!repliquesReconstruites(etat, n.nom_hote))
+    throw new ErreurMetier('REMOVAL_REFUSED', 409, 'retrait refusé — répliques non reconstruites (CLU-05)');
+}
+
+export function executantsNoeuds(garde?: GardeMaintenance): Readonly<Record<string, Executant>> {
   const executer =
     (evenement: ActionNoeud) =>
     async (c: Client, x: Contexte, t: Tache, p: Record<string, unknown>): Promise<void> => {
       const id = t.ressourceId ?? '';
+      if (evenement === 'vidanger' || evenement === 'retirer') await verifierMaintenance(c, garde, id, evenement);
       if (evenement === 'approuver') {
         await changer(c, x, id, 'approuver', {}, (n) => {
           if (typeof p['empreinteComparee'] !== 'string' || p['empreinteComparee'] !== n.empreinte_ek)

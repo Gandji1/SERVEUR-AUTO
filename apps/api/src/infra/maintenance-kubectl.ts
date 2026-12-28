@@ -307,12 +307,27 @@ export function grappeKubectl(o: OptionsKubectl): PorteMaintenance {
         ]);
   }
 
+  /** Dernier signal de vie du kubelet (bail du nœud) : un nœud qui redémarre garde longtemps un état « prêt » périmé. */
+  const signalDeVie = async (nom: string): Promise<string | undefined> => {
+    const b = await absent<{ spec?: { renewTime?: string } }>('-n', 'kube-node-lease', 'get', `lease/${nom}`).catch(
+      () => undefined,
+    );
+    return b?.spec?.renewTime;
+  };
+
+  /**
+   * Attend que le nœud ait émis un NOUVEAU signal de vie, qu'il soit prêt et que la grappe soit saine. Sans le
+   * nouveau signal, l'état « prêt » d'un nœud qui vient de redémarrer, ou qui est tombé, est périmé de 40 s.
+   * Au-delà du délai, rend la main : c'est la santé constatée ensuite qui arrête la mise à jour.
+   */
   async function attendreStable(nom: string): Promise<void> {
     const fin = Date.now() + (o.delaiStableMs ?? 1_200_000);
+    const avant = await signalDeVie(nom);
     while (Date.now() < fin) {
       const e = await etat().catch(() => undefined);
       const n = e?.noeuds.find((x) => x.nom === nom);
-      if (e !== undefined && n?.pret === true && evaluerSante(e).length === 0) return;
+      const bail = await signalDeVie(nom);
+      if (e !== undefined && n?.pret === true && bail !== avant && evaluerSante(e).length === 0) return;
       await new Promise((r) => setTimeout(r, o.intervalleMs ?? 3000));
     }
   }
