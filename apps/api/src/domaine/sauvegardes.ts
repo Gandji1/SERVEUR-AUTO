@@ -48,7 +48,16 @@ export const ETATS_SAUVEGARDES = [
 ] as const;
 
 export type Sujet = `application:${string}` | 'plateforme:supervision' | 'plateforme:registre-images';
-export type NatureElement = 'base-logique' | 'base-physique' | 'archive-dossier';
+export type NatureElement =
+  | 'base-logique'
+  | 'base-physique'
+  | 'archive-dossier'
+  // BAK-03 (T3-04), migration 0054 : volumes, objets (restic), secrets, configuration, noms.
+  | 'volume'
+  | 'objets'
+  | 'secrets'
+  | 'configuration'
+  | 'noms';
 export interface ElementRef {
   readonly nature: NatureElement;
   readonly nom: string;
