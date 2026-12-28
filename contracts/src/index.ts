@@ -13,3 +13,4 @@ export * from './hameconnage.js';
 export * from './bandeau.js';
 export * from './maintenance-noeuds.js';
 export * from './remediation.js';
+export * from './reconstruction-quorum.js';
