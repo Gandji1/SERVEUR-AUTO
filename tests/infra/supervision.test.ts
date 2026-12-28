@@ -313,6 +313,17 @@ describe('OBS-04 — journaux structurés, cloisonnés par locataire, sans secre
       sante: 'diabete-type-2',
       entete: 'Authorization: Bearer abc.def.ghi-JETON',
     });
+    // Clé privée FACTICE (jamais une vraie clé) : en-tête PEM construit ici pour ne pas figurer en clair dans le dépôt.
+    const genre = ['RSA', 'PRIVATE'].join(' ');
+    const enTete = `-----BEGIN ${genre} KEY-----`;
+    const pied = `-----END ${genre} KEY-----`;
+    ecrire({
+      locataire: 'alpha',
+      type: 'app',
+      niveau: 'info',
+      msg: 'cle-pem-alpha-unique',
+      detail: `${enTete}\nFAUSSECLEESSAIMARQUEURPEM0123456789\n${pied}`,
+    });
     ecrire({ locataire: 'beta', type: 'app', niveau: 'info', msg: 'connexion-beta-unique' });
     ecrire({ locataire: 'alpha', type: 'audit', niveau: 'info', msg: 'audit-alpha-unique' });
     ecrire({ type: 'app', niveau: 'info', msg: 'sans-locataire-unique' });
@@ -326,6 +337,17 @@ describe('OBS-04 — journaux structurés, cloisonnés par locataire, sans secre
     );
     for (const secret of ['hunter2-SECRET', 'abc.def.ghi-JETON', 'diabete-type-2']) expect(alpha).not.toContain(secret);
     expect(alpha).toContain('[MASQUE]');
+    // Une clé privée (PEM factice) est masquée avant tout stockage : ni l'en-tête, ni le corps, ni le pied ne passent.
+    const pem = await attendre(
+      'journal à clé privée factice stocké',
+      () => {
+        const t = requete('alpha', '{type="app"}');
+        return t.includes('cle-pem-alpha-unique') ? t : undefined;
+      },
+      120_000,
+    );
+    for (const fragment of ['FAUSSECLEESSAIMARQUEURPEM0123456789', 'BEGIN RSA PRIVATE KEY', 'END RSA PRIVATE KEY'])
+      expect(pem).not.toContain(fragment);
     const beta = await attendre(
       'journal beta stocké',
       () => {

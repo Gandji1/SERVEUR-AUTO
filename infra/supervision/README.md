@@ -11,7 +11,11 @@ Banc : `banc/banc.sh creer|detruire` (conteneurs réels, réseaux Docker sépar�
 - Journaux : Alloy (`alloy/journaux.alloy`) masque secrets et données de santé, écarte toute ligne sans locataire,
   puis pousse vers Loki (`loki/loki.yml`) avec l'identité de locataire (`X-Scope-OrgID`) : cloisonnement par locataire.
 - Observateur extérieur (`observateur/`) : surveille Prometheus et Alertmanager, envoie par sa propre passerelle.
-- Rapport mensuel et objectifs par classe : `rapport_mensuel.py`, `objectifs-classes.json` (TDR §8.5).
+- Rapport mensuel et objectifs par classe : `rapport_mensuel.py`, `objectifs-classes.json` (TDR §8.5). Planification (OBS-05) :
+  minuterie systemd `systemd/rapport-mensuel.timer` (le 1er de chaque mois, `Persistent`) qui lance `systemd/rapport-mensuel.service`
+  puis `rapport-mensuel.sh` : rapport de 30 jours écrit d'un bloc dans `rapport-AAAA-MM.md` (`tests/infra/supervision-planification.test.ts`).
+  Chemin d'installation (`/usr/local/lib/souverain/supervision/`), adresse de Prometheus et lieu de production : à confirmer par le
+  déploiement ; exécution par un systemd réel : non vérifié.
 - Guides d'intervention : `docs/exploitation/guides/` (un par alerte critique, rejoué par un essai).
 
 ## Seuils

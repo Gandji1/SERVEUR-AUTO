@@ -1,0 +1,12 @@
+# OBS-05 : le rapport du mois écoulé est produit le 1er de chaque mois ; Persistent rattrape un mois manqué
+# (machine éteinte à l'échéance).
+[Unit]
+Description=Rapport mensuel de disponibilité par classe de service (OBS-05)
+
+[Timer]
+OnCalendar=*-*-01 02:11:00
+Persistent=true
+Unit=rapport-mensuel.service
+
+[Install]
+WantedBy=timers.target

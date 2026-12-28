@@ -90,6 +90,14 @@ T3-01 : l'essai sous charge sur grappe réelle (`tests/grappe/noeuds.test.ts`, g
 seconde grappe (inotify, le troisième serveur n'obtient pas son CRI). Décision à prendre par le MOA : relever `fs.inotify.max_user_instances` sur l'hôte
 d'essai, ou autoriser l'essai sur la grappe partagée (ajout d'un nœud, redémarrages un par un, remise en l'état). Tant qu'elle n'est pas prise, cet essai
 échoue sur cet hôte ; il n'a pas été ignoré (INTERDITS de tools/trace.py).
+T3-03 (h8) : archivage des journaux PostgreSQL (BAK-07) : en production `sauvegardes-env.ts` ne câble PAS `journaux`, `grappes` ni `recuperation` ; l'alerte
+de retard d'archivage (5 min, E-25 §4) et la restauration à un instant donné ne s'y évaluent donc jamais. L'ADR-17 et E-25 §1 désignent le plugin Barman Cloud
+(CNPG) comme archiveur des WAL, avec chiffrement côté client « à établir au prototype T0-07, à défaut ADR de remplacement » : ce prototype n'est pas fait et le
+dépôt de sauvegarde (`DepotObjets`) ne sait ni lister ni dater les objets. Rien n'a été inventé. Décision MOA : (a) retenir Barman Cloud et fournir le prototype T0-07
+(chiffrement des WAL), le moteur lira alors le retard depuis l'exporteur (`archivage_journaux_retard_secondes`, règle `ArchivageJournauxEnRetard`) ou depuis le
+dépôt ; ou (b) un ADR de remplacement (ENG-15) qui fait archiver les WAL par le moteur (`PorteJournaux`, `PorteRecuperation`). Tant que non tranché : non vérifié en production.
+T3-05 (h8) : OBS-05 : la minuterie systemd mensuelle (`infra/supervision/systemd/`) est une première convention (le dépôt n'en avait pas pour les tâches planifiées) :
+le MOA confirme systemd (hôte de supervision) ou un CronJob, le chemin d'installation et l'adresse de Prometheus. Exécution par un systemd réel : non vérifié.
 
 ## Procédure d'intégration
 EDMOND pousse `edmond/<ticket>` avec rapport en tête du dernier message de commit. Le PRINCIPAL fusionne, rejoue portes
