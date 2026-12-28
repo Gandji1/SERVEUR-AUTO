@@ -57,6 +57,11 @@ import { isIP } from 'node:net';
  *                              défaut). Aucun exécutant réel n'est livré : aucune action n'est exécutée, toute ressource en panne est
  *                              alertée (échec fermé, ENG-07) ; SOUVERAIN_REMEDIATION_EXECUTANTS est refusée (aucun exécutant livré).
  *                              Routes : GET /remediations, GET /remediations/metrics (remediation_disjoncteur_ouvert).
+ *   Délestage sous seuil d'énergie (T3-07, INF-10, AUT-06 ; facultatif) : SOUVERAIN_DELESTAGE_PROMETHEUS (adresse de Prometheus,
+ *                              `batterie_charge_pourcent`) et SOUVERAIN_DELESTAGE_INTERVALLE_S (60 s par défaut). Seuils, hystérésis, délai
+ *                              entre démarrages et ordre : tables delestage_* (exploitation). Sans adresse, ou sans configuration
+ *                              valide en base : la boucle ne démarre pas (écrit au journal). Aucun exécutant d'arrêt/reprise livré :
+ *                              les gestes échouent fermés et sont alertés (non vérifié, ENG-07).
  *   Consommation par locataire (ADM-09) et convergence des suspensions (ADM-08) :
  *   SOUVERAIN_CONSOMMATION_JOURNAL  dossier du journal d'accès des passerelles (lu par ce processus) : mesure du
  *                              trafic ; obligatoire en prod (échec fermé : sans lui, le trafic ne serait pas mesuré)
@@ -113,6 +118,9 @@ import { sauvegardesDeLEnvironnement } from './infra/sauvegardes-env.js';
 import { ErreurMetier } from './domaine/erreurs.js';
 import type { PorteDonnees } from './domaine/deploiement.js';
 import { demarrerMinuterieBornee } from './domaine/minuterie-bornee.js';
+import { demarrerDelestage } from './domaine/delestage-fond.js';
+import { delestageDeLEnvironnement } from './infra/delestage-env.js';
+import { lireChargePrometheus } from './infra/delestage-prometheus.js';
 import { tourSuiviRemediation } from './domaine/remediation-fond.js';
 import { remediationDeLEnvironnement } from './infra/remediation-env.js';
 import { demarrerExercices } from './domaine/sauvegardes-exercices-fond.js';
@@ -909,6 +917,18 @@ export async function demarrer(
       config.journal?.('alerte', 'suivi de la remédiation en échec', { nom: e instanceof Error ? e.name : '' });
     },
   );
+  // T3-07 (INF-10, AUT-06) : boucle de délestage ; démarrée seulement si l'adresse de Prometheus ET la configuration de la base
+  // (seuils, hystérésis, délai, ordre) sont valides ; sinon le motif est écrit au journal et rien ne tourne.
+  const delestage = delestageDeLEnvironnement(env);
+  let arreterDelestage: () => Promise<void> = () => Promise.resolve();
+  if (delestage.config === undefined)
+    config.journal?.('alerte', delestage.refus ?? 'délestage non configuré', { exigence: 'INF-10' });
+  else
+    arreterDelestage = await demarrerDelestage(pool, {
+      lireCharge: lireChargePrometheus(delestage.config.urlPrometheus),
+      intervalleMs: delestage.config.intervalleMs,
+      journal: (niveau, message, champs) => config.journal?.(niveau, message, champs),
+    });
   const arreterPublieur = demarrerPublieur(
     pool,
     valkey,
@@ -957,6 +977,7 @@ export async function demarrer(
       await arreterConsommation();
       await arreterExercices();
       await arreterRemediation();
+      await arreterDelestage();
       await arreterSauvegardes();
       await arreterPublieur();
       await arreterDns();
