@@ -180,7 +180,9 @@ describe('AUT-04 E-04 — décision au démarrage (preuve exigée, sur contextes
   it('AUT-04 : disque extrait (autre machine : pas de TPM, autre réseau) : refus', () => {
     const r = issue({ tpmPresent: false, demarrageSecurise: false, surReseauGestion: false });
     expect(r.issue).toBe('refus');
-    expect((r as { motifs: string[] }).motifs).toEqual(expect.arrayContaining(['TPM_ABSENT', 'AUCUN_TANG_JOIGNABLE']));
+    expect((r as unknown as { motifs: string[] }).motifs).toEqual(
+      expect.arrayContaining(['TPM_ABSENT', 'AUCUN_TANG_JOIGNABLE']),
+    );
   });
   it('AUT-04 : nœud hors du réseau de gestion (Tang injoignable), même avec son TPM : refus', () => {
     expect(issue({ surReseauGestion: false })).toEqual({ issue: 'refus', motifs: ['AUCUN_TANG_JOIGNABLE'] });
@@ -229,7 +231,9 @@ describe('AUT-05 — repli de Shamir 3 sur 5, phrase de passe de 128 bits', () =
       expect(reconstituerRepli(trio.map((i) => parts[i] as Buffer)).equals(passphrase)).toBe(true);
     expect(() => reconstituerRepli([parts[0], parts[1]] as Buffer[])).toThrow(/3 parts/);
     expect(() => reconstituerRepli([parts[0], parts[0], parts[1]] as Buffer[])).toThrow(/3 parts/);
-    expect(() => reconstituerRepli([parts[0], parts[1], (parts[2] as Buffer).subarray(0, 9)])).toThrow(/longueur/);
+    expect(() =>
+      reconstituerRepli([parts[0] as Buffer, parts[1] as Buffer, (parts[2] as Buffer).subarray(0, 9)]),
+    ).toThrow(/longueur/);
   });
   it('AUT-05 E-04 pt 5 : deux parts ne donnent aucune information utile (autre valeur à chaque tirage) ; deux phrases ne se recoupent pas', () => {
     const a = creerRepli();
