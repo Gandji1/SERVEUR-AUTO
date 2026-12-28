@@ -32,6 +32,7 @@ import type pg from 'pg';
 import { creerCrochet, verifierDestination, type ConfigCrochets } from '../domaine/crochets.js';
 import { ErreurMetier } from '../domaine/erreurs.js';
 import { restaurer, supprimerSelonRetention, telecharger, type MoteurSauvegardes } from '../domaine/sauvegardes.js';
+import { restaurerApplication, type SourceVerifiable } from '../domaine/sauvegardes-restauration.js';
 import {
   authentifierJeton,
   creerJeton,
@@ -1756,12 +1757,43 @@ class ControleurSauvegardes {
     @Body() corps: unknown,
   ): Promise<unknown> {
     const n = validerCorps('restaurerSauvegarde', corps) as {
+      application?: true;
       elements?: string[];
       cible: { lieu: 'origine' } | { lieu: 'isole'; espace: string };
     };
     const application = await this.application(req, id);
     const sauvegarde = await this.sauvegarde(application, sauvegardeId);
     const m = this.moteur();
+    if (n.application === true) {
+      // BAK-03 : application complète (tous les éléments, dans l'ordre, puis contrôle de chacun).
+      if (n.elements !== undefined)
+        throw new ErreurMetier('VALIDATION_FAILED', 422, '« application » et « elements » s’excluent');
+      const r = await this.ecrire(req, 'restaurerSauvegarde', corps, async (auteur) => {
+        const source = await m.sources.pour(`application:${application}`);
+        if (source === undefined || !('verifier' in source))
+          throw new ErreurMetier(
+            'BACKUP_SOURCE_NOT_VERIFIABLE',
+            422,
+            'la restauration d’application complète exige une source contrôlable',
+          );
+        const rapport = await restaurerApplication(m, source as SourceVerifiable, {
+          applicationId: application,
+          sauvegardeId: sauvegarde,
+          cible: n.cible,
+          auteur,
+        });
+        return {
+          statut: 200,
+          reponse: {
+            restaures: rapport.restaures,
+            ignores: rapport.ignores,
+            conforme: rapport.conforme,
+            verifications: rapport.verifications,
+          },
+        };
+      });
+      return envoyer(rep, r);
+    }
     const r = await this.ecrire(req, 'restaurerSauvegarde', corps, async (auteur) => ({
       statut: 200,
       reponse: await restaurer(m, {

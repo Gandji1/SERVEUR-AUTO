@@ -15,6 +15,7 @@ import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
 import { banc, requete, type Banc, type Locataire } from './api-base.js';
 import { creerApplication } from './application-essai.js';
 import { provisionnerCompte } from './comptes-plateforme.js';
+import type { SourceVerifiable } from '../../apps/api/src/domaine/sauvegardes-restauration.js';
 import { DepotMemoire, genererCles, octets, SourceMemoire, SourcesMemoire } from './sauvegardes-banc.js';
 
 const cles = genererCles();
@@ -215,6 +216,98 @@ describe('BAK-02 — restaurer', () => {
     } finally {
       (b.config as { sauvegardes?: MoteurSauvegardes }).sauvegardes = moteur;
     }
+    expect(a.source.restaurations).toHaveLength(0);
+  });
+});
+
+describe('BAK-03 — restaurer l’application complète par la route de restauration', () => {
+  const verifiable = (s: SourceMemoire, conforme = true): SourceVerifiable => ({
+    lister: () => s.lister(),
+    exporter: (e) => s.exporter(e),
+    restaurer: (e, o, c) => s.restaurer(e, o, c),
+    verifier: (e) => Promise.resolve({ element: e.nom, conforme, detail: conforme ? 'identique' : 'écart' }),
+  });
+  const complet = (a: Jeu, id: string): string => `${base(a)}/${id}/actions/restaurer`;
+
+  it('BAK-03 : « application: true » restaure tous les éléments, contrôle chacun, rend le rapport et audite', async () => {
+    const a = await jeu();
+    sources.parSujet.set(`application:${a.app.id}`, verifiable(a.source));
+    const id = await sauvegarderManuelle(a);
+    const r = await requete(b.serveur, 'POST', complet(a, id), {
+      jeton: a.l.jeton,
+      corps: { application: true, cible: { lieu: 'isole', espace: 'app1' } },
+    });
+    expect(r.statut, JSON.stringify(r.corps)).toBe(200);
+    expect(r.corps).toMatchObject({
+      restaures: ['base_a'],
+      conforme: true,
+      verifications: [{ element: 'base_a', conforme: true }],
+    });
+    expect(a.source.restaurations).toHaveLength(1);
+    expect((await audits('sauvegarde.restaurer_application')).map((x) => x.ressource)).toContain(`sauvegarde/${id}`);
+  });
+
+  it('BAK-03 : un contrôle en écart rend conforme=false (jamais un succès affirmé)', async () => {
+    const a = await jeu();
+    sources.parSujet.set(`application:${a.app.id}`, verifiable(a.source, false));
+    const id = await sauvegarderManuelle(a);
+    const r = await requete(b.serveur, 'POST', complet(a, id), {
+      jeton: a.l.jeton,
+      corps: { application: true, cible: { lieu: 'isole', espace: 'app2' } },
+    });
+    expect(r.corps).toMatchObject({ conforme: false, verifications: [{ conforme: false }] });
+  });
+
+  it('ADM-01 BAK-03 : un locataire ne restaure pas l’application d’un autre — 404, aucune restauration, aucun audit', async () => {
+    const a = await jeu();
+    const z = await jeu();
+    sources.parSujet.set(`application:${a.app.id}`, verifiable(a.source));
+    sources.parSujet.set(`application:${z.app.id}`, verifiable(z.source));
+    const idA = await sauvegarderManuelle(a);
+    const avant = (await audits('sauvegarde.restaurer_application')).length;
+    const corps = { application: true, cible: { lieu: 'isole', espace: 'app3' } };
+    expect(await requete(b.serveur, 'POST', complet(a, idA), { jeton: z.l.jeton, corps })).toMatchObject({
+      statut: 404,
+      corps: { code: 'APPLICATION_NOT_FOUND' },
+    });
+    expect(await requete(b.serveur, 'POST', complet(z, idA), { jeton: z.l.jeton, corps })).toMatchObject({
+      statut: 404,
+      corps: { code: 'BACKUP_NOT_FOUND' },
+    });
+    expect(a.source.restaurations).toHaveLength(0);
+    expect(z.source.restaurations).toHaveLength(0);
+    expect((await audits('sauvegarde.restaurer_application')).length).toBe(avant);
+  });
+
+  it('ADM-01 BAK-03 : sans la portée sauvegardes:restaurer, la restauration d’application est refusée (403)', async () => {
+    const a = await jeu();
+    sources.parSujet.set(`application:${a.app.id}`, verifiable(a.source));
+    const id = await sauvegarderManuelle(a);
+    const sans = await b.jetonDe(a.l, ['applications:lire', 'sauvegardes:telecharger']);
+    expect(
+      await requete(b.serveur, 'POST', complet(a, id), {
+        jeton: sans,
+        corps: { application: true, cible: { lieu: 'origine' } },
+      }),
+    ).toMatchObject({ statut: 403, corps: { code: 'SCOPE_INSUFFICIENT' } });
+    expect(a.source.restaurations).toHaveLength(0);
+  });
+
+  it('BAK-03 : « application » et « elements » s’excluent (422) ; une source non contrôlable est refusée (422), sans effet', async () => {
+    const a = await jeu(); // source en mémoire sans contrôle
+    const id = await sauvegarderManuelle(a);
+    expect(
+      await requete(b.serveur, 'POST', complet(a, id), {
+        jeton: a.l.jeton,
+        corps: { application: true, elements: ['base_a'], cible: { lieu: 'origine' } },
+      }),
+    ).toMatchObject({ statut: 422 });
+    expect(
+      await requete(b.serveur, 'POST', complet(a, id), {
+        jeton: a.l.jeton,
+        corps: { application: true, cible: { lieu: 'isole', espace: 'app4' } },
+      }),
+    ).toMatchObject({ statut: 422, corps: { code: 'BACKUP_SOURCE_NOT_VERIFIABLE' } });
     expect(a.source.restaurations).toHaveLength(0);
   });
 });

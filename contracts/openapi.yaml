@@ -615,7 +615,10 @@ paths:
       operationId: restaurerSauvegarde
       description: >-
         BAK-02 — restaure la sauvegarde complète ou des éléments choisis (une seule base), vers l'origine ou un espace
-        ISOLÉ. La cible est obligatoire (aucun écrasement implicite). Tout est lu, contrôlé et déchiffré AVANT la
+        ISOLÉ. BAK-03 — avec `application: true`, restaure l'APPLICATION COMPLÈTE (noms, secrets, configuration, bases,
+        volumes, objets, dossiers, dans cet ordre) : tout est lu, contrôlé et déchiffré avant la première écriture,
+        puis chaque élément restauré est CONTRÔLÉ (relecture comparée) ; la réponse porte `conforme` et le détail des
+        contrôles (un écart n'est jamais présenté comme un succès). `application` exclut `elements` (422). La cible est obligatoire (aucun écrasement implicite). Tout est lu, contrôlé et déchiffré AVANT la
         première écriture. Droit `sauvegarde.restaurer`. Opération synchrone ; l'identité de restauration est fournie
         par le site de sauvegarde (absente : 503 `RESTORE_KEY_UNAVAILABLE`). Auditée (`sauvegarde.restaurer`).
       parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
@@ -628,6 +631,7 @@ paths:
               additionalProperties: false
               required: [cible]
               properties:
+                application: { type: boolean, const: true }
                 elements:
                   type: array
                   minItems: 1
@@ -657,6 +661,17 @@ paths:
                 required: [restaures]
                 properties:
                   restaures: { type: array, items: { type: string } }
+                  ignores: { type: array, items: { type: string } }
+                  conforme: { type: boolean }
+                  verifications:
+                    type: array
+                    items:
+                      type: object
+                      required: [element, conforme, detail]
+                      properties:
+                        element: { type: string }
+                        conforme: { type: boolean }
+                        detail: { type: string }
         '404': { $ref: '#/components/responses/Probleme' }
         '409': { $ref: '#/components/responses/Probleme' }
         '422': { $ref: '#/components/responses/Probleme' }
