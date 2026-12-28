@@ -244,10 +244,10 @@ afterAll(() => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-const fichierDe = (_alerte: string): string => join(REGLES, 'alertes.yml');
+const fichierRegles = join(REGLES, 'alertes.yml');
 const regleDe = (alerte: string): { annotations: Record<string, string> } => {
   const r = (
-    parse(readFileSync(fichierDe(alerte), 'utf8')) as {
+    parse(readFileSync(fichierRegles, 'utf8')) as {
       groups: { rules: { alert: string; annotations: Record<string, string> }[] }[];
     }
   ).groups
