@@ -277,6 +277,8 @@ export interface DemandePromotion {
   readonly sensible?: boolean;
   readonly cleDonnees?: FournisseurCle;
   readonly journal?: (e: Evenement) => void;
+  /** Attente maximale de la publication précédente de la même clé (`ATTENTE_PUBLICATION_MS` par défaut). */
+  readonly attentePublicationMs?: number;
 }
 
 export type ResultatPromotion =
@@ -382,41 +384,87 @@ export async function promouvoir(d: DemandePromotion): Promise<ResultatPromotion
   return { type: r.type, chiffre: r.chiffre };
 }
 
-type DepotsPublication = Pick<DemandePromotion, 'registre' | 'quarantaine' | 'servi'>;
+type DepotsPublication = Pick<DemandePromotion, 'registre' | 'quarantaine' | 'servi' | 'attentePublicationMs'>;
 type ReservationAAcheve = Pick<Reservation, 'id' | 'locataire' | 'application' | 'cle' | 'type' | 'etat'>;
+
+/** Nombre maximal de rétablissements de la clé servie au cours d'une même publication (au-delà : erreur, reprise ultérieure). */
+const TOURS_PUBLICATION_MAX = 5;
 
 /**
  * Achève la publication d'une réservation, dans cet ordre : (1) copie de l'objet contrôlé vers la clé servie
  * (réservation CONFIRMEE) ou effacement de sa publication (réservation close) ; (2) effacement de la quarantaine ;
- * (3) attestation dans le registre. Idempotent : chaque étape est rejouable. Une panne à l'étape 2 laisse la
- * réservation « à publier » (réconciliée par la purge) sans avoir retardé la clé servie.
+ * (3) attestation dans le registre ; (4) reprise de la publication de la courante si celle-ci n'attendait que la
+ * fin de cette réservation. Idempotent : chaque étape est rejouable. Une panne à l'étape 2 laisse la réservation
+ * « à publier » (réconciliée par la purge) sans avoir retardé la clé servie. Rend `false` si la publication est
+ * ENCORE à achever (la courante attend la fin d'une publication plus ancienne : voir `publier`).
  */
-async function acheverPublication(d: DepotsPublication, res: ReservationAAcheve): Promise<void> {
-  if (res.etat === 'CONFIRMEE') await publier(d, res);
-  else await d.servi.supprimer(clePublicationDe(res.id));
+async function acheverPublication(d: DepotsPublication, res: ReservationAAcheve): Promise<boolean> {
+  if (res.etat === 'CONFIRMEE') {
+    if (!(await publier(d, res))) return false;
+  } else await d.servi.supprimer(clePublicationDe(res.id));
   await d.quarantaine.supprimer(cleQuarantaineDe(res.id));
   await d.registre.marquerPubliee(res.id);
+  // Une publication plus récente (la courante) retenait peut-être sa publication jusqu'à celle-ci : on l'achève.
+  try {
+    const courante = await d.registre.lireConfirmee(res.locataire, res.application, res.cle);
+    if (courante !== null && courante.id !== res.id) await acheverPublication(d, courante);
+  } catch {
+    // Sans effet sur cette réservation, déjà achevée ; la réconciliation reprendra la courante.
+  }
+  return true;
 }
 
 /**
- * Copie l'objet contrôlé (zone de publication) vers sa clé servie, puis efface la publication. Idempotent : sans
- * publication en attente, rien à faire. SÉRIALISÉ par clé (`publierSousVerrou`) : la dernière confirmée est relue
- * SOUS le verrou et l'écriture a lieu sous ce même verrou, donc une promotion plus ancienne qui écrit en retard
- * ne peut plus écraser une confirmation plus récente (INV-04). N'écrit que si la réservation est encore la dernière
- * confirmée de la clé : sinon sa publication est périmée et simplement effacée.
+ * Copie l'objet contrôlé (zone de publication) vers sa clé servie. SÉRIALISÉ par clé dans le processus
+ * (`publierSousVerrou` : file en mémoire, aucune connexion de la base tenue pendant l'écriture) ; la dernière
+ * confirmée est relue APRÈS l'obtention du tour. N'écrit que si la réservation est encore la dernière confirmée :
+ * sinon sa publication est périmée et simplement effacée.
+ *
+ * VÉRIFICATION APRÈS ÉCRITURE (INV-04) : l'exclusion ci-dessus ne vaut que dans un processus (autre réplique de
+ * l'API, bascule de la base). Après chaque écriture, la dernière confirmée est relue ; si ce n'est plus l'objet
+ * écrit (une confirmation plus récente a eu lieu pendant l'écriture, dont la propre écriture a pu précéder la nôtre
+ * dans le dépôt), la clé est RÉTABLIE depuis la publication de la courante, jusqu'à stabilité. Pour que ce
+ * rétablissement soit possible, la publication de la courante N'EST EFFACÉE qu'à condition qu'aucune autre
+ * réservation de la clé n'ait de publication à achever (`autrePublicationEnCours`) : une écriture tardive ne peut
+ * venir que d'une réservation encore « à publier ». Sinon elle est retenue, la réservation reste « à publier », et
+ * son achèvement est repris à la fin de la dernière publication plus ancienne (ou par la réconciliation).
+ * Rend `false` si la publication de cette réservation est ainsi retenue.
  */
 async function publier(
-  d: Pick<DemandePromotion, 'registre' | 'servi'>,
+  d: Pick<DemandePromotion, 'registre' | 'servi' | 'attentePublicationMs'>,
   res: Pick<Reservation, 'id' | 'locataire' | 'application' | 'cle' | 'type'>,
-): Promise<void> {
+): Promise<boolean> {
   const cleP = clePublicationDe(res.id);
-  await d.registre.publierSousVerrou(res.locataire, res.application, res.cle, async (courante) => {
-    const octets = await d.servi.lire(cleP);
-    if (octets === null) return;
-    if (courante?.id === res.id && res.type !== null && TYPES.has(res.type))
-      await d.servi.deposer(res.cle, octets, res.type);
-    await d.servi.supprimer(cleP);
-  });
+  let achevee = true;
+  await d.registre.publierSousVerrou(
+    res.locataire,
+    res.application,
+    res.cle,
+    async (courante) => {
+      if (courante?.id !== res.id) {
+        await d.servi.supprimer(cleP); // périmée : jamais écrite
+        return;
+      }
+      let cible: Reservation = courante;
+      for (let tour = 0; ; tour++) {
+        const octets = await d.servi.lire(clePublicationDe(cible.id));
+        if (octets === null) break; // rien à appliquer : déjà publiée (ancien parcours) ou publication effacée
+        if (cible.type !== null && TYPES.has(cible.type)) await d.servi.deposer(cible.cle, octets, cible.type);
+        const apres = await d.registre.lireConfirmee(res.locataire, res.application, res.cle);
+        if (apres === null || apres.id === cible.id) break;
+        if (tour >= TOURS_PUBLICATION_MAX) throw new Error('publication non stabilisée : la clé change sans cesse');
+        cible = apres; // une confirmation plus récente : sa publication rétablit la clé servie
+      }
+      if (cible.id !== res.id) {
+        await d.servi.supprimer(cleP); // devenue périmée pendant l'écriture : la courante est rétablie
+        return;
+      }
+      if (await d.registre.autrePublicationEnCours(res.locataire, res.application, res.cle, res.id)) achevee = false;
+      else await d.servi.supprimer(cleP);
+    },
+    d.attentePublicationMs,
+  );
+  return achevee;
 }
 
 /** Délai de grâce avant qu'une publication non attestée soit réconciliée par la purge (une promotion en cours n'est pas disputée). */
@@ -426,7 +474,8 @@ export const GRACE_PUBLICATION_MS = 300_000;
  * Réconciliation de fond : achève les publications CONFIRMEE restées en attente (arrêt du processus entre la
  * confirmation et la copie : la clé servie était absente ou ancienne) et nettoie les publications orphelines des
  * réservations closes. Rend le nombre de publications achevées. Un échec isolé (dépôt hors service, application non
- * provisionnée) laisse la ligne en attente pour le tour suivant et ne bloque pas les autres.
+ * provisionnée) laisse la ligne en attente et ne bloque pas les autres ; les lignes les moins essayées passent d'abord
+ * et la reprise d'une ligne en échec répété est espacée (jusqu'à 6 h : `signalerEchecPublication`).
  * LIMITES : (1) pendant le délai de grâce (5 min) après un arrêt, la clé servie reste absente ou ancienne si le client
  * ne rejoue pas `promouvoir` (le rejeu achève aussitôt) ; (2) un dépôt servi durablement hors service laisse la ligne
  * en attente (alerte à chaque tour) ; (3) aucun balayage des objets `_publication/` sans ligne en base : la publication
@@ -439,15 +488,16 @@ export async function reconcilierPublications(
   maintenant: Date,
   graceMs = GRACE_PUBLICATION_MS,
 ): Promise<{ readonly achevees: number; readonly echecs: number }> {
-  const attente = await registre.publicationsEnAttente(new Date(maintenant.getTime() - graceMs));
+  const attente = await registre.publicationsEnAttente(new Date(maintenant.getTime() - graceMs), undefined, maintenant);
   let achevees = 0;
   let echecs = 0;
   for (const r of attente) {
     try {
-      await acheverPublication({ registre, quarantaine: quarantaine(r), servi: servi(r) }, r);
-      achevees++;
+      if (await acheverPublication({ registre, quarantaine: quarantaine(r), servi: servi(r) }, r)) achevees++;
     } catch {
       echecs++;
+      // Reprise espacée : une ligne en échec permanent ne reprend plus la place des lignes saines (migration 0049).
+      await registre.signalerEchecPublication(r.id, maintenant).catch(() => undefined);
     }
   }
   return { achevees, echecs };
@@ -546,4 +596,6 @@ export interface ConfigMedias {
   readonly echeanceMs?: number;
   /** Intervalle de la purge des réservations abandonnées (60 s par défaut ; 0 : aucun tour). */
   readonly purgeMs?: number;
+  /** Attente maximale de la publication précédente de la même clé avant 503 PUBLICATION_BUSY (20 s par défaut). */
+  readonly attentePublicationMs?: number;
 }

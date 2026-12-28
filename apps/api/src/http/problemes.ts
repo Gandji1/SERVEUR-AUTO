@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { ErreurMetier } from '../domaine/erreurs.js';
 import { ErreurIdempotence } from '../donnees/idempotence.js';
+import { PublicationOccupee } from '../domaine/file-par-cle.js';
 
 /** API-02 : identifiant de corrélation — 32 chiffres hexadécimaux (format W3C trace-id). */
 const CORRELATION = /^[0-9a-f]{32}$/;
@@ -80,6 +81,9 @@ const CODES_HTTP: Readonly<Record<number, string>> = {
  */
 export function normaliser(e: unknown): unknown {
   if (e instanceof ErreurMetier || e instanceof ErreurIdempotence) return e;
+  // DAT-12 : la publication précédente de la même clé dépasse l'attente ; la réservation est confirmée, rejouer suffit.
+  if (e instanceof PublicationOccupee)
+    return new ErreurMetier('PUBLICATION_BUSY', 503, 'publication de la même clé en cours : rejouez la promotion');
   const o = (e ?? {}) as {
     code?: unknown;
     constraint?: unknown;

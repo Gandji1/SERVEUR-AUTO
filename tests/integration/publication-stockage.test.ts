@@ -77,6 +77,8 @@ const enrober = (r: RegistreUsage, s: Partial<RegistreUsage>): RegistreUsage => 
   publierSousVerrou: (...a) => r.publierSousVerrou(...a),
   marquerPubliee: (...a) => r.marquerPubliee(...a),
   publicationsEnAttente: (...a) => r.publicationsEnAttente(...a),
+  signalerEchecPublication: (...a) => r.signalerEchecPublication(...a),
+  autrePublicationEnCours: (...a) => r.autrePublicationEnCours(...a),
   ...s,
 });
 

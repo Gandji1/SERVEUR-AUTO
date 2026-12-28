@@ -558,6 +558,7 @@ paths:
                   chiffre: { type: boolean }
         '404': { $ref: '#/components/responses/Probleme' }
         '422': { $ref: '#/components/responses/Probleme' }
+        '503': { $ref: '#/components/responses/Probleme' }
         default: { $ref: '#/components/responses/Probleme' }
   /applications/{applicationId}/media:
     parameters: [{ $ref: '#/components/parameters/ApplicationId' }]
