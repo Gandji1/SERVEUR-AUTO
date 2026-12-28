@@ -1,0 +1,153 @@
+import { spawn } from 'node:child_process';
+import { mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import type { CibleRestauration, ElementRef, SourceSujet } from './sauvegardes.js';
+
+/**
+ * Sources de données des sauvegardes (BAK-02, BAK-08). Chaque source rend le CLAIR d'un élément ; le chiffrement
+ * et le dépôt appartiennent au moteur (sauvegardes.ts) : aucune source n'écrit hors du site.
+ */
+
+/** Exécute une commande là où vit la donnée (conteneur, pod PostgreSQL…) : entrée standard, sortie standard. */
+export interface Executeur {
+  executer(argv: readonly string[], entree?: Uint8Array): Promise<Uint8Array>;
+}
+
+const NOM_BASE = /^[a-z_][a-z0-9_]{0,62}$/;
+
+/** Exécution locale d'une commande (aucun shell : arguments séparés). */
+export function executerLocal(argv: readonly string[], entree?: Uint8Array): Promise<Uint8Array> {
+  return new Promise((ok, ko) => {
+    const [cmd, ...args] = argv;
+    if (cmd === undefined) {
+      ko(new Error('commande vide'));
+      return;
+    }
+    const p = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const sortie: Buffer[] = [];
+    const erreur: Buffer[] = [];
+    p.stdout.on('data', (b: Buffer) => sortie.push(b));
+    p.stderr.on('data', (b: Buffer) => erreur.push(b));
+    p.on('error', ko);
+    p.on('close', (code) => {
+      if (code === 0) ok(new Uint8Array(Buffer.concat(sortie)));
+      else ko(new Error(`${cmd} : code ${String(code)} ${Buffer.concat(erreur).toString('utf8').slice(0, 300)}`));
+    });
+    p.stdin.on('error', () => undefined);
+    p.stdin.end(entree ?? new Uint8Array());
+  });
+}
+
+/**
+ * BAK-02 — bases PostgreSQL : sauvegarde LOGIQUE d'une base (pg_dump, format personnalisé) : restaurable seule
+ * (une base), sans toucher aux autres bases de la grappe. La sauvegarde PHYSIQUE de la grappe
+ * (pg_basebackup, base de la restauration à un instant donné) est un élément « base-physique » nommé d'après la
+ * grappe ; les journaux (WAL) sont archivés à part (archiverJournaux).
+ */
+export class SourcePostgresql {
+  constructor(
+    private readonly exec: Executeur,
+    private readonly bases: readonly string[],
+    private readonly grappePhysique?: string,
+  ) {
+    for (const b of bases) if (!NOM_BASE.test(b)) throw new Error(`nom de base invalide : ${b}`);
+  }
+
+  lister(): readonly ElementRef[] {
+    return [
+      ...this.bases.map((nom): ElementRef => ({ nature: 'base-logique', nom })),
+      ...(this.grappePhysique === undefined
+        ? []
+        : [{ nature: 'base-physique', nom: this.grappePhysique } satisfies ElementRef]),
+    ];
+  }
+
+  async exporter(e: ElementRef): Promise<Uint8Array> {
+    if (e.nature === 'base-logique') return this.exec.executer(['pg_dump', '-Fc', '--no-owner', '-d', e.nom]);
+    if (e.nature === 'base-physique' && e.nom === this.grappePhysique) {
+      // Copie de base complète (-X fetch : les journaux nécessaires à la cohérence sont inclus), rendue en archive.
+      const rep = `/tmp/bak-${String(Date.now())}-${String(Math.floor(Math.random() * 1e9))}`;
+      await this.exec.executer(['pg_basebackup', '-D', rep, '-Fp', '-X', 'fetch', '-c', 'fast']);
+      try {
+        return await this.exec.executer(['tar', '-cf', '-', '-C', rep, '.']);
+      } finally {
+        await this.exec.executer(['rm', '-rf', rep]);
+      }
+    }
+    throw new Error(`élément inconnu : ${e.nature}/${e.nom}`);
+  }
+
+  async restaurer(e: ElementRef, octets: Uint8Array, cible: CibleRestauration): Promise<void> {
+    if (e.nature !== 'base-logique' || !this.bases.includes(e.nom))
+      throw new Error(`restauration directe impossible : ${e.nature}/${e.nom}`);
+    let base = e.nom;
+    if (cible.lieu === 'isole') {
+      if (!/^[a-z0-9_]{1,30}$/.test(cible.espace)) throw new Error('espace isolé invalide');
+      base = `iso_${cible.espace}_${e.nom}`.slice(0, 63);
+      await this.exec.executer(['createdb', base]);
+    }
+    await this.exec.executer(['pg_restore', '--clean', '--if-exists', '--no-owner', '-d', base], octets);
+  }
+}
+
+/** BAK-08 — dossiers de configuration (règles d'alerte, tableaux de bord, inventaire) et du registre d'images. */
+export class SourceDossiers {
+  constructor(private readonly dossiers: Readonly<Record<string, string>>) {
+    for (const nom of Object.keys(dossiers)) if (!/^[A-Za-z0-9_.-]{1,120}$/.test(nom)) throw new Error('nom invalide');
+  }
+
+  lister(): readonly ElementRef[] {
+    return Object.keys(this.dossiers).map((nom): ElementRef => ({ nature: 'archive-dossier', nom }));
+  }
+
+  private dossier(e: ElementRef): string {
+    const d = this.dossiers[e.nom];
+    if (e.nature !== 'archive-dossier' || d === undefined) throw new Error(`élément inconnu : ${e.nature}/${e.nom}`);
+    return d;
+  }
+
+  /** Archive déterministe (ordre, dates et propriétaires normalisés) : la même donnée donne la même somme. */
+  exporter(e: ElementRef): Promise<Uint8Array> {
+    return executerLocal([
+      'tar',
+      '--sort=name',
+      '--mtime=@0',
+      '--owner=0',
+      '--group=0',
+      '--numeric-owner',
+      '-cf',
+      '-',
+      '-C',
+      this.dossier(e),
+      '.',
+    ]);
+  }
+
+  async restaurer(e: ElementRef, octets: Uint8Array, cible: CibleRestauration): Promise<void> {
+    const d = this.dossier(e);
+    const dest = cible.lieu === 'origine' ? d : `${d}.isole-${cible.espace.replace(/[^a-z0-9_]/g, '')}`;
+    mkdirSync(dest, { recursive: true });
+    // Restauration complète : l'état d'origine remplace le contenu, il ne s'y ajoute pas.
+    for (const f of readdirSync(dest)) rmSync(join(dest, f), { recursive: true, force: true });
+    await executerLocal(['tar', '-xf', '-', '-C', dest], octets);
+  }
+}
+
+export const sourcePour = (s: SourcePostgresql | SourceDossiers): SourceSujet => ({
+  lister: () => Promise.resolve(s.lister()),
+  exporter: (e) => s.exporter(e),
+  restaurer: (e, o, c) => s.restaurer(e, o, c),
+});
+
+/** Plusieurs sources d'un même sujet (par exemple la base et la configuration d'une application). */
+export function combiner(...sources: readonly SourceSujet[]): SourceSujet {
+  const choisir = async (e: ElementRef): Promise<SourceSujet> => {
+    for (const s of sources) if ((await s.lister()).some((x) => x.nature === e.nature && x.nom === e.nom)) return s;
+    throw new Error(`élément inconnu : ${e.nature}/${e.nom}`);
+  };
+  return {
+    lister: async () => (await Promise.all(sources.map((s) => s.lister()))).flat(),
+    exporter: async (e) => (await choisir(e)).exporter(e),
+    restaurer: async (e, o, c) => (await choisir(e)).restaurer(e, o, c),
+  };
+}

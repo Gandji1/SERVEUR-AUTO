@@ -66,6 +66,14 @@ défaut) ; période de collecte de la consommation (300 s par défaut, bornes 5 
 plafond d'un export (20 000 mesures, 366 jours) ; rattachement d'une mesure à l'intervalle ]début, fin] par la fin de sa période (granularité de
 facturation FIN-02, T5-06) ; trafic d'un site hors passerelle, volumes persistants et bases : non mesurés.
 T2-08 (g4, publication DAT-12/INV-04), valeurs posées sans source, à valider par le MOA : attente maximale de la publication précédente d'une même clé (20 s, au-dessous du délai de 30 s d'un PUT) ; reprise espacée des publications en échec (3 essais à chaque tour, puis 2^n minutes jusqu'à 6 h) ; une publication `_publication/<id>` de la courante est retenue tant qu'une publication plus ancienne de la même clé reste à achever (surcoût de stockage temporaire, jamais permanent). Limite connue : le garde-fou entre processus (autre réplique) repose sur la vérification après écriture, pas sur une exclusion.
+T3-03 (sauvegardes, h1), à fixer ou valider par le MOA : (1) `age` (chiffrement des sauvegardes, E-25 §1) n'est pas figé dans `versions.lock` :
+ADR et empreinte à poser ; (2) seuil d'alerte de l'archivage des journaux : E-25 §4 (5 min, appliqué par délégation) l'emporte sur BAK-07
+(15 min) — alerte à 5 min, niveau « erreur » à 15 min ; (3) rétention de la sauvegarde de référence : 30 j + 8 hebdomadaires = 86 j (E-25),
+30 j pour les quotidiennes ; (4) une copie physique PostgreSQL (pour la restauration à un instant donné) est sauvegardée avec l'application qui la
+déclare : le rattachement des copies physiques d'une grappe MUTUALISÉE (une copie par grappe, pas par application) reste à trancher ;
+(5) volumes et objets (restic), journaux via Barman Cloud (CNPG) et MariaDB (journaux binaires) : non câblés, le moteur ne couvre que
+PostgreSQL (pg_dump, pg_basebackup, journaux) et les dossiers de configuration ; (6) tâche de fond `demarrerSauvegardes` et routes HTTP
+(sauvegarde.restaurer, sauvegarde.telecharger) non câblées dans principal.ts / serveur.ts (fichiers partagés).
 
 ## Procédure d'intégration
 EDMOND pousse `edmond/<ticket>` avec rapport en tête du dernier message de commit. Le PRINCIPAL fusionne, rejoue portes
