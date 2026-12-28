@@ -398,7 +398,10 @@ afterAll(async () => {
 }, 600_000);
 
 async function deployer(noeud: string): Promise<Record<Classe, string>> {
-  await kubectl(['-n', NS, 'delete', 'deployment,service', '--all', '--wait=true', '--timeout=120s']);
+  // Seulement les charges des classes : le service d'accès à la base (NodePort) reste.
+  const noms = CLASSES.map((c) => `h14-${c}`);
+  await kubectl(['-n', NS, 'delete', 'deployment', ...noms, '--ignore-not-found', '--wait=true', '--timeout=120s']);
+  await kubectl(['-n', NS, 'delete', 'service', ...noms, '--ignore-not-found']);
   for (const c of CLASSES) {
     await appliquer(service(c));
     await appliquer(deploiement(c, noeud));
