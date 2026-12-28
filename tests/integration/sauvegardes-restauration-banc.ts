@@ -62,7 +62,10 @@ export interface BancRestic {
 }
 
 /** Démarre rest-server (--append-only, authentifié), un client restic « grappe » et un client restic « site ». */
-export async function demarrerBancRestic(prefixe: string, options: { tailleMax?: number } = {}): Promise<BancRestic> {
+export async function demarrerBancRestic(
+  prefixe: string,
+  options: { tailleMax?: number; ajoutSeul?: boolean } = {},
+): Promise<BancRestic> {
   const racine = mkdtempSync(join(tmpdir(), `${prefixe}-`));
   const depot = join(racine, 'depot');
   const donnees = join(racine, 'donnees');
@@ -103,7 +106,7 @@ export async function demarrerBancRestic(prefixe: string, options: { tailleMax?:
     IMAGE_REST_SERVER,
     '--path',
     '/data',
-    '--append-only',
+    ...(options.ajoutSeul === false ? [] : ['--append-only']),
     '--htpasswd-file',
     '/conf/ajout.htpasswd',
     '--listen',
