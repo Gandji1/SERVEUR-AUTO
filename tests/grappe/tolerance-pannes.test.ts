@@ -112,7 +112,7 @@ const IMAGE_PG =
   'ghcr.io/cloudnative-pg/postgresql:18.6@sha256:899d3ed526b659d77935dde0e6bf2d69dbbf17d3d8c6486ca8cfd04bd3c18533';
 let identifiants: { user: string; password: string };
 const confirmes: { id: number; t: number }[] = [];
-const etat = { charge: false, boucle: Promise.resolve() };
+const etat = { charge: false, boucle: Promise.resolve(), derniereErreur: '' };
 
 async function ipsNoeuds(): Promise<string[]> {
   const ips: string[] = [];
@@ -175,7 +175,8 @@ function demarrerCharge(): void {
         id++;
         await c.query('INSERT INTO charge_t302 (id, ecrit_le) VALUES ($1, now())', [id]);
         confirmes.push({ id, t: Date.now() }); // confirmée par la base : durabilité synchrone exigée
-      } catch {
+      } catch (e) {
+        etat.derniereErreur = `${new Date().toISOString()} ${String(e)}`;
         await c?.end().catch(() => undefined);
         c = undefined;
         await dormir(300);
@@ -469,7 +470,17 @@ describe('T3-02 — arrêts répétés d’un nœud sous écritures continues (C
           }
           return true;
         }).catch((e: unknown) => {
-          throw new Error(`${String(e)} — ${blocage.raison}`);
+          const diag = await kubectl([
+            'get',
+            'pods,cluster,endpoints',
+            '-A',
+            '-o',
+            'wide',
+            '--field-selector=metadata.namespace!=kube-system,metadata.namespace!=kyverno',
+          ]).catch((x: unknown) => String(x));
+          throw new Error(
+            `${String(e)} — ${blocage.raison}\nderniere erreur écrivain : ${etat.derniereErreur}\n${diag}`,
+          );
         });
       } finally {
         await sondes.arreter();
