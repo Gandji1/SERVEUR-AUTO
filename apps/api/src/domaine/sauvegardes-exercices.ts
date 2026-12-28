@@ -352,7 +352,28 @@ export async function alerterManques(m: MoteurExercices): Promise<string[]> {
   const emises: string[] = [];
   const premier = await m.pool.query<{ debut: Date | null }>('SELECT min(debut) AS debut FROM exercices_restauration');
   const depuis = premier.rows[0]?.debut ?? null;
-  if (depuis === null) return emises;
+  if (depuis === null) {
+    // Angle mort : aucun exercice n'a JAMAIS tourné. Référence = première sauvegarde réussie ; au-delà d'une période
+    // (une semaine) sans aucun exercice, alerte (une par semaine tant que rien n'a tourné, INV-07).
+    const ref = await m.pool.query<{ premiere: Date | null }>(
+      "SELECT min(fin) AS premiere FROM sauvegardes WHERE etat IN ('REUSSIE', 'EXPIREE')",
+    );
+    const premiere = ref.rows[0]?.premiere ?? null;
+    if (premiere !== null && t.getTime() - premiere.getTime() > 7 * JOUR_MS) {
+      const cle = `exercice_manque:jamais_execute:${semaineIso(t)}`;
+      if (
+        await alerter(
+          m,
+          cle,
+          'exercice_manque',
+          `aucun exercice de restauration n'a jamais tourné depuis la première sauvegarde réussie (${premiere.toISOString().slice(0, 10)}) (BAK-06)`,
+          { type: 'jamais_execute', premiereSauvegarde: premiere.toISOString() },
+        )
+      )
+        emises.push(cle);
+    }
+    return emises;
+  }
   const due = (periode: string): boolean => {
     const b = bornesPeriode(periode);
     return b.debut >= bornesPeriode(periodeDe('echantillon_hebdomadaire', depuis)).debut && b.fin <= t;

@@ -170,6 +170,21 @@ describe('TST-22 — exercices automatiques de restauration (BAK-06)', () => {
     expect(await alerterManques(moteur())).toEqual([]);
   });
 
+  it('BAK-06 TST-22 : le système tourne depuis plus d’une période sans AUCUN exercice : alerte (une fois par semaine), référence = première sauvegarde réussie', async () => {
+    alertes.length = 0;
+    // Les sauvegardes d'essai datent du 2 mars 08:00 : sept jours plus tard, rien n'est encore dû.
+    horloge = new Date('2026-03-09T08:00:00Z');
+    expect(await alerterManques(moteur())).toEqual([]);
+    horloge = new Date('2026-03-12T09:00:00Z');
+    const m = moteur();
+    expect(await alerterManques(m)).toEqual(['exercice_manque:jamais_execute:2026-W11']);
+    expect(alertes.filter((a) => /jamais tourné/.test(a.message)).length).toBe(1);
+    expect(await alerterManques(m)).toEqual([]); // INV-07 : une seule alerte pour la semaine
+    expect((await exercices()).length).toBe(0); // l'alerte ne fabrique aucun exercice
+    horloge = new Date('2026-03-04T09:00:00Z');
+    alertes.length = 0;
+  });
+
   it('BAK-06 TST-22 : la semaine, un échantillon est restauré dans un espace isolé, contrôlé, puis retiré ; les jamais restaurées d’abord', async () => {
     horloge = new Date('2026-03-04T09:00:00Z');
     const m = moteur();
@@ -342,6 +357,52 @@ describe('TST-22 — exercices automatiques de restauration (BAK-06)', () => {
     ).rejects.toThrow();
     await expect(pool.query('DELETE FROM exercices_restauration')).rejects.toThrow();
   });
+
+  it('BAK-06 TST-22 : parc plus grand que l’échantillon, sans exercice mensuel intermédiaire : la rotation reprend par le sujet restauré le plus anciennement', async () => {
+    // Mois propre à cet essai : l'historique est posé par des exercices mensuels datés (un par classe), puis la
+    // semaine suivante du MÊME mois (aucun exercice mensuel dû) ne restaure qu'UN sujet sur trois.
+    const classes: Record<string, string> = { bronze: 'a', argent: 'b', or: 'c' };
+    horloge = new Date('2028-03-01T06:00:00Z');
+    for (const k of ['a', 'b', 'c'])
+      await sauvegarder(moteur(), `application:${app[k] ?? ''}` as Sujet, { declencheur: 'manuelle', auteur: 'essai' });
+    const derniere = async (k: string): Promise<string> =>
+      (
+        await pool.query<{ id: string }>(
+          "SELECT id FROM sauvegardes WHERE sujet = $1 AND etat = 'REUSSIE' ORDER BY fin DESC, id DESC LIMIT 1",
+          [`application:${app[k] ?? ''}`],
+        )
+      ).rows[0]?.id ?? '';
+    // Ordre de restauration INVERSE de l'ordre des sujets : un tri figé par sujet choisirait l'autre extrémité.
+    const parSujet = ['a', 'b', 'c'].sort((x, y) => ((app[x] ?? '') < (app[y] ?? '') ? -1 : 1));
+    const ordreHistorique = [...parSujet].reverse(); // le premier restauré est le plus ancien
+    let heure = 7;
+    for (const k of ordreHistorique) {
+      horloge = new Date(`2028-03-01T${String(heure++).padStart(2, '0')}:00:00Z`);
+      const classe = Object.keys(classes).find((c) => classes[c] === k) as 'bronze' | 'argent' | 'or';
+      const b = await executerExercice(moteur(), {
+        type: 'classe_mensuelle',
+        periode: '2028-03',
+        classe,
+        sujet: `application:${app[k] ?? ''}` as Sujet,
+        sauvegardeId: await derniere(k),
+      });
+      expect(b.etat).toBe('REUSSI');
+    }
+    const plusAncien = `application:${app[ordreHistorique[0] ?? ''] ?? ''}`;
+    const premierDuTri = `application:${app[parSujet[0] ?? ''] ?? ''}`;
+    expect(plusAncien).not.toBe(premierDuTri); // le scénario départage la rotation d'un tri figé
+    horloge = new Date('2028-03-14T09:00:00Z'); // semaine W11 de 2028, même mois : aucun exercice mensuel dû
+    const avant = (await exercices()).length;
+    await planifierExercices(moteur({ fractionEchantillon: 0.2 }));
+    const nouveaux = (await exercices()).slice(avant);
+    expect(nouveaux.map((l) => l.type)).toEqual(['echantillon_hebdomadaire']);
+    expect(nouveaux.map((l) => l.sujet)).toEqual([plusAncien]);
+    // Semaine suivante : le suivant dans l'ordre d'ancienneté (la rotation avance).
+    horloge = new Date('2028-03-21T09:00:00Z');
+    await planifierExercices(moteur({ fractionEchantillon: 0.2 }));
+    const suivants = (await exercices()).slice(avant + 1);
+    expect(suivants.map((l) => l.sujet)).toEqual([`application:${app[ordreHistorique[1] ?? ''] ?? ''}`]);
+  }, 300_000);
 
   it('BAK-06 TST-22 : la tâche de fond ne tourne qu’un tour à la fois dans la plateforme ; intervalle borné', async () => {
     const c = await pool.connect();
