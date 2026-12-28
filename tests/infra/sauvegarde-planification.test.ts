@@ -69,10 +69,11 @@ describe('BAK-05 — planification des instantanés ZFS et des purges du site de
   it('BAK-05 : les services appellent zfs-instantanes.sh avec le mode et les jeux de données du fichier d’environnement ; le script accepte ces arguments', () => {
     const script = join(BAK, 'zfs-instantanes.sh');
     expect(statSync(script).mode & 0o111).not.toBe(0);
-    for (const u of UNITES.filter((x) => x.mode !== undefined)) {
+    for (const u of UNITES) {
+      if (u.mode === undefined) continue;
       const exec = valeurs(unite(`${u.nom}.service`), 'ExecStart')[0] ?? '';
-      expect(exec).toBe(`/usr/local/lib/souverain/backup/zfs-instantanes.sh ${u.mode ?? ''} $SOUVERAIN_ZFS_DATASETS`);
-      const r = spawnSync(script, [u.mode ?? '', '--dry-run', 'pool/a', 'pool/b'], { encoding: 'utf8' });
+      expect(exec).toBe(`/usr/local/lib/souverain/backup/zfs-instantanes.sh ${u.mode} $SOUVERAIN_ZFS_DATASETS`);
+      const r = spawnSync(script, [u.mode, '--dry-run', 'pool/a', 'pool/b'], { encoding: 'utf8' });
       expect(r.status, r.stderr).toBe(0);
       expect(r.stdout).toContain(u.mode === 'creer' ? 'zfs hold souverain-35j pool/a@h-' : 'pool/b');
     }
