@@ -34,14 +34,23 @@ let B: Locataire;
 let identA = '';
 let identB = '';
 let extension = '';
-const appels: { replicas: number }[] = [];
+const appels: { replicas: number; redemarrage?: string }[] = [];
 let echecsApresEffet = 0;
+/** Marque de redémarrage portée par le Deployment de la grappe simulée (annotation du gabarit de pod). */
+let marqueRedemarrage: string | undefined;
 
 const ctx = (): Contexte => ({ auteur: 'essai:moteur', correlation: randomBytes(16).toString('hex') });
 const grappe: PorteEspaces = {
   appliquer: (objets: readonly ObjetKube[]) => {
     for (const o of objets)
-      if (o.kind === 'Deployment') appels.push({ replicas: (o['spec'] as { replicas: number }).replicas });
+      if (o.kind === 'Deployment') {
+        const spec = o['spec'] as {
+          replicas: number;
+          template?: { metadata?: { annotations?: Record<string, string> } };
+        };
+        const marque = spec.template?.metadata?.annotations?.['souverain.internal/redemarrage'];
+        appels.push({ replicas: spec.replicas, ...(marque !== undefined ? { redemarrage: marque } : {}) });
+      }
     if (echecsApresEffet > 0) {
       echecsApresEffet--;
       return Promise.reject(new Error('panne après effet'));
@@ -51,7 +60,22 @@ const grappe: PorteEspaces = {
   supprimer: () => Promise.resolve(),
   supprimerEspace: () => Promise.resolve(),
   espaceExiste: () => Promise.resolve(true),
-  etatDeploiement: () => Promise.resolve(undefined),
+  etatDeploiement: () =>
+    Promise.resolve(
+      marqueRedemarrage === undefined
+        ? undefined
+        : {
+            generation: 1,
+            generationObservee: 1,
+            souhaitees: 2,
+            presentes: 2,
+            misesAJour: 2,
+            disponibles: 2,
+            delaiDepasse: false,
+            image: '',
+            redemarrage: marqueRedemarrage,
+          },
+    ),
   adresseService: () => Promise.resolve('10.43.0.9'),
 };
 const moteur = (o: Partial<Moteur> = {}): Moteur => ({
@@ -342,6 +366,30 @@ describe('APP-02 — une opération à la fois ; la transition est vérifiée av
     appels.length = 0;
     await jouer(moteur({ pool: b.pool }));
     expect(await etatApp(a.id)).toBe('EN_SERVICE');
+  });
+
+  it('APP-02 : la compensation conserve la marque du dernier redémarrage — sinon toutes les instances sont relancées alors que rien n’a changé', async () => {
+    const a = await appEnService();
+    await action(a.id, 'desactiver');
+    await jouer(moteur({ pool: b.pool }));
+    marqueRedemarrage = '1766000000000';
+    try {
+      // Action glissée dans la file sur une application désactivée : refusée, puis compensée.
+      await transaction(b.pool, (c) =>
+        creerTache(c, ctx(), {
+          organisationId: A.organisationId,
+          type: TACHE_ACTION,
+          ressourceId: a.id,
+          parametres: { applicationId: a.id, action: 'arreter' },
+        }),
+      );
+      appels.length = 0;
+      await jouer(moteur({ pool: b.pool }));
+      expect(appels.length).toBeGreaterThan(0);
+      expect(appels.every((x) => x.redemarrage === '1766000000000')).toBe(true);
+    } finally {
+      marqueRedemarrage = undefined;
+    }
   });
 
   it('APP-02 : une action qui échoue après avoir agi sur la grappe est compensée — la grappe retrouve l’état réel (instances au complet)', async () => {

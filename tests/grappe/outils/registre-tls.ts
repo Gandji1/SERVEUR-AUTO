@@ -226,3 +226,13 @@ export async function signerImageTls(
   });
   if (r.statut !== 201) throw new Error(`dépôt de la signature : ${String(r.statut)} ${r.corps.toString()}`);
 }
+
+/** Image construite par Docker (Dockerfile lu sur l'entrée standard) puis poussée au Zot d'essai (TLS) : rend son empreinte. */
+export function construireEtPousserTls(z: ZotTls, depot: string, etiquette: string, dockerfile: string): string {
+  const ref = `${z.adresse}/${depot}:${etiquette}`;
+  execFileSync('docker', ['build', '-q', '--provenance=false', '--sbom=false', '-t', ref, '-'], { input: dockerfile });
+  const sortie = execFileSync('docker', ['push', ref], { encoding: 'utf8' });
+  const d = /digest: (sha256:[0-9a-f]{64})/.exec(sortie)?.[1];
+  if (d === undefined) throw new Error(`empreinte introuvable : ${sortie}`);
+  return d;
+}

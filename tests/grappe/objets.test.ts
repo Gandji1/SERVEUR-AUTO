@@ -959,8 +959,22 @@ describe('T2-08 — DAT-10/DAT-11/DAT-12 : envoi présigné → quarantaine → 
     expect(() => e.fractionne?.partie(id, 10000, 5 * 1024 ** 3)).toThrow(RangeError);
     expect(() => e.fractionne?.partie(id, 2, 100)).toThrow(RangeError);
     // 2. Avec la seule URL signée (100 octets), Garage refuse un corps de 6 291 456 octets.
-    const trop = await fetch(e.fractionne.partie(id, 1, 100), { method: 'PUT', body: PNG(n).slice().buffer });
-    expect([400, 403], await trop.text()).toContain(trop.status);
+    // Garage répond 4xx dès les en-têtes (taille signée ≠ taille annoncée) puis ferme la connexion : le client
+    // peut alors échouer en écriture (EPIPE/ECONNRESET) avant d'avoir lu la réponse. Les deux issues sont un refus
+    // de Garage ; la preuve de fond est vérifiée ensuite : aucune partie de 6 Mio n'existe côté Garage.
+    const trop = await fetch(e.fractionne.partie(id, 1, 100), { method: 'PUT', body: PNG(n).slice().buffer }).then(
+      async (r) => ({ statut: r.status, corps: await r.text() }),
+      (err: unknown) => {
+        const brut = (err as { cause?: { code?: string } }).cause?.code;
+        const code = typeof brut === 'string' ? brut : '';
+        expect(['EPIPE', 'ECONNRESET'], String(err)).toContain(code);
+        return { statut: 0, corps: code };
+      },
+    );
+    expect([0, 400, 403], trop.corps).toContain(trop.statut);
+    const apres = await s3(m.quar, 'GET', `/q-${m.app}/${e.cleQuarantaine}`, { requete: `uploadId=${id}` });
+    expect(apres.corps).not.toContain(`<Size>${String(n)}</Size>`);
+    expect(apres.corps).not.toContain('<PartNumber>1</PartNumber>');
     // Témoin : la partie conforme est acceptée.
     const bon = await fetch(e.fractionne.partie(id, 1, 100), { method: 'PUT', body: PNG(100).slice().buffer });
     expect(bon.status, await bon.text()).toBe(200);

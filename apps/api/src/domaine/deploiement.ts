@@ -31,6 +31,8 @@ export interface EtatDeploiement {
   readonly disponibles: number;
   readonly delaiDepasse: boolean;
   readonly image: string;
+  /** Marque du dernier redémarrage demandé (annotation du gabarit de pod), si elle existe. */
+  readonly redemarrage?: string;
 }
 
 /** Porte vers la grappe de la région : toutes les opérations sont idempotentes (INV-07). */

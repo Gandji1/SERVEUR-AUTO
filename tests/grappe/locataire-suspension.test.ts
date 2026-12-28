@@ -61,19 +61,26 @@ import { metriquesKubernetes } from '../../apps/api/src/infra/metriques-k8s.js';
 import { registreHttp } from '../../apps/api/src/infra/registre-oci.js';
 import { executantsOrganisation } from '../../apps/api/src/http/serveur.js';
 import { baseDeTest } from '../integration/base.js';
+import { cleEphemere } from '../integration/outils/registre-essai.js';
+import { configurerKyverno } from './outils/kyverno-essai.js';
 import {
-  attendreZot,
-  cleEphemere,
-  construireEtPousser,
-  demarrerZot,
-  signerImage,
-  type ZotEssai,
-} from '../integration/outils/registre-essai.js';
+  attendreZotTls,
+  construireEtPousserTls,
+  demarrerZotTls,
+  signerImageTls,
+  type ZotTls,
+} from './outils/registre-tls.js';
 import type { Manifeste } from '../../contracts/src/manifeste.js';
 
 const R = new URL('../../', import.meta.url).pathname;
 const GRAPPE = 'souverain-grappe-essai';
-const REG = 'registre-c3.interne:5000';
+// Registre interne d'essai (Zot, TLS) : son nom est celui de son conteneur sur le réseau Docker de la grappe, que
+// Kyverno (vérification des signatures, SEC-11) et les nœuds (tirage des images) savent résoudre.
+const ZOT_NOM = `${GRAPPE}-zot-c3`;
+const REG = `${ZOT_NOM}:5000`;
+// Syft interroge le Zot d'essai en TLS (autorité d'essai éphémère) : vérification du certificat désactivée pour ce
+// client d'essai seulement ; Kyverno et les nœuds, eux, font confiance à l'autorité d'essai.
+process.env['SYFT_REGISTRY_INSECURE_SKIP_TLS_VERIFY'] = 'true';
 const CLE_REGISTRE = 'c3-t215';
 const NS_OBJETS = 'c3-objets';
 const NODEPORT_OBJETS = 31935;
@@ -126,7 +133,8 @@ const attendre = async (quoi: string, ms: number, cond: () => boolean | Promise<
 let pool: pg.Pool;
 let proprietaire: pg.Pool;
 let fermerBase: () => Promise<void>;
-let zot: ZotEssai;
+let zot: ZotTls;
+let rendreKyverno: () => void = () => undefined;
 let acces: AccesApi;
 let org = '';
 let extension = '';
@@ -144,8 +152,8 @@ CMD ["httpd","-f","-p","8080","-h","/www"]
 
 async function preparerImage(): Promise<void> {
   const depot = `${IDENT_ORG}/site`;
-  const digest = construireEtPousser(zot, depot, 'v1', dockerfileHttp);
-  await signerImage(zot, depot, digest, cle.privee);
+  const digest = construireEtPousserTls(zot, depot, 'v1', dockerfileHttp);
+  await signerImageTls(zot, depot, digest, cle.privee);
   const ref = `${REG}/${depot}@${digest}`;
   const archive = execFileSync('docker', ['save', `${zot.adresse}/${depot}:v1`], { maxBuffer: 256 * 1024 * 1024 });
   for (const n of noeuds()) {
@@ -318,10 +326,10 @@ const manifeste = (nom: string): Manifeste =>
   }) as unknown as Manifeste;
 
 const chaine = (): ChaineConstruction => ({
-  registre: registreHttp(`http://${zot.adresse}`),
+  registre: registreHttp(`https://${zot.adresse}`, Buffer.from(zot.ca)),
   adresseRegistre: zot.adresse,
   cles: [{ pem: cle.publique }],
-  sbom: sbomSyft(join(R, '.outils/bin/syft'), true),
+  sbom: sbomSyft(join(R, '.outils/bin/syft'), false),
   // L'analyse réelle (osv-scanner) est indisponible d'ici (api.osv.dev bloqué) : injectée, prouvée ailleurs.
   analyse: { analyser: () => Promise.resolve({ outil: 'injecte', failles: [] }) },
 });
@@ -389,7 +397,7 @@ beforeAll(async () => {
     cert: Buffer.from(us?.['client-certificate-data'] ?? '', 'base64'),
     cle: Buffer.from(us?.['client-key-data'] ?? '', 'base64'),
   };
-  if (kubectlSoft('get', 'validatingadmissionpolicy', 'souverain-charges-locataires').statut !== 0)
+  if (kubectlSoft('get', 'validatingpolicies.policies.kyverno.io', 'souverain-charges-locataires').statut !== 0)
     expect(
       appliquerYaml(readFileSync(join(R, 'infra/platform/admission/politique-locataires.yaml'), 'utf8')).statut,
     ).toBe(0);
@@ -407,8 +415,11 @@ beforeAll(async () => {
     JSON.stringify({ data: { [CLE_REGISTRE]: `${REG}/` } }),
   );
   modeleEspace = readFileSync(join(R, 'infra/platform/admission/espace-locataire.yaml'), 'utf8');
-  zot = demarrerZot(`c3-zot-${sfx}`);
-  await attendreZot(zot);
+  zot = demarrerZotTls(ZOT_NOM, `k3d-${GRAPPE}`);
+  await attendreZotTls(zot);
+  rendreKyverno = configurerKyverno(GRAPPE, zot, cle.publique);
+  // Kyverno propage une configuration modifiée à ses webhooks en quelques secondes.
+  await new Promise((r) => setTimeout(r, 20_000));
   await preparerImage();
 
   // Garage RÉEL dans un espace de noms à moi, par l'installation du dépôt (essais parallèles : SOUVERAIN_NS_OBJETS).
@@ -458,7 +469,8 @@ afterAll(async () => {
   spawnSync('docker', ['network', 'rm', RESEAU]);
   // beforeAll peut avoir échoué avant d'assigner ces variables : nettoyage tolérant.
   (amont as Server | undefined)?.close();
-  (zot as ZotEssai | undefined)?.arreter();
+  rendreKyverno();
+  (zot as ZotTls | undefined)?.arreter();
   rmSync(BASE, { recursive: true, force: true });
   await (fermerBase as (() => Promise<void>) | undefined)?.();
 }, 180_000);
@@ -555,7 +567,16 @@ describe('ADM-08 — suspension d’un locataire réel sans destruction', () => 
     aNettoyer.push(ns);
     const t = await executerSuivante(pool, executantsApplications(moteur));
     expect(t).toBeDefined();
-    expect(await etatApp()).toBe('EN_SERVICE');
+    // Diagnostic en cas d'échec : code d'erreur de la tâche et évènements de l'espace de noms.
+    const diag = async (): Promise<string> =>
+      JSON.stringify(
+        (
+          await pool.query<{ type: string; etat: string; erreur_code: string | null }>(
+            'SELECT type, etat, erreur_code FROM taches ORDER BY cree_le',
+          )
+        ).rows,
+      ) + kubectlSoft('-n', ns, 'get', 'events').sortie.slice(-1500);
+    expect(await etatApp(), await diag()).toBe('EN_SERVICE');
     expect(podsPrets()).toHaveLength(1);
     expect(replicas()).toBe(1);
 
@@ -665,7 +686,10 @@ describe('ADM-08 — suspension d’un locataire réel sans destruction', () => 
     amontAdresse = `${passerelleReseau}:${String((amont.address() as { port: number }).port)}`;
     // Le rôle applicatif ne date pas la mise en ligne (0040) : un site ancien est installé par le propriétaire des tables.
     await proprietaire.query(
-      "INSERT INTO routes_passerelle (nom, region, amont, en_ligne_le) VALUES ($1, $2, $3, now() - interval '30 days')",
+      // Le moteur a déjà inscrit la route de l'application (amont = service de la grappe) : elle est redirigée vers
+      // l'amont du banc, que l'essai compte, et datée de 30 jours.
+      "INSERT INTO routes_passerelle (nom, region, amont, en_ligne_le) VALUES ($1, $2, $3, now() - interval '30 days') " +
+        'ON CONFLICT (nom) DO UPDATE SET amont = EXCLUDED.amont, en_ligne_le = EXCLUDED.en_ligne_le',
       [domaine, REGION, amontAdresse],
     );
     const r0 = await lireRegistrePasserelle(pool, REGION);
@@ -709,6 +733,10 @@ describe('ADM-08 — suspension d’un locataire réel sans destruction', () => 
       } catch {
         return false;
       }
+    }).catch((e: unknown) => {
+      // Diagnostic : l'état et le journal de la passerelle, et la configuration qu'elle devait charger.
+      const etat = spawnSync('docker', ['logs', '--tail', '40', GW], { encoding: 'utf8' });
+      throw new Error(`${String(e)}\n${etat.stdout}${etat.stderr}\n${c0.caddyfile.slice(0, 1500)}`, { cause: e });
     });
     await attendre('site servi par la passerelle', 60_000, async () => {
       try {

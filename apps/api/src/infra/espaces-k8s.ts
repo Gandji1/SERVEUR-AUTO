@@ -120,7 +120,10 @@ export function espacesKubernetes(a: AccesApi): PorteEspaces {
       exiger(r, [200], `lecture du déploiement ${nom}`);
       const d = JSON.parse(r.corps) as {
         metadata: { generation: number };
-        spec: { replicas: number; template: { spec: { containers: { image: string }[] } } };
+        spec: {
+          replicas: number;
+          template: { metadata?: { annotations?: Record<string, string> }; spec: { containers: { image: string }[] } };
+        };
         status?: {
           observedGeneration?: number;
           replicas?: number;
@@ -143,6 +146,9 @@ export function espacesKubernetes(a: AccesApi): PorteEspaces {
           (s.observedGeneration ?? 0) >= d.metadata.generation &&
           s.conditions?.some((c) => c.type === 'Progressing' && c.reason === 'ProgressDeadlineExceeded') === true,
         image: d.spec.template.spec.containers[0]?.image ?? '',
+        ...(d.spec.template.metadata?.annotations?.['souverain.internal/redemarrage'] !== undefined
+          ? { redemarrage: d.spec.template.metadata.annotations['souverain.internal/redemarrage'] }
+          : {}),
       };
     },
   };
