@@ -22,6 +22,8 @@ case $cmd in
     docker exec "$(serveur 0)" k3s etcd-snapshot save --name h22 >/dev/null
     nom=$(docker exec "$(serveur 0)" sh -c "ls -t $SRV/db/snapshots | head -1")
     docker cp "$(serveur 0):$SRV/db/snapshots/$nom" "$DOSSIER/instantane.db"
+    # Adresse du membre etcd (les pairs d'etcd sont désignés par adresse) : la reprise doit la retrouver.
+    docker inspect -f "{{(index .NetworkSettings.Networks \"k3d-$NOM\").IPAddress}}" "$(serveur 0)" > "$DOSSIER/adresse-serveur-0"
     somme=$(sha256sum "$DOSSIER/instantane.db" | cut -d' ' -f1)
     printf '{"instantane":"instantane.db","sha256":"%s"}\n' "$somme" > "$DOSSIER/manifeste.json"
     echo "$somme"
@@ -40,15 +42,27 @@ case $cmd in
     [ -n "$attendu" ] && [ "$attendu" = "$observe" ] || { echo "refus : empreinte de l'instantané différente" >&2; exit 4; }
     jeton=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(serveur 0)" | sed -n 's/^K3S_TOKEN=//p')
     [ -n "$jeton" ] || { echo "refus : jeton de la grappe introuvable" >&2; exit 5; }
+    adresse=$(cat "$DOSSIER/adresse-serveur-0")
+    [ -n "$adresse" ] || { echo "refus : adresse du membre etcd inconnue" >&2; exit 6; }
     # Reprise sur le premier serveur : réinitialisation d'etcd à un membre depuis l'instantané (--cluster-reset).
-    docker run --rm --volumes-from "$(serveur 0)" --network "k3d-$NOM" -v "$(cd "$DOSSIER" && pwd):/instantane:ro" \
+    docker run --rm --volumes-from "$(serveur 0)" --network "k3d-$NOM" --ip "$adresse" -v "$(cd "$DOSSIER" && pwd):/instantane:ro" \
       -e "K3S_TOKEN=$jeton" --entrypoint /bin/k3s "$IMAGE" server --config /etc/rancher/k3s/config.yaml \
-      --cluster-reset --cluster-reset-restore-path=/instantane/instantane.db >/dev/null 2>&1
+      --cluster-reset --cluster-reset-restore-path=/instantane/instantane.db >"$DOSSIER/reset.log" 2>&1
+    # Le serveur reprend l'adresse du membre etcd restauré, comme un serveur réel redémarré.
+    docker network disconnect "k3d-$NOM" "$(serveur 0)"
+    docker network connect --ip "$adresse" "k3d-$NOM" "$(serveur 0)"
     docker start "$(serveur 0)" >/dev/null
     for _ in $(seq 1 60); do docker exec "$(serveur 0)" kubectl get nodes >/dev/null 2>&1 && break; sleep 3; done
     docker exec "$(serveur 0)" kubectl get nodes >/dev/null
-    # Les autres serveurs rejoignent avec un etcd vide (données déjà effacées par « perdre »).
-    docker start "$(serveur 1)" "$(serveur 2)" >/dev/null
+    # Les autres serveurs rejoignent UN À UN (etcd vide, données déjà effacées par « perdre ») : deux jonctions
+    # simultanées se disputent l'ajout de membre.
+    for i in 1 2; do
+      docker start "$(serveur $i)" >/dev/null
+      for _ in $(seq 1 100); do
+        docker exec "$(serveur 0)" kubectl get node "$(serveur $i)" --no-headers 2>/dev/null | grep -q ' Ready ' && break
+        sleep 3
+      done
+    done
     ;;
   *) echo "usage : $0 instantane|perdre|restaurer <grappe> [dossier]" >&2; exit 2 ;;
 esac
