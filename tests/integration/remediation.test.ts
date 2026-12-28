@@ -556,8 +556,13 @@ describe('AUT-12 : chaque action automatique est journalisée et visible', () =>
     const a = await proprietaire.query<{ action: string; auteur: string; apres: unknown }>(
       "SELECT action, auteur, apres FROM journal_audit WHERE ressource = 'j-1' ORDER BY numero",
     );
-    expect(a.rows.map((x) => x.action)).toEqual(['remediation.demarree', 'remediation.terminee']);
-    expect(a.rows.every((x) => x.auteur === 'boucle-1')).toBe(true);
+    expect(a.rows.map((x) => x.action)).toEqual([
+      'remediation.demarree',
+      'remediation.terminee',
+      'automatique.relancer_tache',
+    ]);
+    expect(a.rows.filter((x) => x.action.startsWith('remediation.')).every((x) => x.auteur === 'boucle-1')).toBe(true);
+    expect(a.rows[2]?.auteur).toBe('systeme:remediation');
     expect(a.rows[1]?.apres).toMatchObject({ action: 'relancer_tache', resultat: 'reussie', tentative: 1 });
     const l = await listerActions(pool, { region: 'region-j' });
     expect(l).toHaveLength(1);
