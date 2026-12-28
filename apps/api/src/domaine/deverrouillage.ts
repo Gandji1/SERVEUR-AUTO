@@ -60,7 +60,13 @@ function parts(pins: Readonly<Record<string, unknown>>): { nom: string; conf: un
 
 /** Vrai si la politique ouvre le disque avec cette disponibilité (évaluation, pas lecture de la forme). */
 export function ouvre(p: ConfigSss, d: Disponibilite): boolean {
-  const seuil = typeof p.t === 'number' && Number.isInteger(p.t) && p.t >= 1 ? p.t : Number.POSITIVE_INFINITY;
+  // Sans « t » (pin nue, ex. le socle) toutes les pins sont exigées ; un « t » invalide n'est jamais satisfait (échec fermé).
+  const seuil =
+    p.t === undefined
+      ? parts(p.pins).length
+      : typeof p.t === 'number' && Number.isInteger(p.t) && p.t >= 1
+        ? p.t
+        : Number.POSITIVE_INFINITY;
   let ok = 0;
   for (const { nom, conf } of parts(p.pins)) {
     const c = (conf ?? {}) as Record<string, unknown>;
