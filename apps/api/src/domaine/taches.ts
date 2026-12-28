@@ -1,8 +1,9 @@
-import { appliquer, MACHINES } from '@souverainnet/contracts';
+import { appliquer, autoriser, MACHINES } from '@souverainnet/contracts';
 import type pg from 'pg';
 import { auditer } from '../donnees/audit.js';
 import { transaction, type Client } from '../donnees/base.js';
 import { enregistrerEvenement } from '../donnees/evenements.js';
+import { compteActif } from './compte-plateforme.js';
 import { ErreurMetier } from './erreurs.js';
 import type { Contexte } from './organisations.js';
 
@@ -128,9 +129,45 @@ export async function lireTache(pool: pg.Pool, id: string, organisationId: strin
 }
 
 export interface Executant {
+  /**
+   * S4-3 — action destructive demandée par un compte de la plateforme (`parametres.demandeur` = `oidc:<sujet>`) :
+   * droit de la table (contracts/droits.yaml) que le demandeur doit détenir ENCORE à l'exécution. Un compte
+   * suspendu ou rétrogradé entre la demande et l'exécution (la tâche peut attendre ou être reprise) ne voit pas sa
+   * demande jouée : refus 403 `REQUESTER_NOT_AUTHORIZED`, sans reprise. Les conditions de la table (double
+   * approbation…) relèvent de la route, pas de ce contrôle. Une tâche sans demandeur est une tâche du système.
+   */
+  readonly droitDemandeur?: string;
   /** Étape idempotente (elle peut être rejouée après une panne) ; écrit dans la transaction fournie. */
   readonly executer: (c: Client, x: Contexte, t: Tache, parametres: Record<string, unknown>) => Promise<void>;
   readonly compenser?: (c: Client, x: Contexte, t: Tache, parametres: Record<string, unknown>) => Promise<void>;
+}
+
+/** S4-3 : le demandeur de la tâche est-il encore un compte actif qui détient le droit ? Sinon : refus, audité. */
+async function verifierDemandeur(pool: pg.Pool, ex: Executant | undefined, prise: LigneTache): Promise<void> {
+  const demandeur = prise.parametres['demandeur'];
+  if (ex?.droitDemandeur === undefined || typeof demandeur !== 'string' || !demandeur.startsWith('oidc:')) return;
+  const compte = await compteActif(pool, demandeur.slice('oidc:'.length));
+  const permis =
+    compte !== undefined &&
+    autoriser(
+      compte.roles.map((role) => ({ role, organisationId: null })),
+      ex.droitDemandeur,
+      { organisationId: null },
+    ).permis;
+  if (permis) return;
+  await transaction(pool, (c) =>
+    auditer(c, {
+      auteur: 'systeme:taches',
+      action: 'tache.demandeur_refuse',
+      ressource: `tache/${prise.id}`,
+      apres: { demandeur, droit: ex.droitDemandeur ?? '', compteActif: compte !== undefined },
+    }),
+  );
+  throw new ErreurMetier(
+    'REQUESTER_NOT_AUTHORIZED',
+    403,
+    'le demandeur n’est plus un compte actif habilité à cette action : exécution refusée',
+  );
 }
 
 const codeDe = (e: unknown): string => (e instanceof ErreurMetier ? e.code : 'INTERNAL');
@@ -301,6 +338,7 @@ async function jouer(
   for (;;) {
     try {
       if (ex === undefined) throw new ErreurMetier('JOB_TYPE_UNKNOWN', 500, `aucun exécutant pour ${prise.type}`);
+      await verifierDemandeur(pool, ex, prise);
       await transaction(pool, async (c) => {
         await ex.executer(c, xi, enTache(prise), prise.parametres);
         await transitionner(c, xi, prise.id, 'reussir');

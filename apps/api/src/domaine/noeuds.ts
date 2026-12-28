@@ -319,18 +319,39 @@ export async function adhesion(
   });
 }
 
-/** CLU-08 : quarantaine — identité révoquée, nœud retiré de la grappe, secrets exposés à renouveler. */
 /**
  * CLU-08 : quarantaine — l'identité est révoquée dans la transaction, quoi qu'il arrive à la grappe ; le retrait de
  * la grappe (nœud isolé, supprimé, jeton d'amorçage effacé) est fait par le réconciliateur, hors transaction, et
  * répété à chaque cycle tant que le nœud y apparaît (une API Kubernetes indisponible ne bloque pas la révocation).
+ *
+ * CLU-05 (S2-2) : la quarantaine reste possible à tout moment (machine volée : on ne vidange pas), MAIS un nœud
+ * encore en charge (ACTIF, CORDONNE, VIDANGE, INJOIGNABLE) que le réconciliateur va supprimer de la grappe sort
+ * sans passage par la vidange et sans garde de quorum : l'audit `noeud.quarantaine_sans_vidange` le dit
+ * explicitement (et l'appelant alerte). Renvoie l'état d'avant.
  */
-async function quarantaine(c: Client, x: Contexte, id: string, motif: string): Promise<void> {
-  await changer(c, x, id, 'mettre_en_quarantaine', {
-    identite_revoquee_le: new Date(),
-    renouvellement_requis: true,
-  });
+export const ETATS_SANS_VIDANGE: readonly string[] = ['ACTIF', 'CORDONNE', 'VIDANGE', 'INJOIGNABLE'];
+export const MESSAGE_SANS_VIDANGE = 'retrait/suppression de grappe sans passage par la vidange';
+async function quarantaine(c: Client, x: Contexte, id: string, motif: string): Promise<{ etatAvant: string }> {
+  let etatAvant = '';
+  await changer(
+    c,
+    x,
+    id,
+    'mettre_en_quarantaine',
+    { identite_revoquee_le: new Date(), renouvellement_requis: true },
+    (n) => {
+      etatAvant = n.etat;
+    },
+  );
   await auditer(c, { auteur: x.auteur, action: 'noeud.quarantaine_motif', ressource: `noeud/${id}`, apres: { motif } });
+  if (ETATS_SANS_VIDANGE.includes(etatAvant))
+    await auditer(c, {
+      auteur: x.auteur,
+      action: 'noeud.quarantaine_sans_vidange',
+      ressource: `noeud/${id}`,
+      apres: { etatAvant, motif, constat: MESSAGE_SANS_VIDANGE },
+    });
+  return { etatAvant };
 }
 
 /** Actions d'administration (tâches 202, ADM-08) ; l'approbation enchaîne l'admission (E-20). */
@@ -355,24 +376,37 @@ export type ActionNoeud = keyof typeof ACTIONS_NOEUD;
  */
 export interface GardeMaintenance {
   etatGrappe(): Promise<EtatGrappe>;
+  /** S3-3 : pods (« namespace/nom ») qui ne reviennent pas d'eux-mêmes et sont encore sur le nœud ; échec = erreur. */
+  podsSurNoeud(nom: string): Promise<string[]>;
 }
+
+/** Alerte vers les astreintes (SEC-07) ; fournie par le point d'entrée. */
+export type Alerter = (message: string, champs: Record<string, unknown>) => void;
 
 const detail = (r: readonly RefusRetrait[]): string => r.map((x) => `${x.code} : ${x.detail}`).join(' ; ');
 
 /**
- * CLU-05 — garde `quorum_et_reserve_preserves` (vidange) et `repliques_reconstruites` (retrait d'un nœud en
- * maintenance). Un nœud en quarantaine (perdu, volé) se retire sans condition : il est déjà hors de service.
+ * CLU-05 — garde `quorum_et_reserve_preserves` (vidange), `repliques_reconstruites` (retrait) et vidange achevée
+ * (terminer_vidange : plus aucun pod). Le retrait depuis la QUARANTAINE subit la même évaluation de retrait
+ * (S2-2) : seule la reconstruction complète des répliques n'est pas exigée d'un nœud déjà perdu. Les autres
+ * nœuds en VIDANGE ou MAINTENANCE en base sont comptés hors service (S3-3) : deux vidanges qui violent ENSEMBLE le
+ * quorum ne passent pas, même si kubectl les montre encore « prêts ». Un nœud inconnu de la grappe ne peut pas
+ * être vidangé (S4-1), seulement retiré.
  */
 async function verifierMaintenance(
   c: Client,
   garde: GardeMaintenance | undefined,
   id: string,
-  evenement: 'vidanger' | 'retirer',
+  evenement: 'vidanger' | 'retirer' | 'terminer_vidange',
 ): Promise<void> {
   const n = (
     await c.query<{ etat: string; nom_hote: string | null }>('SELECT etat, nom_hote FROM noeuds WHERE id = $1', [id])
   ).rows[0];
-  if (n === undefined || (evenement === 'retirer' && n.etat !== 'MAINTENANCE')) return; // transition refusée par la machine, ou quarantaine
+  if (n === undefined) return; // nœud inconnu : refusé ailleurs
+  const quarantaine = n.etat === 'QUARANTAINE';
+  if (evenement === 'retirer' && n.etat !== 'MAINTENANCE' && !quarantaine) return; // transition refusée par la machine
+  if (evenement === 'terminer_vidange' && n.etat !== 'VIDANGE') return; // idem
+  if (quarantaine && n.nom_hote === null) return; // jamais entré dans la grappe : rien à protéger
   const indisponible = (): ErreurMetier =>
     new ErreurMetier(
       'CLUSTER_STATE_UNAVAILABLE',
@@ -380,26 +414,61 @@ async function verifierMaintenance(
       'état de la grappe illisible : décision refusée par prudence (CLU-05)',
     );
   if (garde === undefined || n.nom_hote === null) throw indisponible();
-  const etat = await garde.etatGrappe().catch(() => {
+  const nom = n.nom_hote;
+  if (evenement === 'terminer_vidange') {
+    const pods = await garde.podsSurNoeud(nom).catch(() => {
+      throw indisponible();
+    });
+    if (pods.length > 0)
+      throw new ErreurMetier(
+        'DRAIN_INCOMPLETE',
+        409,
+        `vidange incomplète — ${String(pods.length)} pod(s) encore sur ${nom} : ${pods.slice(0, 5).join(', ')}`,
+      );
+    return;
+  }
+  const brut = await garde.etatGrappe().catch(() => {
     throw indisponible();
   });
-  const present = etat.noeuds.some((x) => x.nom === n.nom_hote);
-  const refus = present ? evaluerRetrait(etat, n.nom_hote, evenement === 'vidanger' ? 'vidange' : 'retrait') : [];
+  const horsService = new Set(
+    (
+      await c.query<{ nom_hote: string }>(
+        "SELECT nom_hote FROM noeuds WHERE etat IN ('VIDANGE', 'MAINTENANCE') AND id <> $1 AND nom_hote IS NOT NULL",
+        [id],
+      )
+    ).rows.map((r) => r.nom_hote),
+  );
+  const etat: EtatGrappe = {
+    ...brut,
+    noeuds: brut.noeuds.map((x) => (horsService.has(x.nom) ? { ...x, pret: false, planifiable: false } : x)),
+    repliques: brut.repliques.map((r) => (r.noeud !== null && horsService.has(r.noeud) ? { ...r, saine: false } : r)),
+  };
+  const present = etat.noeuds.some((x) => x.nom === nom);
   if (evenement === 'vidanger') {
+    const refus = evaluerRetrait(etat, nom, 'vidange'); // nœud absent de la grappe : NOEUD_INCONNU, refus (échec fermé)
     if (refus.length > 0) throw new ErreurMetier('DRAIN_REFUSED', 409, `vidange refusée — ${detail(refus)}`);
     return;
   }
+  const refus = present ? evaluerRetrait(etat, nom, 'retrait') : [];
   if (refus.length > 0) throw new ErreurMetier('REMOVAL_REFUSED', 409, `retrait refusé — ${detail(refus)}`);
-  if (!repliquesReconstruites(etat, n.nom_hote))
+  // S3-4 : retirer un serveur de contrôle ne retire pas son membre etcd (aucun geste ici) : étape manuelle d'abord.
+  if (etat.noeuds.find((x) => x.nom === nom)?.serveur === true)
+    throw new ErreurMetier(
+      'ETCD_MEMBER_REMOVAL_REQUIRED',
+      409,
+      `retrait refusé — ${nom} est un serveur de contrôle : retirer d'abord son membre etcd (étape manuelle, docs/exploitation/noeuds.md)`,
+    );
+  if (!quarantaine && !repliquesReconstruites(etat, nom))
     throw new ErreurMetier('REMOVAL_REFUSED', 409, 'retrait refusé — répliques non reconstruites (CLU-05)');
 }
 
-export function executantsNoeuds(garde?: GardeMaintenance): Readonly<Record<string, Executant>> {
+export function executantsNoeuds(garde?: GardeMaintenance, alerter?: Alerter): Readonly<Record<string, Executant>> {
   const executer =
     (evenement: ActionNoeud) =>
     async (c: Client, x: Contexte, t: Tache, p: Record<string, unknown>): Promise<void> => {
       const id = t.ressourceId ?? '';
-      if (evenement === 'vidanger' || evenement === 'retirer') await verifierMaintenance(c, garde, id, evenement);
+      if (evenement === 'vidanger' || evenement === 'retirer' || evenement === 'terminer_vidange')
+        await verifierMaintenance(c, garde, id, evenement);
       if (evenement === 'approuver') {
         await changer(c, x, id, 'approuver', {}, (n) => {
           if (typeof p['empreinteComparee'] !== 'string' || p['empreinteComparee'] !== n.empreinte_ek)
@@ -407,7 +476,15 @@ export function executantsNoeuds(garde?: GardeMaintenance): Readonly<Record<stri
         });
         await changer(c, x, id, 'admettre');
       } else if (evenement === 'mettre_en_quarantaine') {
-        await quarantaine(c, x, id, typeof p['motif'] === 'string' ? p['motif'] : 'décision humaine');
+        const motif = typeof p['motif'] === 'string' ? p['motif'] : 'décision humaine';
+        const { etatAvant } = await quarantaine(c, x, id, motif);
+        if (ETATS_SANS_VIDANGE.includes(etatAvant))
+          alerter?.(`quarantaine d'un nœud en service : ${MESSAGE_SANS_VIDANGE} (CLU-05)`, {
+            noeud: id,
+            etatAvant,
+            motif,
+            ...(await risqueQuorum(c, garde, id)),
+          });
       } else if (evenement === 'reinstaller') {
         // E-20 : réinstallation complète — nouvelle clé, nouveau jeton et nouvelle approbation obligatoires.
         await changer(c, x, id, 'reinstaller', {
@@ -417,11 +494,44 @@ export function executantsNoeuds(garde?: GardeMaintenance): Readonly<Record<stri
         });
       } else {
         await changer(c, x, id, evenement); // un nœud retiré est enlevé de la grappe par le réconciliateur
+        if (evenement === 'retirer')
+          // EXP-08, ENG-07 (S3-1) : le plan de contrôle ne peut pas effacer un support ; il ne l'affirme jamais.
+          await auditer(c, {
+            auteur: x.auteur,
+            action: 'noeud.effacement_non_effectue',
+            ressource: `noeud/${id}`,
+            apres: { effacement: EFFACEMENT_A_FOURNIR, detail: 'effacement non effectué (à fournir sur matériel)' },
+          });
       }
     };
   return Object.fromEntries(
-    (Object.keys(ACTIONS_NOEUD) as ActionNoeud[]).map((e) => [`noeud.${e}`, { executer: executer(e) }]),
+    (Object.keys(ACTIONS_NOEUD) as ActionNoeud[]).map((e) => [
+      `noeud.${e}`,
+      { executer: executer(e), droitDemandeur: ACTIONS_NOEUD[e] },
+    ]),
   );
+}
+
+export const EFFACEMENT_A_FOURNIR = 'a_fournir_sur_materiel';
+
+/**
+ * Information pour l'alerte de quarantaine d'urgence : ce que la sortie du nœud ferait au quorum, si la grappe est
+ * lisible. Lecture seule ; une grappe illisible ne bloque JAMAIS la quarantaine (machine volée).
+ */
+async function risqueQuorum(
+  c: Client,
+  garde: GardeMaintenance | undefined,
+  id: string,
+): Promise<{ quorumCompromis?: string[] }> {
+  const n = (await c.query<{ nom_hote: string | null }>('SELECT nom_hote FROM noeuds WHERE id = $1', [id])).rows[0];
+  if (garde === undefined || n?.nom_hote === undefined || n.nom_hote === null) return {};
+  try {
+    const e = await garde.etatGrappe();
+    const refus = e.noeuds.some((x) => x.nom === n.nom_hote) ? evaluerRetrait(e, n.nom_hote, 'retrait') : [];
+    return refus.length > 0 ? { quorumCompromis: refus.map((r) => `${r.code} : ${r.detail}`) } : {};
+  } catch {
+    return {};
+  }
 }
 
 /** Inventaire considéré périmé au-delà de 2 h (CLU-07 : actualisé chaque heure). */
@@ -436,11 +546,14 @@ const VERROU_RECONCILIATION = 0x736f7576; // un seul réconciliateur à la fois,
  *   nom et cette identité (jeton rejoué, nœud en quarantaine ou retiré) est isolé et retiré, à chaque cycle.
  * Renvoie les nœuds en service dont l'inventaire est périmé (alerte).
  */
-export async function reconcilierNoeuds(pool: pg.Pool, grappe: PorteGrappe): Promise<{ inventairesPerimes: string[] }> {
+export async function reconcilierNoeuds(
+  pool: pg.Pool,
+  grappe: PorteGrappe,
+): Promise<{ inventairesPerimes: string[]; quarantainesSansVidange: string[] }> {
   const verrou = await pool.connect();
   try {
     const pris = await verrou.query<{ ok: boolean }>('SELECT pg_try_advisory_lock($1) AS ok', [VERROU_RECONCILIATION]);
-    if (pris.rows[0]?.ok !== true) return { inventairesPerimes: [] };
+    if (pris.rows[0]?.ok !== true) return { inventairesPerimes: [], quarantainesSansVidange: [] };
     try {
       return await reconcilier(pool, grappe);
     } finally {
@@ -451,7 +564,10 @@ export async function reconcilierNoeuds(pool: pg.Pool, grappe: PorteGrappe): Pro
   }
 }
 
-async function reconcilier(pool: pg.Pool, grappe: PorteGrappe): Promise<{ inventairesPerimes: string[] }> {
+async function reconcilier(
+  pool: pg.Pool,
+  grappe: PorteGrappe,
+): Promise<{ inventairesPerimes: string[]; quarantainesSansVidange: string[] }> {
   const x: Contexte = {
     auteur: 'reconciliateur:noeuds',
     correlation: `reconciliation-${randomBytes(6).toString('hex')}`,
@@ -468,8 +584,13 @@ async function reconcilier(pool: pg.Pool, grappe: PorteGrappe): Promise<{ invent
       WHERE n.etat = 'INJOIGNABLE' AND coalesce(s.dernier_signal, '-infinity') < now() - make_interval(days => $1)`,
     [PERDU_JOURS],
   );
-  for (const { id } of voles.rows)
-    await transaction(pool, (c) => quarantaine(c, x, id, `injoignable depuis plus de ${String(PERDU_JOURS)} jours`));
+  const quarantainesSansVidange: string[] = [];
+  for (const { id } of voles.rows) {
+    const q = await transaction(pool, (c) =>
+      quarantaine(c, x, id, `injoignable depuis plus de ${String(PERDU_JOURS)} jours`),
+    );
+    if (ETATS_SANS_VIDANGE.includes(q.etatAvant)) quarantainesSansVidange.push(id);
+  }
   const admissions = await pool.query<{ id: string; nom_hote: string }>(
     "SELECT id, nom_hote FROM noeuds WHERE etat = 'ADMISSION' AND adhesion_remise_le IS NOT NULL",
   );
@@ -528,7 +649,7 @@ async function reconcilier(pool: pg.Pool, grappe: PorteGrappe): Promise<{ invent
         AND coalesce(s.inventaire_le, '-infinity') < now() - make_interval(secs => $1)`,
     [INVENTAIRE_PERIME_S],
   );
-  return { inventairesPerimes: perimes.rows.map((r) => r.id) };
+  return { inventairesPerimes: perimes.rows.map((r) => r.id), quarantainesSansVidange };
 }
 
 /** Liste pour le panneau et l'API (noeud.lire). */
@@ -541,6 +662,8 @@ export async function listerNoeuds(pool: pg.Pool): Promise<
     nomHote: string | null;
     dernierSignal: Date | null;
     secretsARenouveler: boolean;
+    /** EXP-08 : pour un nœud RETIRE, l'effacement cryptographique reste « à fournir sur matériel » (jamais simulé). */
+    effacement: string | null;
   }[]
 > {
   const r = await pool.query<{
@@ -563,5 +686,6 @@ export async function listerNoeuds(pool: pg.Pool): Promise<
     nomHote: l.nom_hote,
     dernierSignal: l.dernier_signal,
     secretsARenouveler: l.renouvellement_requis,
+    effacement: l.etat === 'RETIRE' ? EFFACEMENT_A_FOURNIR : null,
   }));
 }

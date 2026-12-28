@@ -20,7 +20,9 @@ import {
   signaler,
 } from '../../apps/api/src/domaine/noeuds.js';
 import type { PorteGrappe } from '../../apps/api/src/domaine/noeuds.js';
+import { creerTache } from '../../apps/api/src/domaine/taches.js';
 import { transaction } from '../../apps/api/src/donnees/base.js';
+import { routesPlateforme } from '../../apps/api/src/http/serveur.js';
 import { demarrer } from '../../apps/api/src/principal.js';
 import { baseDeTest } from './base.js';
 import { provisionnerCompte } from './comptes-plateforme.js';
@@ -238,6 +240,26 @@ async function agir(
   expect(r.statut, JSON.stringify(r.corps)).toBe(202);
   return attendre(adresse, r.corps['tacheId'] as string, attendu);
 }
+/**
+ * Le retrait n'est PAS joignable par l'API tant que la seconde approbation n'existe pas (S2-1, décision MOA en
+ * attente) : la logique de retrait (gardes, transition, audit) reste éprouvée en déposant la tâche directement,
+ * comme le ferait l'approbation à venir, au nom d'un super-administrateur actuel.
+ */
+async function retirerParTache(
+  adresse: string,
+  id: string,
+  attendu: 'REUSSIE' | 'COMPENSEE',
+): Promise<{ etat: string; erreurCode: string | null }> {
+  const t = await transaction(base.pool, (c) =>
+    creerTache(c, ctx(), {
+      organisationId: null,
+      type: 'noeud.retirer',
+      ressourceId: id,
+      parametres: { demandeur: 'oidc:sa' },
+    }),
+  );
+  return attendre(adresse, t, attendu);
+}
 const actions = async (id: string): Promise<string[]> =>
   (
     await base.pool.query<{ action: string }>('SELECT action FROM journal_audit WHERE ressource = $1 ORDER BY numero', [
@@ -261,7 +283,7 @@ describe('CLU-05, CLU-06, EXP-08 — la garde de maintenance est câblée par de
       await agir(s.adresse, 'sa', n.id, 'terminer_vidange', 'REUSSIE');
       expect(await etat(n.id)).toBe('MAINTENANCE');
       await signaler(base.pool, ctx(), n.agent);
-      const refus = await agir(s.adresse, 'sa', n.id, 'retirer', 'COMPENSEE');
+      const refus = await retirerParTache(s.adresse, n.id, 'COMPENSEE');
       expect(refus.erreurCode).toBe('REMOVAL_REFUSED');
       expect(await etat(n.id)).toBe('MAINTENANCE');
       const lignes = readFileSync(journal, 'utf8')
@@ -330,8 +352,43 @@ describe('CLU-05, CLU-06, EXP-08 — la garde de maintenance est câblée par de
       expect(a).toContain('noeud.demande_terminer_vidange');
       expect(a).toContain('noeud.terminer_vidange');
       await signaler(base.pool, ctx(), n.agent);
-      await agir(s.adresse, 'sa', n.id, 'retirer', 'REUSSIE');
+      await retirerParTache(s.adresse, n.id, 'REUSSIE');
       expect(await etat(n.id)).toBe('RETIRE');
+      // S3-1 : l'effacement n'est jamais affirmé ; l'audit et la liste disent qu'il reste à fournir sur le matériel.
+      expect(await actions(n.id)).toContain('noeud.effacement_non_effectue');
+      const liste = (await appeler(s.adresse, 'sa', 'GET', '/api/v1/nodes')).corps['elements'] as {
+        id: string;
+        effacement: string | null;
+      }[];
+      expect(liste.find((e) => e.id === n.id)?.effacement).toBe('a_fournir_sur_materiel');
+    } finally {
+      await s.fermer();
+    }
+  }, 120_000);
+
+  it('CLU-05, ADM-01 (S2-1) : la route retirer ne déclare PAS gérée la double approbation — un seul super-administrateur reçoit 403 APPROVAL_REQUIRED, aucune tâche, aucun audit de demande', async () => {
+    const route = routesPlateforme().find((r) => r.chemin === '/api/v1/nodes/:noeudId/actions/retirer');
+    expect(route?.action).toBe('noeud.retirer');
+    expect(route?.conditionsGerees).toEqual([]);
+    const s = await lancer(avecMaintenance());
+    try {
+      grappe([
+        { nom: 'r1', serveur: true },
+        { nom: 'r2', serveur: true },
+        { nom: 'r3', serveur: true },
+        { nom: 'rw1' },
+      ]);
+      const n = await actif(s.adresse, 'rw1');
+      await agir(s.adresse, 'sa', n.id, 'cordonner', 'REUSSIE');
+      await agir(s.adresse, 'sa', n.id, 'vidanger', 'REUSSIE');
+      await agir(s.adresse, 'sa', n.id, 'terminer_vidange', 'REUSSIE');
+      const avant = (await base.pool.query('SELECT 1 FROM taches WHERE ressource_id = $1', [n.id])).rowCount;
+      const r = await appeler(s.adresse, 'sa', 'POST', `/api/v1/nodes/${n.id}/actions/retirer`);
+      expect([r.statut, r.corps['code']]).toEqual([403, 'APPROVAL_REQUIRED']);
+      expect((await appeler(s.adresse, 'op', 'POST', `/api/v1/nodes/${n.id}/actions/retirer`)).statut).toBe(403);
+      expect((await base.pool.query('SELECT 1 FROM taches WHERE ressource_id = $1', [n.id])).rowCount).toBe(avant);
+      expect(await actions(n.id)).not.toContain('noeud.demande_retirer');
+      expect(await etat(n.id)).toBe('MAINTENANCE');
     } finally {
       await s.fermer();
     }

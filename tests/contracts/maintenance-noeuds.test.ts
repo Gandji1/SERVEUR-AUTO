@@ -244,7 +244,7 @@ function porteEnMemoire(
       };
       return Promise.resolve();
     },
-    attendreStable: () => Promise.resolve(),
+    attendreStable: (n) => (appels.push(`attendreStable ${n}`), Promise.resolve()),
     revoquer: (n) => (appels.push(`revoquer ${n}`), Promise.resolve()),
     retirer: (n) => (appels.push(`retirer ${n}`), Promise.resolve()),
     effacer: (n) => (appels.push(`effacer ${n}`), Promise.resolve({ preuve: 'a_fournir_sur_materiel' as const })),
@@ -280,7 +280,7 @@ describe('CLU-05 — séquence de retrait : cordon, vidange, reconstruction, ré
 });
 
 describe('CLU-06 — mises à jour progressives', () => {
-  it('CLU-06 : le plan met à jour un domaine de panne à la fois, les agents avant les serveurs, un nœud à la fois', () => {
+  it('CLU-06 : le plan met à jour un domaine de panne à la fois, les serveurs de contrôle avant les agents (k3s), un nœud à la fois', () => {
     const e = base();
     const plan = planifierMiseAJour(e.noeuds);
     expect(plan.map((p) => p.noeud)).toEqual(['s1', 's2', 's3', 'a1', 'a2', 'a3']);
@@ -302,10 +302,18 @@ describe('CLU-06 — mises à jour progressives', () => {
     expect(r.motifs ?? []).toEqual([]);
     expect(r).toMatchObject({ statut: 'terminee', misAJour: 6 });
     expect(appels.filter((a) => a.startsWith('maj ')).length).toBe(6);
-    // Chaque nœud : cordon → vidange → mise à jour → remise en service, sans croisement avec un autre nœud.
-    for (let i = 0; i < appels.length; i += 4) {
+    // Chaque nœud : cordon → vidange → mise à jour → remise en service → attente de stabilité, sans croisement avec
+    // un autre nœud : le nœud suivant n'est jamais touché avant que le précédent soit revenu stable (CLU-06).
+    expect(appels.length).toBe(6 * 5);
+    for (let i = 0; i < appels.length; i += 5) {
       const n = appels[i]?.split(' ')[1] ?? '';
-      expect(appels.slice(i, i + 4)).toEqual([`cordonner ${n}`, `vidanger ${n}`, `maj ${n}`, `decordonner ${n}`]);
+      expect(appels.slice(i, i + 5)).toEqual([
+        `cordonner ${n}`,
+        `vidanger ${n}`,
+        `maj ${n}`,
+        `decordonner ${n}`,
+        `attendreStable ${n}`,
+      ]);
     }
   });
 

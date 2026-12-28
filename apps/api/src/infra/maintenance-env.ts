@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import type { FamilleReplique } from '@souverainnet/contracts';
 import type { GardeMaintenance } from '../domaine/noeuds.js';
-import { grappeKubectl, type ActionsMachine, type GroupeStatefulSet } from './maintenance-kubectl.js';
+import { grappeKubectl, podsSurNoeud, type ActionsMachine, type GroupeStatefulSet } from './maintenance-kubectl.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -18,8 +18,9 @@ type Env = Readonly<Record<string, string | undefined>>;
  *    sur les nœuds, les pods, les StatefulSets, les clusters CloudNativePG et les MariaDB — à accorder par
  *    l'exploitation) ;
  *  - SOUVERAIN_MAINTENANCE_STATEFULSETS : tableau JSON des groupes de répliques portés par un StatefulSet
- *    (`[{"famille":"garage","namespace":"objets","nom":"garage"}]`) ; `[]` si aucun. Déclaré explicitement : un
- *    groupe oublié serait absent du calcul du quorum. PostgreSQL (CloudNativePG) et MariaDB sont découverts.
+ *    (`[{"famille":"garage","namespace":"objets","nom":"garage"}]`). Déclaré explicitement : un
+ *    groupe oublié serait absent du calcul du quorum. PostgreSQL (CloudNativePG) et MariaDB sont découverts. `[]`
+ *    n'est admis qu'au profil `dev` (banc) : en production la liste doit nommer au moins un groupe (S4-5).
  *
  * La garde ne fait que LIRE : les gestes d'écriture sur la grappe (cordon, éviction, retrait) ne passent pas par ici
  * et les actions de machine (mise à jour, effacement) sont refusées.
@@ -37,7 +38,7 @@ const requise = (env: Env, nom: string): string => {
   return v;
 };
 
-function lireGroupes(brut: string): readonly GroupeStatefulSet[] {
+function lireGroupes(brut: string, profil: string): readonly GroupeStatefulSet[] {
   const nom = 'SOUVERAIN_MAINTENANCE_STATEFULSETS';
   let c: unknown;
   try {
@@ -46,6 +47,11 @@ function lireGroupes(brut: string): readonly GroupeStatefulSet[] {
     throw new Error(`${nom} : tableau JSON attendu`);
   }
   if (!Array.isArray(c)) throw new Error(`${nom} : tableau JSON attendu`);
+  // S4-5 : en production, un groupe de répliques oublié serait absent du calcul du quorum : la liste ne peut pas être vide.
+  if (c.length === 0 && profil !== 'dev')
+    throw new Error(
+      `${nom} : au moins un groupe de répliques exigé hors du profil dev (un groupe oublié échappe au quorum)`,
+    );
   return c.map((g: unknown) => {
     const o = (typeof g === 'object' && g !== null ? g : {}) as Record<string, unknown>;
     const { famille, namespace, nom: n } = o;
@@ -53,13 +59,23 @@ function lireGroupes(brut: string): readonly GroupeStatefulSet[] {
       typeof famille !== 'string' ||
       !FAMILLES.includes(famille as FamilleReplique) ||
       typeof namespace !== 'string' ||
-      !/^[a-z0-9-]{1,63}$/.test(namespace) ||
+      !/^[a-z0-9][a-z0-9-]{0,62}$/.test(namespace) ||
       typeof n !== 'string' ||
-      !/^[a-z0-9.-]{1,253}$/.test(n)
+      !/^[a-z0-9][a-z0-9.-]{0,252}$/.test(n)
     )
       throw new Error(`${nom} : chaque groupe doit avoir une famille (${FAMILLES.join(', ')}), un namespace et un nom`);
     return { famille: famille as FamilleReplique, namespace, nom: n };
   });
+}
+
+const VARIABLES_KUBECTL = ['PATH', 'KUBECONFIG', 'HOME', 'KUBERNETES_SERVICE_HOST', 'KUBERNETES_SERVICE_PORT'] as const;
+export function environnementKubectl(env: Env): Record<string, string> {
+  const r: Record<string, string> = {};
+  for (const k of VARIABLES_KUBECTL) {
+    const v = env[k];
+    if (v !== undefined) r[k] = v;
+  }
+  return r;
 }
 
 /** Lance `kubectl <args>` (sans shell : les arguments ne sont jamais interprétés) et rend sa sortie ; échec = erreur. */
@@ -69,7 +85,10 @@ export function executerKubectl(binaire: string, delaiMs = 30_000): (a: readonly
       execFile(
         binaire,
         [...a],
-        { timeout: delaiMs, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8' },
+        // S3-2 : liste blanche — kubectl ne reçoit aucun secret du plan de contrôle (SOUVERAIN_PG_*, Valkey…).
+        // KUBERNETES_SERVICE_* (adresse de l'API, non secrète) est nécessaire à kubectl en grappe ; son jeton vient
+        // du compte de service monté, pas de l'environnement.
+        { timeout: delaiMs, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8', env: environnementKubectl(process.env) },
         (e, stdout, stderr) => {
           if (e) ko(new Error(`kubectl ${a[0] ?? ''} : ${(stderr || e.message).slice(0, 300)}`));
           else ok(stdout);
@@ -98,7 +117,12 @@ export function maintenanceDeLEnvironnement(env: Env): GardeMaintenance | undefi
   if (posees.length === 0) return undefined;
   const binaire = requise(env, 'SOUVERAIN_MAINTENANCE_KUBECTL');
   if (!binaire.startsWith('/')) throw new Error('SOUVERAIN_MAINTENANCE_KUBECTL : chemin absolu attendu');
-  const statefulSets = lireGroupes(requise(env, 'SOUVERAIN_MAINTENANCE_STATEFULSETS'));
-  const porte = grappeKubectl({ kubectl: executerKubectl(binaire), machine: machineEnLectureSeule, statefulSets });
-  return { etatGrappe: () => porte.etat() };
+  // Même profil par défaut que demarrer() : sans SOUVERAIN_PROFIL, c'est la production (échec fermé).
+  const statefulSets = lireGroupes(
+    requise(env, 'SOUVERAIN_MAINTENANCE_STATEFULSETS'),
+    env['SOUVERAIN_PROFIL'] ?? 'prod',
+  );
+  const kubectl = executerKubectl(binaire);
+  const porte = grappeKubectl({ kubectl, machine: machineEnLectureSeule, statefulSets });
+  return { etatGrappe: () => porte.etat(), podsSurNoeud: (nom) => podsSurNoeud(kubectl, nom) };
 }
