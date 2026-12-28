@@ -686,7 +686,10 @@ describe('ADM-08 — suspension d’un locataire réel sans destruction', () => 
     amontAdresse = `${passerelleReseau}:${String((amont.address() as { port: number }).port)}`;
     // Le rôle applicatif ne date pas la mise en ligne (0040) : un site ancien est installé par le propriétaire des tables.
     await proprietaire.query(
-      "INSERT INTO routes_passerelle (nom, region, amont, en_ligne_le) VALUES ($1, $2, $3, now() - interval '30 days')",
+      // Le moteur a déjà inscrit la route de l'application (amont = service de la grappe) : elle est redirigée vers
+      // l'amont du banc, que l'essai compte, et datée de 30 jours.
+      "INSERT INTO routes_passerelle (nom, region, amont, en_ligne_le) VALUES ($1, $2, $3, now() - interval '30 days') " +
+        'ON CONFLICT (nom) DO UPDATE SET amont = EXCLUDED.amont, en_ligne_le = EXCLUDED.en_ligne_le',
       [domaine, REGION, amontAdresse],
     );
     const r0 = await lireRegistrePasserelle(pool, REGION);
