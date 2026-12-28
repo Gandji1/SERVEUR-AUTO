@@ -7,7 +7,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.t = tempfile.TemporaryDirectory()
         self.d = pathlib.Path(self.t.name) / 'k'
-        shutil.copytree(R, self.d, ignore=shutil.ignore_patterns('__pycache__', '.git', 'node_modules'))
+        shutil.copytree(R, self.d, ignore=shutil.ignore_patterns('__pycache__', '.git', 'node_modules', 'wt'))
         # état neuf, indépendant de l'avancement réel du dépôt
         for p in (self.d / 'tests').iterdir():
             if p.name != 'kit':
