@@ -130,7 +130,8 @@ function ports(m: Monde, extra: Partial<PortesDemarrage> = {}): PortesDemarrage 
     relancer: (e, u) => {
       note(`relancer:${e}${u === '' ? '' : `/${u}`}`);
       relances.set(cle(e, u), (relances.get(cle(e, u)) ?? 0) + 1);
-      demarre.set(cle(e, u), m.t);
+      // Une relance d'étape repart de zéro ; une application lente garde sa mise en route d'origine (monde d'essai).
+      if (u === '') demarre.set(cle(e, u), m.t);
       return Promise.resolve();
     },
     enService: (e, u) => {
