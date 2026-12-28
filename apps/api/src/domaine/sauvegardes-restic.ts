@@ -87,9 +87,15 @@ export class ResticCli {
   /** Les instantanés du dépôt qui portent cet identifiant : vide si l'instantané n'existe pas (ou plus). */
   async existe(snapshot: string): Promise<boolean> {
     if (!HEX.test(snapshot)) return false;
-    const o = new TextDecoder().decode(await this.exec.executer(['restic', 'snapshots', '--json', snapshot]));
-    const l = JSON.parse(o) as unknown;
-    return Array.isArray(l) && l.length === 1;
+    try {
+      const o = new TextDecoder().decode(await this.exec.executer(['restic', 'snapshots', '--json', snapshot]));
+      const l = JSON.parse(o) as unknown;
+      return Array.isArray(l) && l.length === 1;
+    } catch (e) {
+      // restic sort en erreur quand l'instantané n'existe pas : c'est la réponse « absent », pas une panne.
+      if (/does not exist|no matching ID found/i.test(e instanceof Error ? e.message : '')) return false;
+      throw e;
+    }
   }
 
   /** `restic check --read-data-subset` : lecture et contrôle d'une fraction des données du dépôt. */
@@ -177,6 +183,14 @@ export class SourceRestic implements SourceVerifiable {
         ? `instantané ${m.snapshot} relu et comparé (restic --verify)`
         : `instantané ${m.snapshot} absent`,
     };
+  }
+
+  /** Avant toute écriture : l'instantané à restaurer existe encore dans le dépôt (purge, dépôt vide, mauvais dépôt). */
+  async controler(e: ElementRef, clair: Uint8Array): Promise<void> {
+    this.jeu(e);
+    const m = manifeste(clair);
+    if (!(await this.restic.existe(m.snapshot)))
+      throw new ErreurMetier('RESTORE_SNAPSHOT_MISSING', 410, `instantané restic absent du dépôt : ${m.snapshot}`);
   }
 
   async nettoyer(e: ElementRef, cible: CibleRestauration): Promise<void> {

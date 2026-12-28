@@ -1,3 +1,5 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type pg from 'pg';
 import { auditer } from '../donnees/audit.js';
 import { transaction } from '../donnees/base.js';
@@ -38,6 +40,8 @@ export interface VerificationElement {
 /** Une source qui sait contrôler une restauration (lecture seule) et retirer un espace isolé. */
 export interface SourceVerifiable extends SourceSujet {
   verifier(e: ElementRef, clair: Uint8Array, cible: CibleRestauration): Promise<VerificationElement>;
+  /** Contrôle AVANT toute écriture que la restauration de cet élément est possible (échec : rien n'est écrit). */
+  controler?(e: ElementRef, clair: Uint8Array, cible: CibleRestauration): Promise<void>;
   nettoyer?(e: ElementRef, cible: CibleRestauration): Promise<void>;
 }
 
@@ -62,6 +66,7 @@ export function combinerVerifiables(...sources: readonly SourceVerifiable[]): So
     exporter: async (e) => (await choisir(e)).exporter(e),
     restaurer: async (e, o, c) => (await choisir(e)).restaurer(e, o, c),
     verifier: async (e, o, c) => (await choisir(e)).verifier(e, o, c),
+    controler: async (e, o, c) => (await choisir(e)).controler?.(e, o, c),
     nettoyer: async (e, c) => (await choisir(e)).nettoyer?.(e, c),
   };
 }
@@ -69,7 +74,7 @@ export function combinerVerifiables(...sources: readonly SourceVerifiable[]): So
 const sansEnTetes = (t: string): string =>
   t
     .split('\n')
-    .filter((l) => l.trim() !== '' && !l.startsWith('--'))
+    .filter((l) => l.trim() !== '' && !l.startsWith('--') && !/^\\(un)?restrict /.test(l))
     .join('\n');
 
 /**
@@ -151,6 +156,54 @@ export class SourceDocuments implements SourceVerifiable {
   async nettoyer(e: ElementRef, cible: CibleRestauration): Promise<void> {
     await this.porte(e).nettoyer?.(cible);
   }
+}
+
+/**
+ * Secrets livrés sous forme de fichiers (dossier monté depuis un Secret, ou déposé par SOPS) : `<nom>` → contenu.
+ * Exporté en JSON déterministe (contenu en base64) ; recréé en 0600 ; la restauration à l'origine REMPLACE le dossier.
+ * Le contenu ne quitte jamais le moteur en clair : il est chiffré (age) comme tout élément avant le dépôt (BAK-04).
+ */
+export function secretsDossier(dossier: string): PorteDocument {
+  const cibleDe = (c: CibleRestauration): string => {
+    if (c.lieu === 'origine') return dossier;
+    if (!/^[a-z0-9_]{1,30}$/.test(c.espace)) throw new Error('espace isolé invalide');
+    return `${dossier}.isole-${c.espace}`;
+  };
+  const lire = (d: string): Record<string, string> => {
+    const r: Record<string, string> = {};
+    if (!existsSync(d)) return r;
+    for (const f of readdirSync(d).sort()) {
+      const chemin = join(d, f);
+      if (statSync(chemin).isFile()) r[f] = readFileSync(chemin).toString('base64');
+    }
+    return r;
+  };
+  return {
+    exporter: () => Promise.resolve(jsonCanonique(lire(dossier))),
+    restaurer: (octets, cible) => {
+      const dest = cibleDe(cible);
+      const doc = JSON.parse(new TextDecoder().decode(octets)) as Record<string, string>;
+      rmSync(dest, { recursive: true, force: true });
+      mkdirSync(dest, { recursive: true, mode: 0o700 });
+      for (const [nom, b64] of Object.entries(doc)) {
+        if (!/^[A-Za-z0-9_.-]{1,120}$/.test(nom) || nom === '.' || nom === '..')
+          return Promise.reject(new Error(`nom de secret invalide : ${nom}`));
+        writeFileSync(join(dest, nom), Buffer.from(b64, 'base64'), { mode: 0o600 });
+      }
+      return Promise.resolve();
+    },
+    verifier: (octets, cible) => {
+      const ok = sha256(jsonCanonique(lire(cibleDe(cible)))) === sha256(octets);
+      return Promise.resolve({
+        conforme: ok,
+        detail: ok ? 'fichiers identiques à la sauvegarde' : 'fichiers différents de la sauvegarde',
+      });
+    },
+    nettoyer: (cible) => {
+      if (cible.lieu === 'isole') rmSync(cibleDe(cible), { recursive: true, force: true });
+      return Promise.resolve();
+    },
+  };
 }
 
 /** JSON à clés triées : la même donnée donne les mêmes octets (donc la même somme). */
@@ -306,6 +359,8 @@ export async function restaurerSujet(
       throw new ErreurMetier('BACKUP_CORRUPTED', 422, `somme du clair différente : ${e.cle_depot}`);
     prets.push({ e, clair });
   }
+  // Faisabilité de CHAQUE élément avant la première écriture (un instantané purgé, un espace déjà pris…).
+  for (const { e, clair } of prets) await source.controler?.({ nature: e.nature, nom: e.nom }, clair, o.cible);
   const verifications: VerificationElement[] = [];
   try {
     for (const { e, clair } of prets) await source.restaurer({ nature: e.nature, nom: e.nom }, clair, o.cible);
