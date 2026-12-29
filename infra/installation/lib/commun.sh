@@ -326,7 +326,8 @@ installer_paquets() {
     fi
   done
   if [ "${#a_installer[@]}" -gt 0 ]; then
-    journal INFO "apt : installation de ${a_installer[*]}"
+    journal INFO "apt : mise à jour de l'index puis installation de ${a_installer[*]}"
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${a_installer[@]}"
   fi
 }
