@@ -672,6 +672,16 @@ describe('ADM-01 — matrice rôles × routes de la plateforme, éprouvée contr
     'GET /api/v1/billing/cost-models': 'facturation.lire',
     'POST /api/v1/billing/cost-models': 'facturation.gerer',
     'POST /api/v1/billing/actual-costs': 'facturation.gerer',
+    // SVC-06, SVC-07 (D33, E-36) : pont de courriel, fermé tant que le MOA n'a pas levé le verrou.
+    'GET /api/v1/bridge': 'sortie.lire',
+    'GET /api/v1/bridge/aliases': 'sortie.lire',
+    'POST /api/v1/bridge/aliases': 'region.gerer',
+    'GET /api/v1/bridge/journal': 'sortie.lire',
+    'POST /api/v1/bridge/sortants': 'region.gerer',
+    'POST /api/v1/bridge/organisations/:organisationId/actions/:action': 'region.gerer',
+    'POST /api/v1/bridge/organisations/:organisationId/abus': 'abus.traiter',
+    'POST /api/v1/bridge/arret': 'abus.traiter',
+    'POST /api/v1/bridge/reprise': 'region.gerer',
   };
 
   it('ADM-01 : chaque route de plateforme est gardée par l’action attendue, et aucune route n’échappe à la liste', () => {
