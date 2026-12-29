@@ -11,7 +11,10 @@ export const RACINE = new URL('../../../', import.meta.url).pathname.replace(/\/
 export const MODULE = join(RACINE, 'clients/agent');
 const GO_ENV = { ...process.env, GOTOOLCHAIN: 'local', CGO_ENABLED: '0', GOFLAGS: '-mod=readonly' };
 
-export function go(args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number } = {}): SpawnSyncReturns<string> {
+export function go(
+  args: string[],
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number } = {},
+): SpawnSyncReturns<string> {
   return spawnSync('go', args, {
     cwd: opts.cwd ?? MODULE,
     env: { ...GO_ENV, ...opts.env },
@@ -21,7 +24,16 @@ export function go(args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv
   });
 }
 
-export function lancer(cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeout?: number } = {}): SpawnSyncReturns<string> {
+export function lancer(
+  cmd: string,
+  args: string[],
+  opts: {
+    cwd?: string | undefined;
+    env?: NodeJS.ProcessEnv | undefined;
+    input?: string | undefined;
+    timeout?: number | undefined;
+  } = {},
+): SpawnSyncReturns<string> {
   return spawnSync(cmd, args, {
     cwd: opts.cwd,
     env: opts.env ?? process.env,
@@ -45,8 +57,14 @@ export function versionGoFigee(): string {
 }
 
 /** Compile un exécutable de l'agent (statique, sans symboles) pour une plateforme, à une version donnée. */
-export function construire(cmd: 'souverain-agent' | 'souverain-signer' | 'essai-banc', sortie: string, opts: { version?: string; goos?: string; goarch?: string } = {}): void {
-  const ldflags = opts.version ? `-s -w -X souverainnet/clients/agent/internal/version.Courante=${opts.version}` : '-s -w';
+export function construire(
+  cmd: 'souverain-agent' | 'souverain-signer' | 'essai-banc',
+  sortie: string,
+  opts: { version?: string; goos?: string; goarch?: string } = {},
+): void {
+  const ldflags = opts.version
+    ? `-s -w -X souverainnet/clients/agent/internal/version.Courante=${opts.version}`
+    : '-s -w';
   const r = go(['build', '-trimpath', '-buildvcs=false', '-ldflags', ldflags, '-o', sortie, `./cmd/${cmd}`], {
     env: { GOOS: opts.goos ?? 'linux', GOARCH: opts.goarch ?? 'amd64' },
   });
@@ -72,7 +90,12 @@ export function preparerSignature(): Essais {
 }
 
 /** Configuration d'essai valide (mêmes champs que clients/agent/internal/config), signée par la clé d'essai. */
-export function ecrireConfiguration(e: Essais, extensions: string[], serie = 1, extra: Record<string, unknown> = {}): { fichier: string; signature: string } {
+export function ecrireConfiguration(
+  e: Essais,
+  extensions: string[],
+  serie = 1,
+  extra: Record<string, unknown> = {},
+): { fichier: string; signature: string } {
   const pub = readFileSync(e.clePublique, 'utf8');
   const doc = {
     version: 1,
@@ -88,7 +111,7 @@ export function ecrireConfiguration(e: Essais, extensions: string[], serie = 1, 
     ...extra,
   };
   mkdirSync(e.dossier, { recursive: true });
-  const fichier = join(e.dossier, `configuration-${serie}.json`);
+  const fichier = join(e.dossier, `configuration-${String(serie)}.json`);
   writeFileSync(fichier, JSON.stringify(doc));
   const r = lancer(e.signer, ['signer', '-fichier', fichier, '-cle', e.clePrivee]);
   if (r.status !== 0) throw new Error(r.stderr);
@@ -96,15 +119,33 @@ export function ecrireConfiguration(e: Essais, extensions: string[], serie = 1, 
 }
 
 /** Lance construire.sh pour une cible et rend sa sortie. */
-export function construirePaquets(e: Essais, cible: string, sortie: string, conf: { fichier: string; signature: string }, extra: string[] = []): SpawnSyncReturns<string> {
+export function construirePaquets(
+  e: Essais,
+  cible: string,
+  sortie: string,
+  conf: { fichier: string; signature: string },
+  extra: string[] = [],
+): SpawnSyncReturns<string> {
   return lancer(
     'bash',
     [
       join(MODULE, 'paquets/construire.sh'),
-      '--cible', cible, '--version', '1.0.0', '--sortie', sortie,
-      '--cles', e.clePublique, '--configuration', conf.fichier, '--signature', conf.signature,
-      '--url-configuration', 'https://acces.exemple.test/configuration.json',
-      '--url-mise-a-jour', 'https://acces.exemple.test/agent/manifeste.json',
+      '--cible',
+      cible,
+      '--version',
+      '1.0.0',
+      '--sortie',
+      sortie,
+      '--cles',
+      e.clePublique,
+      '--configuration',
+      conf.fichier,
+      '--signature',
+      conf.signature,
+      '--url-configuration',
+      'https://acces.exemple.test/configuration.json',
+      '--url-mise-a-jour',
+      'https://acces.exemple.test/agent/manifeste.json',
       ...extra,
     ],
     { env: { ...process.env, GOTOOLCHAIN: 'local', SOURCE_DATE_EPOCH: '1767225600' }, timeout: 600_000 },

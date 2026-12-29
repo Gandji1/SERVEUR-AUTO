@@ -15,7 +15,17 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { RACINE, MODULE, construire, dossierEssai, go, lancer, preparerSignature, versionGoFigee, type Essais } from './outils/agent.js';
+import {
+  RACINE,
+  MODULE,
+  construire,
+  dossierEssai,
+  go,
+  lancer,
+  preparerSignature,
+  versionGoFigee,
+  type Essais,
+} from './outils/agent.js';
 
 /** Chaque exigence → les tests Go (paquet, nom) qui la vérifient. */
 const COUVERTURE: Record<string, [string, string][]> = {
@@ -117,13 +127,16 @@ describe('CLI-06 CLI-14 CLI-11 CLI-12 : tests Go de clients/agent', () => {
   it('CLI-06 : staticcheck (outil du dépôt) est propre sur le module', () => {
     const bin = join(RACINE, '.outils/bin/staticcheck');
     expect(existsSync(bin)).toBe(true);
-    const r = lancer(bin, ['./...'], { cwd: MODULE, env: { ...process.env, GOTOOLCHAIN: 'local', GOFLAGS: '-mod=readonly' } });
+    const r = lancer(bin, ['./...'], {
+      cwd: MODULE,
+      env: { ...process.env, GOTOOLCHAIN: 'local', GOFLAGS: '-mod=readonly' },
+    });
     expect(r.stdout + r.stderr).toBe('');
     expect(r.status).toBe(0);
   });
 
   for (const [id, tests] of Object.entries(COUVERTURE)) {
-    it(`${id} : chaque essai Go qui la vérifie a tourné et réussi (${tests.length})`, () => {
+    it(`${id} : chaque essai Go qui la vérifie a tourné et réussi (${String(tests.length)})`, () => {
       for (const [, nom] of tests) {
         expect(sortie, `${nom} absent ou en échec`).toMatch(new RegExp(`--- PASS: ${nom} \\(`));
         expect(sortie).not.toMatch(new RegExp(`--- FAIL: ${nom}\\b`));
@@ -163,13 +176,18 @@ describe('CLI-08 CLI-09 CLI-13 ENG-01 : chaîne de construction, dépendances et
     construire('souverain-agent', bin, { version: '1.0.0' });
     const taille = statSync(bin).size;
     // eslint-disable-next-line no-console -- mesure réelle consignée (ENG-07)
-    console.log(`CLI-08 : exécutable linux/amd64 = ${taille} octets (${(taille / 1048576).toFixed(2)} Mio)`);
+    console.log(`CLI-08 : exécutable linux/amd64 = ${String(taille)} octets (${(taille / 1048576).toFixed(2)} Mio)`);
     expect(taille).toBeLessThan(20 * 1024 * 1024);
     const ldd = lancer('ldd', [bin]);
     expect(ldd.stdout + ldd.stderr).toMatch(/not a dynamic executable|statically linked/);
     const v = lancer(bin, ['version', '-json']);
     expect(JSON.parse(v.stdout)).toMatchObject({ version: '1.0.0', os: 'linux', arch: 'amd64' });
-    for (const [goos, goarch] of [['linux', 'arm64'], ['windows', 'amd64'], ['darwin', 'amd64'], ['darwin', 'arm64']] as const) {
+    for (const [goos, goarch] of [
+      ['linux', 'arm64'],
+      ['windows', 'amd64'],
+      ['darwin', 'amd64'],
+      ['darwin', 'arm64'],
+    ] as const) {
       const sortie = join(d, `agent-${goos}-${goarch}`);
       construire('souverain-agent', sortie, { goos, goarch });
       expect(statSync(sortie).size).toBeLessThan(20 * 1024 * 1024);
@@ -184,12 +202,21 @@ describe('CLI-08 CLI-09 CLI-13 ENG-01 : chaîne de construction, dépendances et
     }
   }, 300_000);
 
-  it('CLI-08 : l\'unique activité périodique est bornée à une fois par heure par la validation de l\'amorçage', () => {
+  it("CLI-08 : l'unique activité périodique est bornée à une fois par heure par la validation de l'amorçage", () => {
     const e: Essais = preparerSignature();
     const f = join(e.dossier, 'amorcage.json');
-    for (const [h, ok] of [[1, true], [6, true], [168, true], [-1, false], [169, false]] as const) {
-      writeFileSync(f, JSON.stringify({ url_configuration: 'https://acces.exemple.test/c.json', intervalle_heures: h }));
-      expect(lancer(e.signer, ['valider-amorcage', '-fichier', f]).status === 0, `${h} h`).toBe(ok);
+    for (const [h, ok] of [
+      [1, true],
+      [6, true],
+      [168, true],
+      [-1, false],
+      [169, false],
+    ] as const) {
+      writeFileSync(
+        f,
+        JSON.stringify({ url_configuration: 'https://acces.exemple.test/c.json', intervalle_heures: h }),
+      );
+      expect(lancer(e.signer, ['valider-amorcage', '-fichier', f]).status === 0, `${String(h)} h`).toBe(ok);
     }
     writeFileSync(f, JSON.stringify({ url_configuration: 'https://acces.exemple.test/c.json', adresse: '0.0.0.0' }));
     expect(lancer(e.signer, ['valider-amorcage', '-fichier', f]).status).not.toBe(0);
@@ -203,14 +230,27 @@ describe('CLI-11 CLI-12 SEC-11 : signature au format cosign et outil de signatur
     e = preparerSignature();
   }, 120_000);
 
-  it('SEC-11 CLI-12 : une signature produite par le vrai cosign (sign-blob) est vérifiée par l\'outil du client ; altérée, elle est refusée', () => {
+  it("SEC-11 CLI-12 : une signature produite par le vrai cosign (sign-blob) est vérifiée par l'outil du client ; altérée, elle est refusée", () => {
     expect(existsSync(COSIGN)).toBe(true);
     const d = dossierEssai('agent-cosign');
     const env = { ...process.env, COSIGN_PASSWORD: '' };
     expect(lancer(COSIGN, ['generate-key-pair'], { cwd: d, env }).status).toBe(0);
     const fichier = join(d, 'configuration.json');
     writeFileSync(fichier, '{"version":1,"exemple":"contenu signé par cosign"}');
-    const s = lancer(COSIGN, ['sign-blob', '--key', join(d, 'cosign.key'), '--yes', '--use-signing-config=false', '--new-bundle-format=false', '--tlog-upload=false', fichier], { cwd: d, env });
+    const s = lancer(
+      COSIGN,
+      [
+        'sign-blob',
+        '--key',
+        join(d, 'cosign.key'),
+        '--yes',
+        '--use-signing-config=false',
+        '--new-bundle-format=false',
+        '--tlog-upload=false',
+        fichier,
+      ],
+      { cwd: d, env },
+    );
     expect(s.status, s.stderr).toBe(0);
     writeFileSync(`${fichier}.sig`, s.stdout);
     const ok = lancer(e.signer, ['verifier', '-fichier', fichier, '-cles', join(d, 'cosign.pub')]);
@@ -224,7 +264,7 @@ describe('CLI-11 CLI-12 SEC-11 : signature au format cosign et outil de signatur
     expect(lancer(e.signer, ['verifier', '-fichier', fichier, '-cles', join(d2, 'cosign.pub')]).status).not.toBe(0);
   }, 120_000);
 
-  it('CLI-12 : l\'outil refuse de signer une configuration invalide et la double signature vérifie avec chaque clé (rotation)', () => {
+  it("CLI-12 : l'outil refuse de signer une configuration invalide et la double signature vérifie avec chaque clé (rotation)", () => {
     const faux = join(e.dossier, 'faux.json');
     writeFileSync(faux, '{"version":1}');
     expect(lancer(e.signer, ['valider-configuration', '-fichier', faux]).status).not.toBe(0);

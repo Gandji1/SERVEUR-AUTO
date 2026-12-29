@@ -70,7 +70,7 @@ describe('CLI-08 CLI-09 CLI-10 INV-03 CLI-14 : paquet deb', () => {
     }
     const taille = Number(/Installed-Size: (\d+)/.exec(lancer('dpkg-deb', ['-I', deb()]).stdout)?.[1]);
     // eslint-disable-next-line no-console -- mesure réelle consignée (ENG-07)
-    console.log(`CLI-08 : taille installée du paquet deb = ${taille} Kio`);
+    console.log(`CLI-08 : taille installée du paquet deb = ${String(taille)} Kio`);
     expect(taille * 1024).toBeLessThan(20 * MO);
   });
 
@@ -91,20 +91,27 @@ describe('CLI-08 CLI-09 CLI-10 INV-03 CLI-14 : paquet deb', () => {
     lancer('dpkg-deb', ['-e', deb(), d]);
     for (const s of ['postinst', 'prerm', 'postrm']) {
       const t = sansMessages(readFileSync(join(d, s), 'utf8'));
-      expect(t, s).not.toMatch(/souverain-agent\s+activer|update-ca-certificates|systemctl\s+(enable|start)|resolvectl|useradd|adduser/);
+      expect(t, s).not.toMatch(
+        /souverain-agent\s+activer|update-ca-certificates|systemctl\s+(enable|start)|resolvectl|useradd|adduser/,
+      );
       expect(lancer('sh', ['-n', join(d, s)]).status, s).toBe(0);
     }
     expect(readFileSync(join(d, 'prerm'), 'utf8')).toMatch(/desinstaller -oui/);
     expect(readFileSync(join(d, 'prerm'), 'utf8')).toMatch(/set -e/);
   });
 
-  it('CLI-14 CLI-08 : l\'unité systemd n\'a aucun privilège hors le port 53 et plafonne la mémoire', () => {
+  it("CLI-14 CLI-08 : l'unité systemd n'a aucun privilège hors le port 53 et plafonne la mémoire", () => {
     const d = dossierEssai('agent-deb-unit');
     lancer('dpkg-deb', ['-x', deb(), d]);
     const u = readFileSync(join(d, 'usr/lib/systemd/system/souverain-agent.service'), 'utf8');
     for (const l of [
-      'DynamicUser=yes', 'NoNewPrivileges=yes', 'CapabilityBoundingSet=CAP_NET_BIND_SERVICE', 'AmbientCapabilities=CAP_NET_BIND_SERVICE',
-      'ProtectSystem=strict', 'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX', 'MemoryMax=64M',
+      'DynamicUser=yes',
+      'NoNewPrivileges=yes',
+      'CapabilityBoundingSet=CAP_NET_BIND_SERVICE',
+      'AmbientCapabilities=CAP_NET_BIND_SERVICE',
+      'ProtectSystem=strict',
+      'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX',
+      'MemoryMax=64M',
     ]) {
       expect(u, l).toContain(l);
     }
@@ -115,20 +122,40 @@ describe('CLI-08 CLI-09 CLI-10 INV-03 CLI-14 : paquet deb', () => {
     expect(u).not.toMatch(/WantedBy=.*graphical/);
   });
 
-  it('CLI-12 CLI-11 : la configuration et les clés embarquées se vérifient ; l\'exécutable embarqué les lit sans réseau', () => {
+  it("CLI-12 CLI-11 : la configuration et les clés embarquées se vérifient ; l'exécutable embarqué les lit sans réseau", () => {
     const d = dossierEssai('agent-deb-conf');
     lancer('dpkg-deb', ['-x', deb(), d]);
     const c = join(d, 'etc/souverain-agent');
-    const v = lancer(e.signer, ['verifier', '-fichier', join(c, 'configuration-initiale.json'), '-cles', join(c, 'cles-configuration.pem')]);
+    const v = lancer(e.signer, [
+      'verifier',
+      '-fichier',
+      join(c, 'configuration-initiale.json'),
+      '-cles',
+      join(c, 'cles-configuration.pem'),
+    ]);
     expect(v.status, v.stderr).toBe(0);
     expect(JSON.parse(readFileSync(join(c, 'amorcage.json'), 'utf8'))).toMatchObject({
       url_configuration: 'https://acces.exemple.test/configuration.json',
       mise_a_jour_automatique: true,
       intervalle_heures: 6,
     });
-    const st = lancer(join(d, 'usr/lib/souverain-agent/souverain-agent'), ['statut', '-json', '-conf', c, '-donnees', join(d, 'donnees'), '-journal', join(d, 'journal.json')]);
+    const st = lancer(join(d, 'usr/lib/souverain-agent/souverain-agent'), [
+      'statut',
+      '-json',
+      '-conf',
+      c,
+      '-donnees',
+      join(d, 'donnees'),
+      '-journal',
+      join(d, 'journal.json'),
+    ]);
     expect(st.status, st.stderr).toBe(0);
-    expect(JSON.parse(st.stdout)).toMatchObject({ version: '1.0.0', active: false, serie_configuration: 1, extensions: ['bni', 'afriq', 'zeta', 'souverain'] });
+    expect(JSON.parse(st.stdout)).toMatchObject({
+      version: '1.0.0',
+      active: false,
+      serie_configuration: 1,
+      extensions: ['bni', 'afriq', 'zeta', 'souverain'],
+    });
   });
 
   it('ENG-01 : la construction est reproductible (même contenu, même empreinte)', () => {
@@ -151,12 +178,14 @@ describe('CLI-08 CLI-09 CLI-10 INV-03 : paquet rpm', () => {
     for (const ligne of l.trim().split('\n')) expect(ligne, ligne).toMatch(/ root +root /);
     const taille = Number(lancer('rpm', ['-qp', '--queryformat', '%{SIZE}', rpm()]).stdout);
     // eslint-disable-next-line no-console -- mesure réelle consignée (ENG-07)
-    console.log(`CLI-08 : taille installée du paquet rpm = ${taille} octets`);
+    console.log(`CLI-08 : taille installée du paquet rpm = ${String(taille)} octets`);
     expect(taille).toBeLessThan(20 * MO);
   });
-  it('INV-03 CLI-10 : aucun scriptlet n\'active ; le retrait définitif rétablit l\'état antérieur', () => {
+  it("INV-03 CLI-10 : aucun scriptlet n'active ; le retrait définitif rétablit l'état antérieur", () => {
     const s = sansMessages(lancer('rpm', ['-qp', '--scripts', rpm()]).stdout);
-    expect(s).not.toMatch(/souverain-agent\s+activer|update-ca-certificates|systemctl\s+(enable|start)|resolvectl|useradd/);
+    expect(s).not.toMatch(
+      /souverain-agent\s+activer|update-ca-certificates|systemctl\s+(enable|start)|resolvectl|useradd/,
+    );
     expect(s).toMatch(/\[ "\$1" -eq 0 \]; then \/usr\/lib\/souverain-agent\/souverain-agent desinstaller -oui/);
   });
 });
@@ -174,64 +203,103 @@ describe('CLI-08 CLI-09 CLI-10 INV-03 : paquet msi', () => {
     expect(raccourcis.map((l) => l.split('\t')[0]).sort()).toEqual(['Activer', 'Desactiver']);
     expect(raccourcis.every((l) => l.includes('souverain-agent.exe'))).toBe(true);
   });
-  it('CLI-10 INV-03 : le retrait rétablit l\'état antérieur AVANT de retirer les fichiers ; l\'installation n\'active rien', () => {
+  it("CLI-10 INV-03 : le retrait rétablit l'état antérieur AVANT de retirer les fichiers ; l'installation n'active rien", () => {
     const a = table('CustomAction').trim().split('\n').slice(3);
     expect(a).toHaveLength(1);
     expect(a[0]).toMatch(/^Retablir\t3090\tAgentExe\tdesinstaller -oui/);
     const seq = Object.fromEntries(
-      table('InstallExecuteSequence').trim().split('\n').slice(3).map((l) => {
-        const [nom, , n] = l.split('\t');
-        return [nom ?? '', Number(n)];
-      }),
+      table('InstallExecuteSequence')
+        .trim()
+        .split('\n')
+        .slice(3)
+        .map((l) => {
+          const [nom, , n] = l.split('\t');
+          return [nom ?? '', Number(n)];
+        }),
     );
     expect(seq['Retablir']).toBeGreaterThan(seq['InstallInitialize'] ?? Infinity);
     expect(seq['Retablir']).toBeLessThan(seq['RemoveFiles'] ?? 0);
     expect(table('InstallExecuteSequence')).not.toMatch(/activer/);
   });
   it('CLI-08 : fichiers attendus et taille mesurée ≤ 20 Mo', () => {
-    const f = table('File').trim().split('\n').slice(3).map((l) => l.split('\t'));
-    expect(f.map((x) => x[2]).sort()).toEqual(['amorcage.json', 'cles-configuration.pem', 'configuration-initiale.json', 'configuration-initiale.json.sig', 'souverain-agent.exe']);
+    const f = table('File')
+      .trim()
+      .split('\n')
+      .slice(3)
+      .map((l) => l.split('\t'));
+    expect(f.map((x) => x[2]).sort()).toEqual([
+      'amorcage.json',
+      'cles-configuration.pem',
+      'configuration-initiale.json',
+      'configuration-initiale.json.sig',
+      'souverain-agent.exe',
+    ]);
     const total = f.reduce((s, x) => s + Number(x[3]), 0);
     // eslint-disable-next-line no-console -- mesure réelle consignée (ENG-07)
-    console.log(`CLI-08 : taille installée du paquet msi = ${total} octets`);
+    console.log(`CLI-08 : taille installée du paquet msi = ${String(total)} octets`);
     expect(total).toBeLessThan(20 * MO);
     expect(readFileSync(msi()).subarray(0, 8).toString('hex')).toBe('d0cf11e0a1b11ae1'); // conteneur OLE des .msi
   });
 });
 
-describe('CLI-08 CLI-09 CLI-10 INV-03 : paquet pkg (contenu ; pkgbuild requis pour l\'empaqueter)', () => {
-  it('CLI-09 INV-03 : démons système sans icône, rien n\'est activé à l\'installation, script de retrait présent', () => {
+describe("CLI-08 CLI-09 CLI-10 INV-03 : paquet pkg (contenu ; pkgbuild requis pour l'empaqueter)", () => {
+  it("CLI-09 INV-03 : démons système sans icône, rien n'est activé à l'installation, script de retrait présent", () => {
     for (const arch of ['amd64', 'arm64']) {
       const r = join(sortie, `pkg-${arch}`, 'racine');
-      expect(ls(join(r, 'Library/LaunchDaemons')).sort()).toEqual(['net.souverain.agent.lo.plist', 'net.souverain.agent.plist']);
+      expect(ls(join(r, 'Library/LaunchDaemons')).sort()).toEqual([
+        'net.souverain.agent.lo.plist',
+        'net.souverain.agent.plist',
+      ]);
       expect(existsSync(join(r, 'Library/LaunchAgents'))).toBe(false); // un LaunchAgent pourrait porter une icône de barre de menus
       const bin = readFileSync(join(r, 'usr/local/lib/souverain-agent/souverain-agent'));
       expect(bin.subarray(0, 4).toString('hex')).toBe('cffaedfe'); // Mach-O 64 bits
       const post = readFileSync(join(sortie, `pkg-${arch}`, 'scripts/postinstall'), 'utf8');
       expect(post).not.toMatch(/launchctl|security |ifconfig|resolver/);
-      expect(readFileSync(join(r, 'usr/local/lib/souverain-agent/desinstaller.sh'), 'utf8')).toMatch(/desinstaller -oui/);
+      expect(readFileSync(join(r, 'usr/local/lib/souverain-agent/desinstaller.sh'), 'utf8')).toMatch(
+        /desinstaller -oui/,
+      );
       expect(lancer('sh', ['-n', join(r, 'usr/local/lib/souverain-agent/desinstaller.sh')]).status).toBe(0);
-      const am = JSON.parse(readFileSync(join(r, 'usr/local/etc/souverain-agent/amorcage.json'), 'utf8')) as Record<string, unknown>;
+      const am = JSON.parse(readFileSync(join(r, 'usr/local/etc/souverain-agent/amorcage.json'), 'utf8')) as Record<
+        string,
+        unknown
+      >;
       expect(am['port']).toBe(5453); // port non privilégié : l'agent ne tourne jamais en administrateur (CLI-14)
     }
-    const plist = lancer('python3', ['-I', '-c', 'import plistlib,sys;d=plistlib.load(open(sys.argv[1],"rb"));print(d["UserName"],d["Label"])', join(sortie, 'pkg-amd64/racine/Library/LaunchDaemons/net.souverain.agent.plist')]);
+    const plist = lancer('python3', [
+      '-I',
+      '-c',
+      'import plistlib,sys;d=plistlib.load(open(sys.argv[1],"rb"));print(d["UserName"],d["Label"])',
+      join(sortie, 'pkg-amd64/racine/Library/LaunchDaemons/net.souverain.agent.plist'),
+    ]);
     expect(plist.stdout.trim()).toBe('nobody net.souverain.agent');
   });
-  it('CLI-08 : l\'empaquetage .pkg n\'est pas fait ici faute de pkgbuild (macOS) : dit, jamais simulé', () => {
+  it("CLI-08 : l'empaquetage .pkg n'est pas fait ici faute de pkgbuild (macOS) : dit, jamais simulé", () => {
     const pkgbuild = lancer('sh', ['-c', 'command -v pkgbuild']).status === 0;
     const pkgs = ls(sortie).filter((f) => f.endsWith('.pkg'));
     expect(pkgs.length > 0).toBe(pkgbuild);
   });
 });
 
-describe('CLI-11 CLI-12 : l\'empaquetage refuse ce qu\'il ne peut pas prouver', () => {
+describe("CLI-11 CLI-12 : l'empaquetage refuse ce qu'il ne peut pas prouver", () => {
   const essai = (modif: (a: string[]) => string[], conf2 = conf, cles?: string): ReturnType<typeof lancer> => {
     const d = dossierEssai('agent-refus');
     mkdirSync(d, { recursive: true });
     const args = modif([
-      join(MODULE, 'paquets/construire.sh'), '--cible', 'deb', '--version', '1.0.0', '--sortie', d,
-      '--cles', cles ?? e.clePublique, '--configuration', conf2.fichier, '--signature', conf2.signature,
-      '--url-configuration', 'https://acces.exemple.test/configuration.json',
+      join(MODULE, 'paquets/construire.sh'),
+      '--cible',
+      'deb',
+      '--version',
+      '1.0.0',
+      '--sortie',
+      d,
+      '--cles',
+      cles ?? e.clePublique,
+      '--configuration',
+      conf2.fichier,
+      '--signature',
+      conf2.signature,
+      '--url-configuration',
+      'https://acces.exemple.test/configuration.json',
     ]);
     const r = lancer('bash', args, { env: { ...process.env, GOTOOLCHAIN: 'local' } });
     expect(ls(d).filter((f) => f.endsWith('.deb'))).toHaveLength(r.status === 0 ? 1 : 0);
