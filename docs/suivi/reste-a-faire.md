@@ -1,5 +1,7 @@
 # Ce qui reste à faire — recensement par exigence (état au 2026-12-29)
 
+> **PRIORITÉS P0 du MOA (2026-12-29)** : voir `docs/suivi/priorites-p0.md` (administration configurable et évolution du code sans arrêter les sites ; pont de courriel dans les deux sens). Elles passent avant tout le reste de ce recensement.
+
 Analyse en lecture seule du dépôt (branche `ccr-5fc13b2f-msja0i` au commit `be19c11`, fusion de T5-01) rédigée par l’agent h37. Rien n’a été exécuté pour l’écrire,
 sauf `python3 tools/trace.py` et des recherches dans le dépôt : tout ce qui n’est pas lisible dans un fichier cité est « non vérifié ».
 Aucune case « Approuvé par », « Validé par » ou « Ratifiée par » n’est remplie. Ce document n’est pas une preuve : les preuves sont les essais exécutés et les relevés signés.
