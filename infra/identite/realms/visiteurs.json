@@ -1,0 +1,262 @@
+{
+  "realm": "visiteurs",
+  "enabled": true,
+  "sslRequired": "all",
+  "_commentaire": "T5-02 (SVC-02, SVC-03, E-31, E-32, ADR-27, ADR-50) : realm des visiteurs (« compte souverain »). Second facteur FACULTATIF (SVC-03). Aucun secret ici : le secret du client d'administration est créé par Keycloak à l'import et posé par l'installateur. Non vérifié contre Keycloak (quay.io bloqué) : voir docs/exploitation/identite-visiteurs.md.",
+  "registrationAllowed": true,
+  "registrationEmailAsUsername": false,
+  "verifyEmail": true,
+  "resetPasswordAllowed": true,
+  "rememberMe": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "editUsernameAllowed": false,
+  "bruteForceProtected": false,
+  "accessTokenLifespan": 300,
+  "accessCodeLifespan": 60,
+  "accessCodeLifespanLogin": 1800,
+  "accessCodeLifespanUserAction": 300,
+  "actionTokenGeneratedByUserLifespan": 1800,
+  "actionTokenGeneratedByAdminLifespan": 1800,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 43200,
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 0,
+  "passwordPolicy": "hashAlgorithm(argon2) and length(12) and notUsername and notEmail and passwordHistory(5)",
+  "otpPolicyType": "totp",
+  "otpPolicyAlgorithm": "HmacSHA1",
+  "otpPolicyDigits": 6,
+  "otpPolicyPeriod": 30,
+  "webAuthnPolicyUserVerificationRequirement": "preferred",
+  "browserFlow": "souverain-visiteurs-navigateur",
+  "directGrantFlow": "souverain-refus-direct",
+  "resetCredentialsFlow": "reset credentials",
+  "requiredActions": [
+    {
+      "alias": "CONFIGURE_TOTP",
+      "name": "Configure OTP",
+      "providerId": "CONFIGURE_TOTP",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 10
+    },
+    {
+      "alias": "webauthn-register",
+      "name": "Webauthn Register",
+      "providerId": "webauthn-register",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 20
+    },
+    {
+      "alias": "CONFIGURE_RECOVERY_AUTHN_CODES",
+      "name": "Recovery Authentication Codes",
+      "providerId": "CONFIGURE_RECOVERY_AUTHN_CODES",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 30
+    },
+    {
+      "alias": "VERIFY_EMAIL",
+      "name": "Verify Email",
+      "providerId": "VERIFY_EMAIL",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 40
+    },
+    {
+      "alias": "delete_account",
+      "name": "Delete Account",
+      "providerId": "delete_account",
+      "enabled": false,
+      "defaultAction": false,
+      "priority": 50
+    }
+  ],
+  "authenticationFlows": [
+    {
+      "alias": "souverain-visiteurs-navigateur",
+      "description": "SVC-02, SVC-03, E-32 : identifiant et mot de passe temporisés ; second facteur seulement si le visiteur en a configuré un (facultatif)",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "souverain-formulaire-temporise",
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        },
+        {
+          "flowAlias": "souverain-visiteurs-second-facteur",
+          "requirement": "CONDITIONAL",
+          "priority": 20,
+          "authenticatorFlow": true,
+          "userSetupAllowed": false
+        }
+      ]
+    },
+    {
+      "alias": "souverain-visiteurs-second-facteur",
+      "description": "Second facteur facultatif : exigé dès qu'un facteur est configuré",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "conditional-user-configured",
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        },
+        {
+          "flowAlias": "souverain-visiteurs-facteurs",
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "authenticatorFlow": true,
+          "userSetupAllowed": false
+        }
+      ]
+    },
+    {
+      "alias": "souverain-visiteurs-facteurs",
+      "description": "Clé de sécurité, code à usage unique (TOTP) ou code de secours (ADM-03)",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "webauthn-authenticator",
+          "requirement": "ALTERNATIVE",
+          "priority": 10,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "auth-otp-form",
+          "requirement": "ALTERNATIVE",
+          "priority": 20,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "auth-recovery-authn-code-form",
+          "requirement": "ALTERNATIVE",
+          "priority": 30,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        }
+      ]
+    },
+    {
+      "alias": "souverain-refus-direct",
+      "description": "Aucun mot de passe direct (grant password) sur le realm, quel que soit le client",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "deny-access-authenticator",
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        }
+      ]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "souverain-compte",
+      "description": "Console « mon compte souverain » (export, suppression) : client public, code + PKCE S256",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "authorizationServicesEnabled": false,
+      "bearerOnly": false,
+      "consentRequired": false,
+      "fullScopeAllowed": false,
+      "redirectUris": ["https://compte.${DOMAINE_PLATEFORME}/api/v1/compte-souverain/retour"],
+      "webOrigins": [],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "https://compte.${DOMAINE_PLATEFORME}/",
+        "oauth2.device.authorization.grant.enabled": "false",
+        "access.token.lifespan": "300"
+      },
+      "defaultClientScopes": ["basic"],
+      "optionalClientScopes": []
+    },
+    {
+      "clientId": "souverain-admin-visiteurs",
+      "description": "T5-02 : administration du realm par l'API (clients des applications, export et suppression de compte) ; compte de service, secret généré par Keycloak",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "attributes": {},
+      "defaultClientScopes": [],
+      "optionalClientScopes": [],
+      "fullScopeAllowed": false
+    },
+    {
+      "clientId": "account",
+      "enabled": false
+    },
+    {
+      "clientId": "account-console",
+      "enabled": false
+    },
+    {
+      "clientId": "security-admin-console",
+      "enabled": false
+    },
+    {
+      "clientId": "admin-cli",
+      "enabled": false
+    },
+    {
+      "clientId": "broker",
+      "enabled": false
+    }
+  ],
+  "users": [
+    {
+      "username": "service-account-souverain-admin-visiteurs",
+      "enabled": true,
+      "serviceAccountClientId": "souverain-admin-visiteurs",
+      "clientRoles": {
+        "realm-management": ["manage-users", "view-users", "manage-clients", "view-clients"]
+      }
+    }
+  ],
+  "clientScopeMappings": {
+    "realm-management": [
+      {
+        "client": "souverain-admin-visiteurs",
+        "roles": ["manage-users", "view-users", "manage-clients", "view-clients"]
+      }
+    ]
+  },
+  "eventsEnabled": true,
+  "eventsExpiration": 2592000,
+  "enabledEventTypes": [
+    "LOGIN",
+    "LOGIN_ERROR",
+    "LOGOUT",
+    "CODE_TO_TOKEN_ERROR",
+    "UPDATE_CREDENTIAL",
+    "REMOVE_CREDENTIAL",
+    "DELETE_ACCOUNT"
+  ],
+  "adminEventsEnabled": true,
+  "adminEventsDetailsEnabled": false
+}

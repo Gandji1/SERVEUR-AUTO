@@ -121,6 +121,7 @@ import { creerControleurSitesStatiques } from './sites-statiques.js';
 import { creerControleurAcces } from './acces.js';
 import { creerControleurHorsConnexion } from './hors-connexion.js';
 import { creerControleurDomaines } from './domaines.js';
+import { creerControleurIdentiteVisiteurs } from './identite-visiteurs.js';
 import { creerControleurServicesTransverses } from './services-transverses.js';
 import { creerControleurFacturation } from './facturation.js';
 import { entetesVersion } from './versions.js';
@@ -2552,6 +2553,7 @@ const CONTROLEURS = [
   creerControleurAcces({ CONFIG }),
   creerControleurServicesTransverses({ CONFIG }),
   creerControleurHorsConnexion({ CONFIG, Exige, contexteDe }),
+  creerControleurIdentiteVisiteurs({ CONFIG, Exige, contexteDe, idempotent, envoyer, identifiant }),
   ControleurSauvegardes,
   ControleurDerogations,
   ControleurDomaines,
