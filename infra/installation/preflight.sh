@@ -38,7 +38,7 @@ done
 ROLES_DEMANDES=${ROLES_DEMANDES//,/ }
 for r in $ROLES_DEMANDES; do
   case "$r" in
-    socle | dhcp | registre-images | serveur-controle | noeud-travail | dns | passerelle | identite | stockage-blocs | stockage-objets | bases-postgres | bases-mariadb | admission | plateforme | pki | site-sauvegarde | gvisor | falco | antivirus | proxy-sortie | supervision) ;;
+    socle | dhcp | registre-images | serveur-controle | noeud-travail | dns | passerelle | identite | stockage-blocs | stockage-objets | bases-postgres | bases-mariadb | admission | plateforme | pki | site-sauvegarde | gvisor | falco | antivirus | constructeur | proxy-sortie | supervision) ;;
     *) echo "rôle inconnu : $r" >&2; exit "$E_USAGE" ;;
   esac
 done
@@ -54,7 +54,7 @@ if [ -n "$INVENTAIRE" ]; then
   charger_inventaire "$INVENTAIRE" "$MACHINE"
   [ -n "$ROLES_DEMANDES" ] || ROLES_DEMANDES=$INV_ROLES
 fi
-[ -n "$ROLES_DEMANDES" ] || ROLES_DEMANDES="socle dhcp registre-images pki site-sauvegarde serveur-controle noeud-travail gvisor falco dns passerelle identite stockage-blocs stockage-objets bases-postgres bases-mariadb admission antivirus plateforme proxy-sortie supervision"
+[ -n "$ROLES_DEMANDES" ] || ROLES_DEMANDES="socle dhcp registre-images pki site-sauvegarde serveur-controle noeud-travail gvisor falco dns passerelle identite stockage-blocs stockage-objets bases-postgres bases-mariadb admission antivirus constructeur plateforme proxy-sortie supervision"
 
 # --- Seuils ------------------------------------------------------------------------------------------------------
 seuil_coeurs=0

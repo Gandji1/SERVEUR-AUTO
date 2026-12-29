@@ -314,3 +314,9 @@ adr = ADR-03
 version = v0.1.0
 source = github.com/mholt/caddy-ratelimit (PKI-08 : module ajouté à Caddy, point de décision du MOA)
 empreinte = h1:73lOvdSLSoBGPT5l61nrTzh9liax+IDfXeQDtfzNcZ4=
+
+[buildkit]
+adr = ADR-55
+version = v0.23.2-rootless
+image = docker.io/moby/buildkit
+empreinte = sha256:cab936745de5d673465948f1e93ff4d6e372bbe33f218afd3314eba45a6f85a9

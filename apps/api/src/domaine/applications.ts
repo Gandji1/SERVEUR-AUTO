@@ -372,6 +372,12 @@ export interface DemandeMiseAJour {
   readonly source: unknown;
   /** Migration de base : étape explicite, précédée d'une sauvegarde ; doit rester compatible avec la version antérieure. */
   readonly migration?: { readonly id: string; readonly compatiblePrecedente: boolean };
+  /**
+   * APP-06 : « restauration » autorise une migration NON compatible avec la version antérieure, parce que le retour arrière
+   * remet alors la base à la sauvegarde faite juste avant (paire code + base). RISQUE (INV-04) : les écritures faites depuis
+   * la sauvegarde sont perdues ; décision du MOA à signer. Sans cette option, l'expansion/contraction reste exigée.
+   */
+  readonly retourBase?: 'restauration';
 }
 
 export async function demanderMiseAJour(
@@ -408,7 +414,8 @@ export async function demanderMiseAJour(
   }
   if (
     d.migration !== undefined &&
-    (!/^[A-Za-z0-9._-]{1,200}$/.test(d.migration.id) || !d.migration.compatiblePrecedente)
+    (!/^[A-Za-z0-9._-]{1,200}$/.test(d.migration.id) ||
+      (!d.migration.compatiblePrecedente && d.retourBase !== 'restauration'))
   )
     throw new ErreurMetier(
       'MIGRATION_INCOMPATIBLE',
@@ -895,14 +902,15 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
             [app.id, numero],
           )
         ).rows[0];
-        if (
-          mig?.compatiblePrecedente === false &&
-          jouee?.migration_jouee !== null &&
-          jouee?.migration_jouee !== undefined &&
-          jouee.sauvegarde_id !== null &&
-          m.donnees?.restaurer !== undefined
-        )
+        if (mig?.compatiblePrecedente === false && jouee !== undefined && jouee.migration_jouee !== null) {
+          if (jouee.sauvegarde_id === null || m.donnees?.restaurer === undefined)
+            throw new ErreurMetier(
+              'ROLLBACK_BASE_UNAVAILABLE',
+              500,
+              'APP-06 : le code précédent est remis, mais la base ne peut pas revenir à la sauvegarde (service absent) : intervention de l’opérateur',
+            );
           await m.donnees.restaurer(app.identifiant_technique, jouee.sauvegarde_id);
+        }
       } catch (e) {
         await transaction(m.pool, (t) => changerEtatApplication(t, x, app.id, 'echouer'));
         throw e;

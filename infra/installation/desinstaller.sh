@@ -113,7 +113,7 @@ desinstaller_role() {
         if [ "$SIMULER" = 1 ]; then journal SIMULER "supprimerait le volume souverain-clamav (signatures)"; else "$(moteur_conteneurs)" volume rm souverain-clamav >/dev/null 2>&1 || true; fi
         d=""
         ;;
-      stockage-blocs | stockage-objets | bases-postgres | bases-mariadb | admission | proxy-sortie)
+      stockage-blocs | stockage-objets | bases-postgres | bases-mariadb | admission | proxy-sortie | constructeur)
         "purge_${r//-/_}"
         d=grappe
         ;;
@@ -124,7 +124,7 @@ desinstaller_role() {
     else rm -rf "$(chemin "$d")"; journal INFO "données $d purgées"; conserve="secrets et paquets conservés, données purgées"; fi
   fi
   case "$r" in
-    stockage-blocs | stockage-objets | bases-postgres | bases-mariadb | admission | proxy-sortie)
+    stockage-blocs | stockage-objets | bases-postgres | bases-mariadb | admission | proxy-sortie | constructeur)
       [ "$PURGER" = 1 ] || donnees_refuser_sans_purge "$r"
       ;;
   esac
