@@ -1,0 +1,35 @@
+# Panneau d'administration : fichiers statiques et relais de /api vers le plan de contrôle. HTTP clair dans la
+# grappe : le TLS est celui de la passerelle (ou du réseau de gestion) ; aucun certificat ni secret ici.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:8080 {
+	root * /srv
+	encode zstd gzip
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options DENY
+		-Server
+	}
+	# Sonde de disponibilité du pod : ne touche pas l'API.
+	respond /sante 200
+	handle /api/* {
+		reverse_proxy {$SOUVERAIN_API_AMONT} {
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 60s
+			}
+		}
+	}
+	handle {
+		# Application monopage : une route inconnue du navigateur retombe sur index.html ; les ressources, non.
+		header /assets/* Cache-Control "public, max-age=31536000, immutable"
+		header / Cache-Control no-cache
+		try_files {path} /index.html
+		file_server
+	}
+}
