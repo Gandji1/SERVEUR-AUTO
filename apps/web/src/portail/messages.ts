@@ -46,4 +46,35 @@ export const frDepot = {
   'depot.paire': 'Paire en service',
   'depot.paire.valeur': 'n° {numero} · code {code} · schéma {schema}',
   'depot.paire.aucune': 'Aucune paire (code, base) en service pour cette application.',
+  // APP-17, CLI-30 : choix « hors connexion Internet » au déploiement.
+  'hc.titre': 'Utilisation hors connexion Internet',
+  'hc.interrupteur': 'Le site peut s’ouvrir sans Internet',
+  'hc.explication':
+    'Option désactivée par défaut. Activée : après une première visite en ligne, le site s’ouvre sans Internet, car ses pages sont conservées sur l’appareil du visiteur. Les pages privées ou réservées à un compte ne sont jamais conservées.',
+  'hc.niveau': 'Niveau',
+  'hc.mode.desactive': 'Désactivé',
+  'hc.mode.lecture': 'Lecture seule',
+  'hc.mode.lecture_ecriture_differee': 'Lecture et écritures différées',
+  'hc.mode.ilot_local': 'Îlot local (non livré)',
+  'hc.mode.desactive.aide': 'Le site demande toujours Internet : rien n’est conservé sur l’appareil.',
+  'hc.mode.lecture.aide': 'Les pages se consultent sans Internet ; rien ne s’écrit sans Internet.',
+  'hc.mode.lecture_ecriture_differee.aide':
+    'Les pages se consultent sans Internet ; les saisies sont gardées puis envoyées au retour du réseau, sans doublon.',
+  'hc.mode.ilot_local.aide': 'Non livré : l’îlot local n’existe pas encore.',
+  'hc.routes':
+    'Pages disponibles hors connexion, une par ligne (par exemple /catalogue ou /produit/*). Vide : tout le site, pour un site statique.',
+  'hc.quota': 'Espace maximal sur l’appareil, en Mo (100 par défaut)',
+  'hc.console.titre': 'Hors connexion Internet d’une application',
+  'hc.console.aide':
+    'Affiche et modifie le choix d’une application existante. Le changement est journalisé ; pour un site statique, les pages publiées sont mises à jour.',
+  'hc.console.application': 'Application',
+  'hc.console.choisir': 'Choisir une application',
+  'hc.console.actuel': 'Choix actuel : {mode}',
+  'hc.console.enregistrer': 'Enregistrer le choix',
+  'hc.console.confirmation':
+    'Changer le hors connexion de {nom} : {mode}. Les visiteurs sont concernés dès leur prochaine visite.',
+  'hc.console.journal': 'Hors connexion de {nom} : {mode}.',
+  'hc.console.action': 'Hors connexion',
+  'hc.console.confirmation.titre': 'Changement du hors connexion',
+  'hc.depot.journal': 'Choix hors connexion joint au déploiement : {mode}.',
 } as const;

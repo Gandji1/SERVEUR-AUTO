@@ -10,6 +10,8 @@ export function Confirmation(props: {
   readonly nom?: string;
   readonly action: string;
   readonly message?: string;
+  /** Titre de la boîte quand l'action n'est pas destructive (par défaut : « Action destructive »). */
+  readonly titre?: string;
   readonly ouvert: boolean;
   readonly surConfirmation: () => void;
   readonly surAnnulation: () => void;
@@ -28,7 +30,7 @@ export function Confirmation(props: {
   return (
     <dialog ref={boite} className="confirmation" aria-labelledby={`${id}-titre`} onCancel={props.surAnnulation}>
       <h2 id={`${id}-titre`}>
-        {t('confirmation.titre')} : {props.action}
+        {props.titre ?? t('confirmation.titre')} : {props.action}
       </h2>
       <p>{props.message ?? t('confirmation.irreversible')}</p>
       {props.nom !== undefined ? (

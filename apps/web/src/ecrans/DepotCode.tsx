@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { Alerte, Note } from '../composants/Lecture.js';
 import { Etat } from '../composants/Etat.js';
+import { HorsConnexionChoix } from '../composants/HorsConnexionChoix.js';
 import { messageErreur, type ClientApi } from '../donnees/api.js';
 import type { Application } from '../donnees/types-api.js';
-import { t, tSi } from '../messages.js';
+import { CHOIX_DEFAUT, depuisApi, versCorps, type ChoixApi, type ChoixSaisi } from '../donnees/hors-connexion.js';
+import { t, tSi, type Cle } from '../messages.js';
 import { envoyer, ErreurEnvoi, type DepotVue, type Progres } from '../portail/envoi.js';
 import { ErreurPaquet, preparerPaquet, type PaquetPret } from '../portail/paquet.js';
 
@@ -34,6 +36,7 @@ export function DepotCode(props: {
   const [paire, setPaire] = useState<PaireVue | null | undefined>();
   const [echec, setEchec] = useState<string | undefined>();
   const [occupe, setOccupe] = useState(false);
+  const [hc, setHc] = useState<ChoixSaisi>(CHOIX_DEFAUT);
   const arret = useRef<AbortController | undefined>(undefined);
   const dossier = useRef<HTMLInputElement>(null);
 
@@ -41,6 +44,17 @@ export function DepotCode(props: {
     // `webkitdirectory` n'est pas dans les types React : attribut posé à la main.
     dossier.current?.setAttribute('webkitdirectory', '');
   }, [nature]);
+  useEffect(() => {
+    // Le choix affiché est celui de l'application visée : jamais un défaut qui écraserait le choix déjà fait.
+    setHc(CHOIX_DEFAUT);
+    if (appId === '') return;
+    api.lire<ChoixApi>(`/applications/${appId}/hors-connexion`).then(
+      (c) => {
+        setHc(depuisApi(c));
+      },
+      () => undefined,
+    );
+  }, [api, appId]);
   useEffect(() => {
     setPaire(undefined);
     if (appId === '') return;
@@ -115,8 +129,13 @@ export function DepotCode(props: {
   const deployer = (): Promise<void> =>
     executer(async () => {
       if (depot === undefined || appId === '') return;
-      await api.ecrire(`/depots-sources/${depot.id}/actions/deployer`, { applicationId: appId });
+      // Le choix « hors connexion » affiché est joint au déploiement : il prime sur souverain.yaml.
+      await api.ecrire(`/depots-sources/${depot.id}/actions/deployer`, {
+        applicationId: appId,
+        horsConnexion: versCorps(hc),
+      });
       surJournal(t('depot.deploiement.demande'));
+      surJournal(t('hc.depot.journal', { mode: t(`hc.mode.${hc.mode}` as Cle) }));
     });
 
   const appliquerBase = (): Promise<void> =>
@@ -237,6 +256,7 @@ export function DepotCode(props: {
           </button>
         ) : null}
       </p>
+      {nature === 'code' ? <HorsConnexionChoix valeur={hc} surChangement={setHc} desactive={occupe} /> : null}
       <p className="discret">{t('depot.reprise')}</p>
       {depot !== undefined ? (
         <p>
