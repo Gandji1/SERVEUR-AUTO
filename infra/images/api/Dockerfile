@@ -30,8 +30,8 @@ COPY apps/api/package.json apps/api/
 COPY apps/web/package.json apps/web/
 RUN --mount=type=secret,id=ca,required=false \
     if [ -s /run/secrets/ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/ca; fi; \
-    npm ci --omit=dev --ignore-scripts --no-audit --no-fund --workspace apps/api --include-workspace-root=false \
- && npm cache clean --force
+    npm ci --omit=dev --ignore-scripts --no-audit --no-fund --logs-max=0 --workspace apps/api --include-workspace-root=false \
+ && rm -rf /root/.npm /tmp/*
 COPY --from=construction /app/contracts contracts
 COPY --from=construction /app/apps/api/dist apps/api/dist
 COPY apps/api/migrations apps/api/migrations
