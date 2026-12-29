@@ -650,6 +650,28 @@ describe('ADM-01 — matrice rôles × routes de la plateforme, éprouvée contr
     'POST /api/v1/services': 'region.gerer',
     'POST /api/v1/services/:code/tests': 'region.gerer',
     'POST /api/v1/services/:code/actions/:action': 'region.gerer',
+    // FIN-01 à FIN-06 (T5-06, T5-07) : facturation, avoirs, paiements, relances, export, modèle de coûts.
+    'GET /api/v1/billing/invoices': 'facturation.lire',
+    'GET /api/v1/billing/invoices/:factureId': 'facturation.lire',
+    'GET /api/v1/billing/plans': 'facturation.lire',
+    'GET /api/v1/billing/reminders': 'facturation.lire',
+    'GET /api/v1/billing/settings': 'facturation.lire',
+    'POST /api/v1/billing/settings': 'facturation.gerer',
+    'POST /api/v1/billing/plans': 'facturation.gerer',
+    'GET /api/v1/billing/series': 'facturation.lire',
+    'POST /api/v1/billing/series': 'facturation.gerer',
+    'GET /api/v1/billing/series/:code/verification': 'facturation.lire',
+    'POST /api/v1/billing/invoices': 'facturation.gerer',
+    'POST /api/v1/billing/invoices/actions/emit-month': 'facturation.gerer',
+    'POST /api/v1/billing/invoices/:factureId/credit-notes': 'facturation.gerer',
+    'POST /api/v1/billing/invoices/:factureId/payments': 'facturation.gerer',
+    'POST /api/v1/billing/payments/:paiementId/actions/cancel': 'facturation.gerer',
+    'POST /api/v1/billing/reminders/actions/run': 'facturation.gerer',
+    'GET /api/v1/billing/exports/accounting': 'facturation.lire',
+    'GET /api/v1/billing/reports/profitability': 'facturation.lire',
+    'GET /api/v1/billing/cost-models': 'facturation.lire',
+    'POST /api/v1/billing/cost-models': 'facturation.gerer',
+    'POST /api/v1/billing/actual-costs': 'facturation.gerer',
   };
 
   it('ADM-01 : chaque route de plateforme est gardée par l’action attendue, et aucune route n’échappe à la liste', () => {
