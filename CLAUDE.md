@@ -1,5 +1,11 @@
 # SouverainNet — consignes
 
+## Co-développement (à lire en premier si tu es la session d'Edmond)
+Le chantier est mené à deux : un coordinateur (branche `ccr-5fc13b2f-msja0i`) et Edmond (branches `edmond/*`).
+Si tu es la session d'Edmond, ou si l'utilisateur te demande de reprendre le relais : lis `docs/suivi/reprise/CONSIGNES-EDMOND.md`
+**avant toute autre action** et exécute-les. Elles fixent l'ordre du travail, les lots qui te sont confiés, les plages de migrations,
+les fichiers à ne pas toucher et le fichier de retour. Elles ne dérogent jamais aux sources, invariants et interdits ci-dessous.
+
 ## Sources, par ordre de priorité
 1. Errata approuvés : docs/errata/ (signés par le MOA, ou « appliqué par délégation » : voir
    docs/errata/README.md ; ne jamais remplir « Approuvé par » ni « Validé par » à la place du MOA)
