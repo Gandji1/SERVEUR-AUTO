@@ -338,6 +338,16 @@ describe('CLI-05 — aucune redirection ouverte', () => {
     expect(r.corps).not.toContain('<a ');
   });
 
+  it('CLI-05, CLI-18 : un nom seulement réservé (jamais attribué, génération 0) n’obtient aucune origine N0 (404)', async () => {
+    const bni = (await b.pool.query<{ id: string }>("SELECT id FROM extensions WHERE nom = 'bni'")).rows[0]?.id ?? '';
+    await transaction(b.pool, async (c) => {
+      await reserver(c, { auteur: 'essai:acces', correlation: 'essai-reserve' }, 'seulement-reserve', bni);
+    });
+    const r = await brut(`${A}/ouvrir/seulement-reserve.bni`);
+    expect(r.statut).toBe(404);
+    expect(r.entetes['location']).toBeUndefined();
+  });
+
   it('CLI-05 : les paramètres de la requête ne changent jamais la destination (next, url, redirect, Host, X-Forwarded)', async () => {
     const r = await brut(
       `${A}/ouvrir/boutique.bni?next=https://evil.example&url=//evil.example&redirect=https://evil.example&bloque=1`,
