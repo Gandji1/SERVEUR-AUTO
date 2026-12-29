@@ -10,7 +10,7 @@ IMAGE="souverain-keycloak-local:${VERSION}"
 RACINE=$(cd "$(dirname "$0")/../.." && pwd)
 DOSSIER="$RACINE/build/keycloak-local"
 ARCHIVE="$DOSSIER/keycloak-${VERSION}.tar.gz"
-BASE="${KEYCLOAK_BASE_JAVA:-mirror.gcr.io/library/eclipse-temurin:21-jre}"
+BASE="${KEYCLOAK_BASE_JAVA:-mirror.gcr.io/library/eclipse-temurin:21-jdk}"
 mkdir -p "$DOSSIER"
 if docker image inspect "$IMAGE" >/dev/null 2>&1; then echo "$IMAGE"; exit 0; fi
 URL="https://github.com/keycloak/keycloak/releases/download/${VERSION}/keycloak-${VERSION}.tar.gz"
