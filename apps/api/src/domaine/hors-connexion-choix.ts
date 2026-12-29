@@ -14,6 +14,7 @@ import {
 } from '@souverainnet/contracts';
 import { auditer } from '../donnees/audit.js';
 import type { Client } from '../donnees/base.js';
+import { enregistrerEvenement } from '../donnees/evenements.js';
 import { ErreurMetier } from './erreurs.js';
 import type { Contexte } from './organisations.js';
 
@@ -73,9 +74,22 @@ export async function appliquerChoixApplication(
   const l = r.rows[0];
   if (l === undefined) throw new ErreurMetier('APPLICATION_NOT_FOUND', 404, 'application introuvable');
   const nouveau = manifesteAvecChoix(l.manifeste, choixBrut, contexte) as Manifeste;
-  await c.query('UPDATE applications SET manifeste = $2 WHERE id = $1', [applicationId, JSON.stringify(nouveau)]);
+  // ADM-13 : toute modification de l'application incrémente sa version et écrit son événement dans la même transaction.
+  const u = await c.query<{ version: string }>(
+    'UPDATE applications SET manifeste = $2, version = version + 1, maj_le = now() WHERE id = $1 RETURNING version',
+    [applicationId, JSON.stringify(nouveau)],
+  );
   const avant = choixDuManifeste(l.manifeste);
   const apres = choixDuManifeste(nouveau);
+  await enregistrerEvenement(c, {
+    agregatType: 'application',
+    agregatId: applicationId,
+    version: Number(u.rows[0]?.version),
+    type: 'application.hors_connexion_modifiee',
+    donnees: { avant: avant.mode, apres: apres.mode },
+    correlation: x.correlation,
+    organisationId,
+  });
   await auditer(c, {
     auteur: x.auteur,
     action: 'application.hors_connexion_modifie',
