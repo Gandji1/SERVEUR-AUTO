@@ -2070,6 +2070,71 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ServiceTransverse' }
         default: { $ref: '#/components/responses/Probleme' }
+  /applications/{applicationId}/annuaire:
+    parameters: [{ $ref: '#/components/parameters/ApplicationId' }]
+    get:
+      tags: [services]
+      operationId: consulterAnnuaireSite
+      description: SVC-01 — consentement du locataire à l'indexation de ce site dans l'annuaire, et ce qui est indexé.
+      responses:
+        '200':
+          description: Déclaration (consentement false si le site n'est pas indexé)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeclarationAnnuaireSite' }
+        default: { $ref: '#/components/responses/Probleme' }
+    post:
+      tags: [services]
+      operationId: declarerAnnuaireSite
+      description: >-
+        SVC-01 — consentir à l'indexation (titre, catégorie, mots-clés déclarés) ou se retirer (`consentement: false`),
+        à tout moment. Le retrait supprime tout ce qui était indexé. Aucune indexation sans consentement.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DemandeAnnuaireSite' }
+      responses:
+        '200':
+          description: Déclaration après l'opération
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeclarationAnnuaireSite' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /applications/{applicationId}/identite-visiteurs:
+    parameters: [{ $ref: '#/components/parameters/ApplicationId' }]
+    get:
+      tags: [identite]
+      operationId: consulterIdentiteVisiteurs
+      description: SVC-02 — adoption facultative du compte souverain par l'application et client OpenID Connect généré.
+      responses:
+        '200':
+          description: Adoption (adoptee false si l'application n'adopte pas le compte souverain)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdoptionIdentiteVisiteurs' }
+        default: { $ref: '#/components/responses/Probleme' }
+    post:
+      tags: [identite]
+      operationId: configurerIdentiteVisiteurs
+      description: >-
+        SVC-02 — adopter le compte souverain (adresses de retour https EXACTES sur le domaine de l'application : ni
+        joker, ni port, ni paramètre, ni fragment ; 422 REDIRECT_URI_REFUSED sinon) ou le retirer. Le client est public,
+        PKCE S256 obligatoire, sans flux implicite ni accès direct par mot de passe ; aucun secret n'est créé.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DemandeIdentiteVisiteurs' }
+      responses:
+        '200':
+          description: Adoption après l'opération
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdoptionIdentiteVisiteurs' }
+        default: { $ref: '#/components/responses/Probleme' }
 components:
   securitySchemes:
     identiteNoeud:
@@ -2177,6 +2242,57 @@ components:
               etat: { const: EN_FILE }
               ressourceId: { $ref: '#/components/schemas/Uuid' }
   schemas:
+    DemandeAnnuaireSite:
+      type: object
+      additionalProperties: false
+      required: [consentement]
+      properties:
+        consentement: { type: boolean }
+        titre: { type: string, minLength: 2, maxLength: 100 }
+        categorie: { type: string, pattern: '^[a-z][a-z0-9-]{1,39}$' }
+        motsCles:
+          type: array
+          maxItems: 10
+          items: { type: string, minLength: 2, maxLength: 30 }
+    DeclarationAnnuaireSite:
+      type: object
+      required: [applicationId, consentement]
+      properties:
+        applicationId: { type: string }
+        consentement: { type: boolean }
+        titre: { type: string }
+        categorie: { type: string }
+        motsCles: { type: array, items: { type: string } }
+        consentiPar: { type: string }
+        consentiLe: { type: string, format: date-time }
+        indexe:
+          type: boolean
+          description: Vrai si le site est servi par la recherche à cet instant (application active, organisation active).
+    DemandeIdentiteVisiteurs:
+      type: object
+      additionalProperties: false
+      required: [adopter]
+      properties:
+        adopter: { type: boolean }
+        redirectUris:
+          type: array
+          minItems: 1
+          maxItems: 5
+          items: { type: string, maxLength: 512 }
+    AdoptionIdentiteVisiteurs:
+      type: object
+      required: [applicationId, adoptee]
+      properties:
+        applicationId: { type: string }
+        adoptee: { type: boolean }
+        clientId: { type: string }
+        redirectUris: { type: array, items: { type: string } }
+        adopteLe: { type: string, format: date-time }
+        emetteur: { type: string }
+        pkce: { type: string, enum: [S256] }
+        client:
+          type: object
+          description: Représentation du client Keycloak générée (public, PKCE S256, redirections exactes).
     Uuid:
       type: string
       pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'

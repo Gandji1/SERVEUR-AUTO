@@ -19,7 +19,7 @@ import type { Contexte } from './organisations.js';
 export const PREFIXE_CLIENT = 'visiteur-';
 const ETATS_FERMES = ['SUPPRESSION', 'RETENTION', 'SUPPRIMEE'];
 const HOTE = '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+';
-const REDIRECTION = new RegExp(`^https://(${HOTE})(/[A-Za-z0-9._~/-]*)?$`);
+const REDIRECTION = new RegExp(`^https://(?<hote>${HOTE})(?<chemin>/[A-Za-z0-9._~/-]*)?$`);
 
 const refus = (code: string, statut: number, message: string): ErreurMetier => new ErreurMetier(code, statut, message);
 
@@ -33,9 +33,9 @@ export function validerRedirection(uri: unknown, domaine: string): string {
   if (typeof uri !== 'string' || uri.length > 512) throw non('forme');
   const m = REDIRECTION.exec(uri);
   if (m === null) throw non('https, hôte en minuscules, aucun port, joker, paramètre, fragment ni identifiant');
-  const chemin = m[4] ?? '';
+  const chemin = m.groups?.['chemin'] ?? '';
   if (/(^|\/)\.\.?(\/|$)|\/\//.test(chemin)) throw non('chemin ambigu');
-  const hote = m[1] ?? '';
+  const hote = m.groups?.['hote'] ?? '';
   if (!(hote === domaine || hote.endsWith(`.${domaine}`))) throw non('hors du domaine de l’application');
   return uri;
 }

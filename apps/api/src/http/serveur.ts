@@ -120,6 +120,7 @@ import { creerControleurDerogations } from './derogations-routes.js';
 import { creerControleurSitesStatiques } from './sites-statiques.js';
 import { creerControleurAcces } from './acces.js';
 import { creerControleurDomaines } from './domaines.js';
+import { creerControleurIdentiteVisiteurs } from './identite-visiteurs.js';
 import { creerControleurServicesTransverses } from './services-transverses.js';
 import { entetesVersion } from './versions.js';
 
@@ -2549,6 +2550,7 @@ const CONTROLEURS = [
   ControleurSitesStatiques,
   creerControleurAcces({ CONFIG }),
   creerControleurServicesTransverses({ CONFIG }),
+  creerControleurIdentiteVisiteurs({ CONFIG, Exige, contexteDe, idempotent, envoyer, identifiant }),
   ControleurSauvegardes,
   ControleurDerogations,
   ControleurDomaines,

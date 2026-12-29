@@ -123,6 +123,7 @@ import {
 import { grappeKubernetes } from './infra/grappe-k8s.js';
 import { espacesKubernetes } from './infra/espaces-k8s.js';
 import { statiqueDeLEnvironnement } from './infra/statique-env.js';
+import { visiteursDeLEnvironnement } from './infra/visiteurs-env.js';
 import { maintenanceDeLEnvironnement } from './infra/maintenance-env.js';
 import { sauvegardesDeLEnvironnement } from './infra/sauvegardes-env.js';
 import { ErreurMetier } from './domaine/erreurs.js';
@@ -753,6 +754,8 @@ export async function demarrer(
   const consommation = consommationDeLEnvironnement(env, profil, pool, dossierServiceAccount);
   const chainePubliee = chainePublieeDeLEnvironnement(env);
   const plagesPubliquesMoa = plagesPubliquesDeLEnvironnement(env);
+  // T5-02 : identité des visiteurs (console « mon compte souverain ») ; absente, /compte-souverain répond 404.
+  const visiteurs = visiteursDeLEnvironnement(env, profil);
   const config: ConfigApi = {
     profil,
     pool,
@@ -763,6 +766,7 @@ export async function demarrer(
     ...(clesConfiguration !== undefined ? { clesConfiguration } : {}),
     ...(chainePubliee !== undefined ? { chainePubliee } : {}),
     ...(plagesPubliquesMoa !== undefined ? { plagesPubliquesMoa } : {}),
+    ...(visiteurs !== undefined ? { visiteurs } : {}),
     ...(gardeHorloge !== undefined ? { gardeHorloge } : {}),
     ...(gardeQuorum ? { etatQuorum: () => lireEtatQuorum(pool) } : {}),
     ...configurationIdentite(env),
