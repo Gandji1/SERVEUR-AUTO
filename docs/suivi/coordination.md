@@ -101,6 +101,19 @@ dépôt ; ou (b) un ADR de remplacement (ENG-15) qui fait archiver les WAL par l
 T3-05 (h8) : OBS-05 : la minuterie systemd mensuelle (`infra/supervision/systemd/`) est une première convention (le dépôt n'en avait pas pour les tâches planifiées) :
 le MOA confirme systemd (hôte de supervision) ou un CronJob, le chemin d'installation et l'adresse de Prometheus. Exécution par un systemd réel : non vérifié.
 
+T4-01, T4-02 (h31, accès sans installation) : décisions en attente du MOA (ENG-11) — valeurs écrites sans source, à confirmer :
+(1) délai de la sonde de joignabilité de la page d'amorçage : 4 000 ms (`DELAI_SONDE_MS`) ; (2) seuils d'alerte : domaine d'amorçage 90 jours
+(AUT-16), certificat d'amorçage 30 jours (PKI-11) ; l'exigence « enregistrement de plusieurs années » (CLI-02) n'est pas imposée comme règle
+dure ; (3) les domaines publics sont déclarés par une configuration SIGNÉE (clés `SOUVERAIN_CLES_CONFIGURATION`) et non par une route
+d'administration : l'ensemble des routes `@Plateforme` est figé par un test, aucune route n'a été ajoutée ; (4) `Clear-Site-Data` (E-01 §5)
+n'est PAS émis, car Chromium efface le témoin-marqueur de la même réponse (boucle de purge, prouvé) ; l'isolement tient à la génération dans
+l'origine (`--g<n>`) : écart à faire constater ; (5) extensions alignées : servies seulement sous `contenus_alignees` (choix de lecture d'E-01 §1/D2) ;
+(6) contrôle « deux extensions » de l'amorçage : suffixe public = dernière étiquette (la PSL n'est pas embarquée) ; (7) proposition après
+ouverture sans injection de HTML dans la page du locataire (`/proposition/<nom>`) et champ `client: requis` absent du manifeste : mode de
+proposition à choisir ; (8) clé `acces` du fichier des passerelles (`amontApi`, `urlPowerDns`) et variable `PASSERELLE_PDNS_JETON` : convention nouvelle.
+NON VÉRIFIÉ : Firefox, WebKit, WebView, appareils réels ; PSL ; certificats publics et DNS-01 réels ; scrape Prometheus des mesures ;
+`tests/integration/plateforme.test.ts` non exécuté ici (Keycloak absent du banc de l'agent ; mes routes sont `@Publique`).
+
 T3-01 (h12, relecture de sécurité) : décisions en attente du MOA (ENG-11).
 (1) Seconde approbation du retrait d'un nœud (E-32 §4, `contracts/droits.yaml` : `noeud.retirer` = `double_approbation`). Aucun mécanisme
 n'existe : la route `POST /nodes/{id}/actions/retirer` ne déclare donc plus la condition gérée et répond 403 `APPROVAL_REQUIRED`

@@ -14,3 +14,5 @@ export * from './bandeau.js';
 export * from './maintenance-noeuds.js';
 export * from './remediation.js';
 export * from './reconstruction-quorum.js';
+export * from './acces.js';
+export * from './qr.js';
