@@ -166,7 +166,7 @@ const enMarche = async (c: string): Promise<boolean> =>
 let pool: pg.Pool;
 let proprietaire: pg.Pool;
 let fermer: () => Promise<void>;
-let ips: Record<string, string> = {};
+const ips: Record<string, string> = {};
 const confirmees: number[] = [];
 let prochaine = 1;
 const alertes: string[] = [];
@@ -272,10 +272,10 @@ function portes(t0: number, appels: Tour['appels']): PortesDemarrage {
         case 'energie':
           return true; // simulée
         case 'reseau':
-          return (await docker('network', 'inspect', `k3d-${NOM}`).then(
+          return docker('network', 'inspect', `k3d-${NOM}`).then(
             () => true,
             () => false,
-          )) as boolean;
+          );
         case 'etcd':
           return (await noeudsPrets()).filter((n) => n.includes('-server-')).length === 3;
         case 'bases':

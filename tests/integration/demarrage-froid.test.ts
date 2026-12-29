@@ -15,7 +15,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   CIBLE_PARTIELLE_MS,
   DELAI_SONDE_MS,
-  PAS_MS,
   demarrerAFroid,
   lireDernierCycle,
   ordreTopologique,

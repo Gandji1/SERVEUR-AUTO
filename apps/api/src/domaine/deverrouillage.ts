@@ -122,7 +122,7 @@ export function tangsDe(p: ConfigSss): string[] {
 function tpmsDe(p: ConfigSss): PinTpm2[] {
   const sortie: PinTpm2[] = [];
   for (const { nom, conf } of parts(p.pins)) {
-    if (nom === 'tpm2') sortie.push((conf ?? {}) as PinTpm2);
+    if (nom === 'tpm2') sortie.push((conf as PinTpm2 | null) ?? {});
     if (nom === 'sss') sortie.push(...tpmsDe(conf as ConfigSss));
   }
   return sortie;
