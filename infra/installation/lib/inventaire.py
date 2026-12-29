@@ -4,6 +4,7 @@
 Usage (python3 -I) :
   inventaire.py valider  <inventaire> <schema>
   inventaire.py exporter <inventaire> <schema> <machine>   → affectations shell (INV_*) sur la sortie standard
+  inventaire.py partition <inventaire> <schema> <machine> <local|blocs>   → point de montage déclaré pour la machine
 
 Dépendances : bibliothèque standard ; PyYAML (python3-yaml, présent avec cloud-init sur Ubuntu) seulement pour un
 inventaire .yaml ; un inventaire .json n'en a pas besoin. Le validateur applique le sous-ensemble de JSON Schema
@@ -490,7 +491,12 @@ def exporter(inv, nom):
 
 
 def main(argv):
-    if len(argv) < 4 or argv[1] not in ("valider", "exporter") or (argv[1] == "exporter" and len(argv) != 5):
+    if (
+        len(argv) < 4
+        or argv[1] not in ("valider", "exporter", "partition")
+        or (argv[1] == "exporter" and len(argv) != 5)
+        or (argv[1] == "partition" and len(argv) != 6)
+    ):
         print(__doc__, file=sys.stderr)
         return 2
     try:
@@ -516,6 +522,13 @@ def main(argv):
             print(f"inventaire alerte : {a}", file=sys.stderr)
     if argv[1] == "exporter":
         sys.stdout.write(exporter(inv, argv[4]))
+    if argv[1] == "partition":
+        m = next((x for x in inv["machines"] if x["nom"] == argv[4]), None)
+        chemin = (m or {}).get("donnees", {}).get("partitions", {}).get(argv[5])
+        if not chemin:
+            print(f"machine « {argv[4]} » : aucune partition « {argv[5]} » déclarée dans l'inventaire", file=sys.stderr)
+            return 3
+        sys.stdout.write(chemin)
     return 0
 
 

@@ -15,8 +15,6 @@ ROLE_PLATEFORME_UNITES=""
 ROLE_PLATEFORME_FICHIERS=""
 NS=souverain-controle
 
-kc() { "$(chemin /usr/local/bin/k3s)" kubectl "$@"; }
-
 plateforme_images() {
   reference_par_empreinte "$INV_API_DEPOT" "$INV_API_EMPREINTE" >/dev/null
   reference_par_empreinte "$INV_PANNEAU_DEPOT" "$INV_PANNEAU_EMPREINTE" >/dev/null

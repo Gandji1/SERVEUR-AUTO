@@ -37,7 +37,10 @@ while [ $# -gt 0 ]; do
 done
 ROLES_DEMANDES=${ROLES_DEMANDES//,/ }
 for r in $ROLES_DEMANDES; do
-  case "$r" in socle | serveur-controle | noeud-travail | dns | passerelle | identite | plateforme) ;; *) echo "rôle inconnu : $r" >&2; exit "$E_USAGE" ;; esac
+  case "$r" in
+    socle | dhcp | registre-images | serveur-controle | noeud-travail | dns | passerelle | identite | stockage-blocs | stockage-objets | bases-postgres | bases-mariadb | admission | plateforme) ;;
+    *) echo "rôle inconnu : $r" >&2; exit "$E_USAGE" ;;
+  esac
 done
 
 NB_ERREURS=0
@@ -51,15 +54,15 @@ if [ -n "$INVENTAIRE" ]; then
   charger_inventaire "$INVENTAIRE" "$MACHINE"
   [ -n "$ROLES_DEMANDES" ] || ROLES_DEMANDES=$INV_ROLES
 fi
-[ -n "$ROLES_DEMANDES" ] || ROLES_DEMANDES="socle serveur-controle noeud-travail dns passerelle identite plateforme"
+[ -n "$ROLES_DEMANDES" ] || ROLES_DEMANDES="socle dhcp registre-images serveur-controle noeud-travail dns passerelle identite stockage-blocs stockage-objets bases-postgres bases-mariadb admission plateforme"
 
 # --- Seuils ------------------------------------------------------------------------------------------------------
 seuil_coeurs=0
 seuil_mem_go=0
 for r in $ROLES_DEMANDES; do
   case "$r" in
-    socle) c=4 m=16 ;;
-    serveur-controle | identite | plateforme) c=8 m=32 ;;
+    socle | dhcp | registre-images) c=4 m=16 ;;
+    serveur-controle | identite | plateforme | stockage-blocs | stockage-objets | bases-postgres | bases-mariadb | admission) c=8 m=32 ;;
     noeud-travail) c=32 m=128 ;;
     dns | passerelle) c=8 m=16 ;;
     *) c=4 m=16 ;;
@@ -133,12 +136,59 @@ if python3 -c 'import yaml' >/dev/null 2>&1; then ok python-yaml "PyYAML disponi
 else alerte python-yaml "PyYAML absent (paquet python3-yaml) : fournir l'inventaire en .json ou installer le paquet"; fi
 for r in $ROLES_DEMANDES; do
   case "$r" in
-    dns | passerelle | identite | socle)
+    dns | passerelle | identite | socle | registre-images)
       if command -v podman >/dev/null 2>&1 || command -v docker >/dev/null 2>&1; then ok "moteur-conteneurs-$r" "moteur présent"
       else alerte "moteur-conteneurs-$r" "aucun moteur de conteneurs (podman ou docker) : requis pour le rôle $r, non figé dans versions.lock (décision B7)"; fi
       ;;
   esac
 done
+for r in $ROLES_DEMANDES; do
+  case "$r" in
+    admission)
+      if command -v node >/dev/null 2>&1; then ok "outil-node-$r" "node présent (rendu du manifeste Kyverno par rendre.mjs)"
+      else erreur "outil-node-$r" "node absent : le rôle admission rend le manifeste Kyverno avec infra/platform/admission/kyverno/rendre.mjs (Node de versions.lock [node] et « npm ci » dans le dépôt)"; fi
+      ;;
+  esac
+done
+# --- Machine porteuse de répliques : partitions et prérequis de Longhorn (TDR §7.1, DAT-15) -----------------------------
+# L'installateur ne partitionne ni ne formate jamais un disque : il vérifie que le MOA a monté, pour chaque usage déclaré
+# dans l'inventaire (machines[].donnees.partitions), une partition DISTINCTE de la racine et des autres usages. Sans cela,
+# la saturation d'un usage (objets, volumes, bases) priverait les autres d'espace.
+MOUNTINFO=${SOUVERAIN_MOUNTINFO:-/proc/self/mountinfo}
+peripherique_de() { # point de montage → major:minor, vide si ce n'est pas un point de montage
+  awk -v p="$1" '$5 == p { print $3; exit }' "$MOUNTINFO" 2>/dev/null || true
+}
+if [ -n "$INVENTAIRE" ] && [ -n "${INV_DONNEES_PORTE:-}" ]; then
+  racine_dev=$(peripherique_de /)
+  vus=""
+  for usage in local blocs; do
+    var="INV_PART_${usage^^}"
+    chemin_part=${!var:-}
+    [ -n "$chemin_part" ] || continue
+    dev=$(peripherique_de "$chemin_part")
+    if [ -z "$dev" ]; then
+      msg="$chemin_part n'est pas un point de montage : le MOA monte une partition dédiée à l'usage « $usage » avant l'installation (l'installateur ne partitionne pas)"
+      if [ "$LABO" = 1 ]; then alerte "partition-$usage" "$msg (laboratoire : toléré)"; else erreur "partition-$usage" "$msg"; fi
+    elif [ -n "$racine_dev" ] && [ "$dev" = "$racine_dev" ]; then
+      msg="$chemin_part est sur le même périphérique que la racine ($dev) : une saturation des données priverait le système d'espace"
+      if [ "$LABO" = 1 ]; then alerte "partition-$usage" "$msg (laboratoire : toléré)"; else erreur "partition-$usage" "$msg"; fi
+    elif [[ " $vus " == *" $dev "* ]]; then
+      erreur "partition-$usage" "$chemin_part partage son périphérique ($dev) avec un autre usage : un usage par partition"
+    else
+      ok "partition-$usage" "$chemin_part : partition dédiée ($dev)"
+    fi
+    [ -z "$dev" ] || vus="$vus $dev"
+  done
+  case " $INV_DONNEES_PORTE " in
+    *" blocs "*)
+      for c in iscsiadm mount.nfs; do
+        if command -v "$c" >/dev/null 2>&1; then ok "longhorn-$c" "$c présent"
+        elif [ "$LABO" = 1 ]; then alerte "longhorn-$c" "$c absent (open-iscsi et nfs-common : prérequis de Longhorn, paquets de la distribution non figés dans versions.lock — décision du MOA ; laboratoire : toléré)"
+        else erreur "longhorn-$c" "$c absent : Longhorn exige open-iscsi et nfs-common sur chaque machine porteuse de volumes (paquets de la distribution, à installer par le MOA : non figés dans versions.lock)"; fi
+      done
+      ;;
+  esac
+fi
 if [ -d /run/systemd/system ]; then ok systemd "actif"; else alerte systemd "pas de systemd actif : les unités seront écrites, non démarrées"; fi
 
 # --- Horloge -----------------------------------------------------------------------------------------------------
@@ -176,6 +226,8 @@ ports_du_role() { # rôle → lignes « proto port portée » (portée : * ou ad
       if [ -n "${INV_DNS_FRONTAL_ADRESSE:-}" ]; then printf 'tcp 53 %s\nudp 53 %s\ntcp 853 %s\ntcp 443 %s\n' "$INV_DNS_FRONTAL_ADRESSE" "$INV_DNS_FRONTAL_ADRESSE" "$INV_DNS_FRONTAL_ADRESSE" "$INV_DNS_FRONTAL_ADRESSE"; fi
       ;;
     passerelle) printf 'tcp 80 *\ntcp 443 *\n' ;;
+    registre-images) printf 'tcp 5000 *\n' ;;
+    dhcp) printf 'udp 67 *\n' ;;
     identite) printf 'tcp 8443 *\n' ;;
     *) : ;;
   esac

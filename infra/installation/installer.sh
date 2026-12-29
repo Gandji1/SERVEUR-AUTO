@@ -5,7 +5,9 @@
 #
 # Usage : installer.sh --inventaire inventaire.yaml --role <rôle>[,<rôle>…|tout> [--machine nom] [--simuler]
 #                      [--forcer] [--sans-preflight] [--laboratoire]
-# Rôles : socle, serveur-controle, noeud-travail, dns, passerelle, identite, plateforme (ordre d'installation fixe).
+# Rôles : socle, dhcp, registre-images, serveur-controle, noeud-travail, dns, passerelle, identite, stockage-blocs,
+#         stockage-objets, bases-postgres, bases-mariadb, admission, plateforme (ordre d'installation fixe). Les six derniers
+#         sont posés UNE fois par région, depuis un serveur de contrôle (docs/exploitation/installation-multi-postes.md).
 # --simuler : affiche ce qui serait fait, ne change rien, sortie stable (aucune heure, aucun hasard, aucun réseau).
 # Codes de sortie : 0 ok · 2 usage · 3 inventaire invalide · 4 version non figée · 5 somme de contrôle fausse ·
 #                   6 machine refusée par preflight.sh · 7 source non autorisée · 8 prérequis manquant · 1 autre.
@@ -19,13 +21,17 @@ export INSTALL_DIR
 . "$INSTALL_DIR/lib/commun.sh"
 # shellcheck source=lib/k3s.sh
 . "$INSTALL_DIR/lib/k3s.sh"
+# shellcheck source=lib/donnees.sh
+. "$INSTALL_DIR/lib/donnees.sh"
+# shellcheck source=lib/garage.sh
+. "$INSTALL_DIR/lib/garage.sh"
 
 INVENTAIRE=""
 ROLES_DEMANDES=""
 MACHINE=""
 SANS_PREFLIGHT=0
 OPTIONS_PREFLIGHT=()
-usage() { sed -n '2,14p' "${BASH_SOURCE[0]}" >&2; exit "$E_USAGE"; }
+usage() { sed -n '2,16p' "${BASH_SOURCE[0]}" >&2; exit "$E_USAGE"; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --inventaire) INVENTAIRE=${2:-}; [ -n "$INVENTAIRE" ] || usage; shift 2 ;;
@@ -47,7 +53,7 @@ command -v python3 >/dev/null || die "$E_PREREQUIS" "python3 absent"
 
 charger_inventaire "$INVENTAIRE" "$MACHINE"
 
-ORDRE="socle serveur-controle noeud-travail dns passerelle identite plateforme"
+ORDRE="socle dhcp registre-images serveur-controle noeud-travail dns passerelle identite stockage-blocs stockage-objets bases-postgres bases-mariadb admission plateforme"
 ROLES_DEMANDES=${ROLES_DEMANDES//,/ }
 if [[ " $ROLES_DEMANDES " == *" tout "* ]]; then ROLES_DEMANDES=$INV_ROLES; fi
 A_INSTALLER=""
@@ -70,6 +76,13 @@ sections_du_role() {
     passerelle) echo "caddy" ;;
     identite) echo "keycloak" ;;
     plateforme) echo "cloudnative-pg valkey" ;;
+    dhcp) echo "kea-dhcp4-server" ;;
+    registre-images) echo "zot" ;;
+    stockage-blocs) echo "longhorn" ;;
+    stockage-objets) echo "garage" ;;
+    bases-postgres) echo "cloudnative-pg postgresql pgbouncer" ;;
+    bases-mariadb) echo "mariadb-operator mariadb-11.8" ;;
+    admission) echo "kyverno kyverno-pre kyverno-background kyverno-cleanup kyverno-reports" ;;
   esac
 }
 for r in $A_INSTALLER; do
