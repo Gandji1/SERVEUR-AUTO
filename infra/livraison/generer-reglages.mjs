@@ -2,6 +2,8 @@
 // Usage : node infra/livraison/generer-reglages.mjs > docs/exploitation/reglages.md
 // Aucune valeur secrète n'est lue ni écrite : le JSON ne porte que des noms, des natures et des renvois.
 import { readFileSync } from 'node:fs';
+import process from 'node:process';
+import { URL } from 'node:url';
 
 const racine = new URL('../../', import.meta.url);
 const d = JSON.parse(readFileSync(new URL('infra/installation/reglages.json', racine), 'utf8'));
