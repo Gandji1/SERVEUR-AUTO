@@ -1,0 +1,175 @@
+# T5-01, SVC-11, APP-12 — proxy de sortie d'une région (ADR-49 : Squid) et son réconciliateur.
+# Un pod, deux conteneurs qui partagent l'espace de processus : Squid (lit /etc/squid-gen/squid.conf, ÉCRIT par le
+# réconciliateur depuis le registre PostgreSQL) et le réconciliateur (apps/api/src/outils/proxy-sortie.ts : journal,
+# règles effectives, configuration, politiques réseau des espaces d'applications). Squid ne reçoit aucune configuration
+# à la main : tout ce qui s'ouvre vient d'une règle approuvée par un opérateur (SVC-11).
+#
+# NON CRÉÉ ICI (ENG-10) : le secret `proxy-sortie-pg` (clé `url` : URL PostgreSQL du rôle applicatif de la région) ; il
+# est posé par l'installateur de la région. L'image `souverainnet/api:essai` est remplacée par
+# infra/platform/deploiement/rendre.sh, comme celle du plan de contrôle. L'image Squid est figée par empreinte
+# (mirror.gcr.io/ubuntu/squid, Ubuntu 24.04) ; son épinglage dans versions.lock reste une décision du MOA.
+# Réseau : le proxy est le seul pod de la région autorisé à sortir ; il ne joint JAMAIS une adresse interne (la liste
+# est aussi refusée par Squid après résolution DNS, ADRESSE_INTERNE). Les adresses internes ci-dessous sont celles des
+# plages réservées de apps/api/src/http/sortie.ts, plus celles de la grappe (pods et services : 10.42/16 et 10.43/16).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: souverain-sortie
+  labels: { app.kubernetes.io/name: proxy-sortie, pod-security.kubernetes.io/enforce: restricted }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: proxy-sortie, namespace: souverain-sortie }
+automountServiceAccountToken: true
+---
+# Droits du réconciliateur : uniquement les objets réseau qu'il écrit dans les espaces d'applications et dans le sien.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: souverain-proxy-sortie }
+rules:
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list, create, update, patch, delete]
+  - apiGroups: ['']
+    resources: [configmaps, services]
+    verbs: [get, list, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: souverain-proxy-sortie }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: souverain-proxy-sortie }
+subjects:
+  - { kind: ServiceAccount, name: proxy-sortie, namespace: souverain-sortie }
+---
+# Refus par défaut dans l'espace du proxy ; les entrées par application (`entree-<id>`) sont posées par le réconciliateur.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: refus-entrant, namespace: souverain-sortie }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# Sortie du proxy : DNS de la grappe, API de la grappe (réconciliateur), PostgreSQL de la région ; Internet hors adresses internes.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: sortie-proxy, namespace: souverain-sortie }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: proxy-sortie } }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    - to: [{ ipBlock: { cidr: 10.43.0.1/32 } }]
+      ports: [{ protocol: TCP, port: 443 }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: souverain-donnees } }
+      ports: [{ protocol: TCP, port: 5432 }]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.0.0.0/24
+              - 192.0.2.0/24
+              - 192.88.99.0/24
+              - 192.168.0.0/16
+              - 198.18.0.0/15
+              - 198.51.100.0/24
+              - 203.0.113.0/24
+              - 224.0.0.0/4
+              - 240.0.0.0/4
+      ports:
+        [
+          { protocol: TCP, port: 80 },
+          { protocol: TCP, port: 443 },
+          { protocol: TCP, port: 8080 },
+          { protocol: TCP, port: 8443 },
+        ]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: proxy-sortie
+  namespace: souverain-sortie
+  labels: { app.kubernetes.io/name: proxy-sortie }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: proxy-sortie } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: proxy-sortie }
+    spec:
+      serviceAccountName: proxy-sortie
+      shareProcessNamespace: true
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 13
+        runAsGroup: 13
+        fsGroup: 13
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: squid
+          image: mirror.gcr.io/ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029
+          args: ['-f', '/etc/squid-gen/squid.conf', '-NYC']
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: '1', memory: 512Mi }
+          volumeMounts:
+            - { name: configuration, mountPath: /etc/squid-gen, readOnly: true }
+            - { name: journal, mountPath: /var/log/squid }
+            - { name: tmp, mountPath: /tmp }
+        - name: reconciliateur
+          image: souverainnet/api:essai
+          command: [node, apps/api/dist/src/outils/proxy-sortie.js]
+          env:
+            - name: SOUVERAIN_PG_APP
+              valueFrom: { secretKeyRef: { name: proxy-sortie-pg, key: url } }
+            - { name: SOUVERAIN_PROXY_CONFIGURATION, value: /etc/squid-gen/squid.conf }
+            - { name: SOUVERAIN_PROXY_JOURNAL, value: /var/log/squid/souverain.log }
+            - { name: SOUVERAIN_PROXY_PID, value: /tmp/squid.pid }
+            - { name: SOUVERAIN_PROXY_DECALAGE, value: /var/lib/proxy-sortie/decalage.json }
+            - { name: SOUVERAIN_PROXY_INTERVALLE_S, value: '15' }
+            - name: SOUVERAIN_PROXY_INSTANCE
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 384Mi }
+          volumeMounts:
+            - { name: configuration, mountPath: /etc/squid-gen }
+            - { name: journal, mountPath: /var/log/squid }
+            - { name: tmp, mountPath: /tmp }
+            - { name: decalage, mountPath: /var/lib/proxy-sortie }
+      volumes:
+        - { name: configuration, emptyDir: {} }
+        - { name: journal, emptyDir: {} }
+        - { name: tmp, emptyDir: {} }
+        - { name: decalage, emptyDir: {} }
+---
+# Adresse stable du proxy ; les ports (un par application) sont ajoutés par le réconciliateur.
+apiVersion: v1
+kind: Service
+metadata:
+  name: proxy-sortie
+  namespace: souverain-sortie
+  labels: { app.kubernetes.io/name: proxy-sortie }
+spec:
+  type: ClusterIP
+  selector: { app.kubernetes.io/name: proxy-sortie }
+  ports:
+    - { name: attente, port: 3128, targetPort: 3128, protocol: TCP }
