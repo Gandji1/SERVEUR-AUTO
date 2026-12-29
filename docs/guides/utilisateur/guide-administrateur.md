@@ -118,7 +118,7 @@ Le client peut choisir que son site s'ouvre sans Internet après une première v
 
 **État actuel dans cette version.** Le choix se déclare dans le manifeste de l'application, bloc `spec.offline` (`level`, `routes`, `quotaMb`, `syncSdk`). Retirer le bloc désactive le hors connexion. Les routes de service (service worker, politique, écritures différées) sont fournies par la plateforme, sans code à écrire. Détail : `docs/exploitation/hors-connexion.md`.
 
-**À venir.** L'interrupteur « Hors connexion » dans le portail du client, et un changement du choix sur une application existante par une route dédiée, sont en cours de réalisation dans une autre branche (agent h47). **Ils ne sont ni fusionnés ni vérifiés ici.** Après la fusion, ce guide et ses captures seront mis à jour (capture à regénérer).
+**À venir.** L'interrupteur « Hors connexion au déploiement » (libellé provisoire) dans le portail du client, et un changement du choix sur une application existante par une route dédiée, sont en cours de réalisation dans une autre branche (agent h47). **Ils ne sont ni fusionnés ni vérifiés ici.** Après la fusion, ce guide et ses captures seront mis à jour (capture à regénérer).
 
 ![Interrupteur hors connexion dans le portail](captures/portail-09-hors-connexion.png)
 
@@ -169,7 +169,7 @@ L'agent client est ce qu'un visiteur installe pour accéder aux sites de la plat
 - **Matériel réel** : démarrage par systemd, ports, TPM, disques, ZFS, chiffrement, onduleurs. Aucun n'est installé ni émulé ici.
 - **Installation réelle (non simulée)** de la plateforme sur Ubuntu 26.04 : seul le rôle `socle` a été essayé, dans un conteneur.
 - **Keycloak réel** (connexion, second facteur) : non essayé, il est injoignable ici. Les essais utilisent des jetons d'essai signés.
-- **Portail client par compte** : pas de realm « locataires » ; le portail s'ouvre par jeton d'API.
+- **Portail client par compte** : pas de realm locataires ; le portail s'ouvre par jeton d'API.
 - **Hors connexion au déploiement** : en cours de réalisation (h47), non fusionné.
 - **Constructions et dépôts de 5 à 10 Gio** : non éprouvés de bout en bout. Un dépôt de 2,3 Gio a été essayé sur un vrai Garage.
 - **Constructeur BuildKit sur une vraie grappe** et sous gVisor : non vérifié ; le Job réel a été essayé dans Docker.
@@ -183,7 +183,7 @@ L'agent client est ce qu'un visiteur installe pour accéder aux sites de la plat
 Rien n'est inventé : chaque valeur sans source est consignée.
 
 - `docs/suivi/decisions-moa-a-signer.md` : décisions à signer (rien n'est signé par ce guide).
-- `docs/suivi/coordination.md`, section « décisions en attente du MOA » : valeurs et choix par lot.
+- `docs/suivi/coordination.md`, section décisions en attente du MOA : valeurs et choix par lot.
 - `docs/exploitation/reglages.md` §5 : valeurs sans source.
 - `docs/exploitation/livraison.md` §9 : signature des archives, paquet d'essai, outils de paquetage, ProductCode du MSI, message du paquet `.deb`.
 - `docs/exploitation/depot-de-code.md` : décision du 2026-12-29 sur le dépôt de code (BuildKit sans privilèges), ratification du MOA attendue.

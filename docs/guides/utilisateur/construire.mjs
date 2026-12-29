@@ -36,20 +36,20 @@ function enLigne(texte, dossier) {
   const codes = [];
   let s = texte.replace(/`([^`]+)`/g, (_, c) => {
     codes.push(c);
-    return `\u0000${String(codes.length - 1)}\u0000`;
+    return `\uE000${String(codes.length - 1)}\uE000`;
   });
   const images = [];
   s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, a, p) => {
     images.push(image(dossier, a, p));
-    return `\u0001${String(images.length - 1)}\u0001`;
+    return `\uE001${String(images.length - 1)}\uE001`;
   });
   s = echapper(s)
     .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/\*([^*]+)\*/g, '<em>$1</em>');
   return s
-    .replace(/\u0001(\d+)\u0001/g, (_, i) => images[Number(i)])
-    .replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${echapper(codes[Number(i)])}</code>`);
+    .replace(/\uE001(\d+)\uE001/g, (_, i) => images[Number(i)])
+    .replace(/\uE000(\d+)\uE000/g, (_, i) => `<code>${echapper(codes[Number(i)])}</code>`);
 }
 
 const cellules = (ligne) =>
@@ -60,6 +60,7 @@ const cellules = (ligne) =>
     .map((c) => c.trim());
 
 /** Markdown (sous-ensemble) → fragment HTML. */
+// eslint-disable-next-line @typescript-eslint/explicit-module-boundary-types
 export function markdownVersHtml(md, dossier) {
   const lignes = md.replaceAll('\r\n', '\n').split('\n');
   const sortie = [];
@@ -153,6 +154,7 @@ nav.sommaire li { margin: 2px 0; }
 `;
 
 /** Un guide en UN fichier HTML autonome. */
+// eslint-disable-next-line @typescript-eslint/explicit-module-boundary-types
 export function htmlDuGuide(chemin) {
   const md = readFileSync(chemin, 'utf8');
   const { corps, titres } = markdownVersHtml(md, dirname(chemin));

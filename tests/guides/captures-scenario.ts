@@ -62,8 +62,7 @@ const publie = new Map<string, Map<string, Uint8Array>>();
 
 /** Stockage des dépôts de code : les URL de parts désignent un hôte fictif, intercepté par le navigateur (PUT présigné). */
 class StockageCapture extends StockageMemoire {
-  override urlPart(cle: string, uploadId: string, numero: number): string {
-    void cle;
+  override urlPart(_cle: string, uploadId: string, numero: number): string {
     return `https://${HOTE_STOCKAGE}/${uploadId}/${String(numero)}`;
   }
 }
@@ -97,7 +96,9 @@ const sites: PorteSites = {
     return Promise.resolve();
   },
   lister: (s) =>
-    Promise.resolve([...(publie.get(s) ?? new Map<string, Uint8Array>())].map(([chemin, o]) => ({ chemin, taille: o.length }))),
+    Promise.resolve(
+      [...(publie.get(s) ?? new Map<string, Uint8Array>())].map(([chemin, o]) => ({ chemin, taille: o.length })),
+    ),
   lire: (s, k) => Promise.resolve(publie.get(s)?.get(k) ?? null),
   retirer: (s, k) => {
     publie.get(s)?.delete(k);
@@ -187,9 +188,10 @@ function libellesHorsConnexion(): string[] {
   const trouves: string[] = [];
   for (const f of dossiers) {
     const texte = readFileSync(join(RACINE, f), 'utf8');
-    for (const m of texte.matchAll(/'((?:depot|deploiement|offline|hors)[\w.]*)':\s*\n?\s*'((?:[^'\\]|\\.)*)'/g)) {
-      const valeur = (m[2] ?? '').replaceAll('\\\'', '’');
-      if (/hors[ -]connexion/i.test(valeur) || /hors[ -]connexion/i.test(m[1] ?? '')) trouves.push(valeur);
+    for (const m of texte.matchAll(/'([\w.]+)':\s*'((?:[^'\\\n]|\\.)*)'/g)) {
+      const cle = m[1] ?? '';
+      const valeur = (m[2] ?? '').replaceAll(/\\(.)/g, '$1');
+      if (/hors[ _.-]?connexion|offline|sans internet/i.test(`${cle} ${valeur}`)) trouves.push(valeur);
     }
   }
   return trouves;
@@ -253,7 +255,12 @@ async function applicationExemple(
     });
     const ext = await x.query<{ id: string }>('SELECT id FROM extensions WHERE nom = $1', [EXTENSION]);
     const { reserver } = await import('../../apps/api/src/domaine/noms.js');
-    const n = await reserver(x, { auteur: 'essai:guides', correlation: ident }, `app${randomBytes(3).toString('hex')}`, ext.rows[0]?.id ?? '');
+    const n = await reserver(
+      x,
+      { auteur: 'essai:guides', correlation: ident },
+      `app${randomBytes(3).toString('hex')}`,
+      ext.rows[0]?.id ?? '',
+    );
     const ins = await x.query<{ id: string }>(
       `INSERT INTO applications (organisation_id, nom_id, identifiant_technique, nom, domaine, classe, etat, manifeste)
        VALUES ($1, $2, $3, $4, $5, $6, $7, '{}') RETURNING id`,
@@ -325,7 +332,10 @@ afterAll(async () => {
 }, 60_000);
 
 /** Reçoit les PUT présignés du navigateur : dépose la part (dépôt de code) ou l'archive (site statique). */
-async function brancherStockage(page: Page, tenir?: { debloquer: () => void; attente: Promise<void>; vu: () => void }): Promise<void> {
+async function brancherStockage(
+  page: Page,
+  tenir?: { debloquer: () => void; attente: Promise<void>; vu: () => void },
+): Promise<void> {
   const origine = c.origine;
   await page.route(`https://${HOTE_STOCKAGE}/**`, async (route) => {
     const req = route.request();
@@ -379,7 +389,9 @@ describe('Captures des guides d’utilisation', () => {
     await page.fill('#acces-jeton', l.jeton);
     await page.click('button:text("Ouvrir")');
     await page.getByRole('heading', { name: 'Applications' }).waitFor({ timeout: 20_000 });
-    await page.locator('tr', { has: page.locator('th', { hasText: 'boutique-en-ligne' }) }).waitFor({ timeout: 20_000 });
+    await page
+      .locator('tr', { has: page.locator('th', { hasText: 'boutique-en-ligne' }) })
+      .waitFor({ timeout: 20_000 });
     await neutre(page);
     await capturer(page, 'portail-02-applications');
 
@@ -432,7 +444,10 @@ describe('Captures des guides d’utilisation', () => {
     await page.locator('progress').waitFor();
     await capturer(page, 'portail-07-depot-progression', false);
     relacher();
-    await page.getByRole('status').filter({ hasText: /Dépôt .* vérifié/ }).waitFor({ timeout: 60_000 });
+    await page
+      .getByRole('status')
+      .filter({ hasText: /Dépôt .* vérifié/ })
+      .waitFor({ timeout: 60_000 });
     await neutre(page);
     await capturer(page, 'portail-08-depot-verifie');
 
@@ -440,7 +455,10 @@ describe('Captures des guides d’utilisation', () => {
     const libelles = libellesHorsConnexion();
     let prise = false;
     for (const lib of libelles) {
-      const cible = page.getByLabel(lib, { exact: true });
+      const cible = page
+        .getByLabel(lib, { exact: true })
+        .or(page.getByRole('checkbox', { name: lib }))
+        .or(page.getByRole('switch', { name: lib }));
       if ((await cible.count()) > 0) {
         await cible.first().scrollIntoViewIfNeeded();
         await capturer(page, 'portail-09-hors-connexion');
@@ -464,13 +482,26 @@ describe('Captures des guides d’utilisation', () => {
     await capturer(page, 'portail-10-depot-base');
 
     // Sauvegardes et données (relevé de consommation).
-    const apps = (await c.b.proprietaire.query<{ id: string; nom: string }>('SELECT id, nom FROM applications WHERE organisation_id = $1', [l.organisationId])).rows;
+    const apps = (
+      await c.b.proprietaire.query<{ id: string; nom: string }>(
+        'SELECT id, nom FROM applications WHERE organisation_id = $1',
+        [l.organisationId],
+      )
+    ).rows;
     const boutique = apps.find((x) => x.nom === 'boutique-en-ligne');
-    sourcesSauvegardes.parSujet.set(`application:${boutique?.id ?? ''}`, new SourceMemoire(new Map([['base_a', octets('donnees-exemple')]])));
-    await sauvegarder(moteurSauvegardes, `application:${boutique?.id ?? ''}`, { declencheur: 'manuelle', auteur: 'essai:guides' });
+    sourcesSauvegardes.parSujet.set(
+      `application:${boutique?.id ?? ''}`,
+      new SourceMemoire(new Map([['base_a', octets('donnees-exemple')]])),
+    );
+    await sauvegarder(moteurSauvegardes, `application:${boutique?.id ?? ''}`, {
+      declencheur: 'manuelle',
+      auteur: 'essai:guides',
+    });
     await page.click('a:text("Sauvegardes")');
     await page.getByRole('heading', { name: 'Sauvegardes' }).waitFor();
-    await page.selectOption('#sau-app', { label: 'boutique-en-ligne' }).catch(async () => page.fill('#sau-app', boutique?.id ?? ''));
+    await page
+      .selectOption('#sau-app', { label: 'boutique-en-ligne' })
+      .catch(async () => page.fill('#sau-app', boutique?.id ?? ''));
     await page.click('button:text("Afficher les sauvegardes")');
     await page.locator('tbody tr').first().waitFor({ timeout: 20_000 });
     await capturer(page, 'portail-11-sauvegardes');
@@ -506,7 +537,10 @@ describe('Captures des guides d’utilisation', () => {
       await page.fill('#dom-etiquette', etiquette);
       await page.selectOption('#dom-ext', EXTENSION);
       await page.click('button:text("Vérifier la disponibilité")');
-      await page.getByRole('status').filter({ hasText: `${etiquette}.${EXTENSION} est disponible` }).waitFor({ timeout: 15_000 });
+      await page
+        .getByRole('status')
+        .filter({ hasText: `${etiquette}.${EXTENSION} est disponible` })
+        .waitFor({ timeout: 15_000 });
       await page.click('button:text("Réserver")');
       const ligne = page.locator('tr', { has: page.locator('th', { hasText: `${etiquette}.${EXTENSION}` }) });
       await ligne.waitFor({ timeout: 15_000 });
@@ -533,7 +567,11 @@ describe('Captures des guides d’utilisation', () => {
     await pm.context().close();
 
     // Sauvegardes (console) : par identifiant d'application.
-    const l = (await c.b.proprietaire.query<{ id: string; nom: string }>("SELECT id, nom FROM applications WHERE nom = 'boutique-en-ligne'")).rows[0];
+    const l = (
+      await c.b.proprietaire.query<{ id: string; nom: string }>(
+        "SELECT id, nom FROM applications WHERE nom = 'boutique-en-ligne'",
+      )
+    ).rows[0];
     const psv = await ouvrir('super_administrateur', '#/sauvegardes');
     await psv.waitForSelector('h1:text("Sauvegardes")');
     await psv.fill('#sau-app', l?.id ?? '');

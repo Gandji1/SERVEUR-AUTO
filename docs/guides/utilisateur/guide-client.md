@@ -4,7 +4,7 @@ Ce guide s'adresse à vous, client de la plateforme, qui voulez mettre en ligne 
 
 Vous n'envoyez votre code à personne : **vous le chargez vous-même** dans le portail, depuis votre navigateur. La plateforme le contrôle, le construit si besoin, puis le met en production avec sa base de données, son back-end et son front-end.
 
-Les captures d'écran viennent de données d'exemple fictives (organisation « Association Exemple »). Elles sont régénérées par un script à chaque changement de l'interface.
+Les captures d'écran viennent de données d'exemple fictives (organisation Association Exemple). Elles sont régénérées par un script à chaque changement de l'interface.
 
 ## Ce qu'il vous faut avant de commencer
 
@@ -14,7 +14,7 @@ Les captures d'écran viennent de données d'exemple fictives (organisation « A
 
 À savoir : la connexion par compte (identifiant et second facteur) n'est pas encore construite pour les clients. Aujourd'hui, le portail s'ouvre avec l'identifiant de l'organisation et le jeton.
 
-> **Si ça ne marche pas** : un message en rouge s'affiche toujours en français. Voyez la dernière section de ce guide, « Erreurs courantes et remèdes ».
+> **Si ça ne marche pas** : un message en rouge s'affiche toujours en français. Voyez la dernière section de ce guide, Erreurs courantes et remèdes.
 
 ## Étape 1. Se connecter au portail
 
@@ -116,7 +116,7 @@ Un fichier `.dump` est seulement accepté pour PostgreSQL. Pour MariaDB, utilise
 
 **Ce qui est conservé.** Seulement les pages que vous avez choisies. Ces pages sont copiées dans le navigateur du visiteur. Une copie n'est plus servie au bout de 35 jours.
 
-**Ce qui n'est jamais conservé.** Les réponses privées ou marquées « ne pas stocker », celles qui demandent une connexion, celles propres à une session. Quand le visiteur se déconnecte, tout est effacé. Si une page est retirée ou devient interdite, sa copie est supprimée.
+**Ce qui n'est jamais conservé.** Les réponses privées ou marquées ne pas stocker, celles qui demandent une connexion, celles propres à une session. Quand le visiteur se déconnecte, tout est effacé. Si une page est retirée ou devient interdite, sa copie est supprimée.
 
 **Les quatre niveaux, et lequel choisir.**
 
@@ -129,9 +129,9 @@ Un fichier `.dump` est seulement accepté pour PostgreSQL. Pour MariaDB, utilise
 
 En cas de doute : **Lecture seule**. Si une saisie faite sans Internet est en conflit avec une version plus récente, la plateforme le signale au visiteur : elle n'écrase jamais en silence. Un bandeau « Hors connexion, données non synchronisées » reste visible tant qu'une saisie n'est pas envoyée.
 
-**Où l'activer.** L'interrupteur « Hors connexion » du portail, au moment du déploiement, est **à venir** : il est en cours de réalisation et il n'est pas encore dans le portail de cette version. Aujourd'hui, le hors connexion se déclare dans le manifeste de l'application (bloc `spec.offline`), ce que l'administrateur peut faire pour vous. Pour le désactiver, on retire ce bloc : le site revient au niveau « Aucun ».
+**Où l'activer.** L'interrupteur « Hors connexion au déploiement » du portail (libellé provisoire), au moment du déploiement, est **à venir** : il est en cours de réalisation et il n'est pas encore dans le portail de cette version. Aujourd'hui, le hors connexion se déclare dans le manifeste de l'application (bloc `spec.offline`), ce que l'administrateur peut faire pour vous. Pour le désactiver, on retire ce bloc : le site revient au niveau Aucun.
 
-*Capture à regénérer : le portail avec l'interrupteur « Hors connexion » :*
+*Capture à regénérer : le portail avec l'interrupteur « Hors connexion au déploiement » :*
 
 ![Interrupteur hors connexion](captures/portail-09-hors-connexion.png)
 
@@ -218,7 +218,7 @@ Si un déploiement échoue, vous n'avez rien à défaire : le retour arrière es
 ## Ce qui n'est pas encore fait ou pas vérifié
 
 - La connexion par compte client (identifiant, second facteur) n'est pas construite : le portail s'ouvre par jeton.
-- L'interrupteur « Hors connexion » au déploiement n'est pas dans le portail de cette version.
+- L'interrupteur « Hors connexion au déploiement » n'est pas dans le portail de cette version.
 - La construction et le dépôt de très gros paquets (5 à 10 Gio) n'ont pas été éprouvés de bout en bout.
 - Le déploiement sur de vraies machines de production n'a pas été essayé ; les essais utilisent des bases, une API et un navigateur réels.
 - La détection automatique des migrations d'un paquet n'est pas faite.
