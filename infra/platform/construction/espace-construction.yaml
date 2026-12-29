@@ -1,0 +1,61 @@
+# APP-05, APP-03 — espace des CONSTRUCTIONS d'images depuis un dépôt Git (domaine/construction-git.ts). Le code du
+# locataire s'y exécute : l'espace est donc fermé comme celui d'une application (APP-12), sans aucun secret, avec le profil
+# restreint, et ne parle qu'à trois destinations : la résolution de noms, le dépôt Git interne (lecture) et le registre
+# interne (écriture). Les étiquettes `souverain.internal/role` des espaces du dépôt Git et du registre sont celles que
+# l'installation pose sur les espaces de Forgejo et de Zot (ADR-19) ; si elles diffèrent, c'est CE fichier qui s'adapte.
+# Aucune étiquette `souverain.internal/locataire` ici : ce n'est pas un espace de locataire (l'image du constructeur est une
+# image de la plateforme) ; le profil restreint est imposé par les standards de sécurité des pods.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: construction
+  labels:
+    souverain.internal/role: construction
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: construction, namespace: construction }
+automountServiceAccountToken: false
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: refus-par-defaut, namespace: construction }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: sorties-de-construction, namespace: construction }
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { 'kubernetes.io/metadata.name': kube-system }
+          podSelector:
+            matchLabels: { 'k8s-app': kube-dns }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - namespaceSelector:
+            matchLabels: { 'souverain.internal/role': depot-git }
+    - to:
+        - namespaceSelector:
+            matchLabels: { 'souverain.internal/role': registre }
+---
+# Limites de l'espace entier : une construction qui s'emballe ne prive pas la grappe (valeurs posées sans source :
+# décision du MOA, voir docs/exploitation/sites-dynamiques.md).
+apiVersion: v1
+kind: ResourceQuota
+metadata: { name: quota, namespace: construction }
+spec:
+  hard:
+    pods: '4'
+    limits.cpu: '8'
+    limits.memory: 16Gi
+    limits.ephemeral-storage: 40Gi

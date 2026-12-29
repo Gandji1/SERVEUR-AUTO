@@ -39,6 +39,7 @@ import {
   type RefusSite,
 } from './site-statique.js';
 import type { AccesPresigne, DepotQuarantaine } from './envoi-presigne.js';
+import { resoudreSourceGit, type PorteConstructions } from './construction-git.js';
 import {
   analyserSource,
   controlerArchiveDeposee,
@@ -110,6 +111,8 @@ export interface Moteur {
   /** Magasin des archives ZIP déposées (APP-03) : si présent, l'archive y est validée AVANT toute mise en file. */
   readonly archives?: PorteArchives;
   readonly statique?: PorteStatique;
+  /** APP-03 : image construite pour un commit Git (construction-git.ts) ; absent, une source `git` reste refusée (501). */
+  readonly constructions?: PorteConstructions;
   /** Région de la passerelle qui sert les sites statiques : le registre porte la route (routes_passerelle). */
   readonly maintenant?: () => Date;
 }
@@ -156,6 +159,18 @@ async function sourceImage(
   if (s.type !== 'image') throw new ErreurMetier('SOURCE_INVALID', 422, 'source non image');
   exigerImageDeLOrganisation(s, await identifiantOrganisation(q, organisationId));
   return s;
+}
+
+/** APP-03 : une source `git` du manifeste devient l'image construite pour ce commit (si le résolveur est branché). */
+async function avecSourceResolue(
+  c: Client,
+  m: Pick<Moteur, 'registreInterne' | 'constructions'>,
+  organisationId: string,
+  man: Manifeste,
+): Promise<Manifeste> {
+  const source = man.spec['source'];
+  const resolue = await resoudreSourceGit(c, m, organisationId, source);
+  return resolue === source ? man : { ...man, spec: { ...man.spec, source: resolue } };
 }
 
 /** APP-02 : une seule opération à la fois par application (mise à jour ou action) ; sinon 409 synchrone. */
@@ -244,7 +259,7 @@ const parametresTache = (x: Contexte, p: Record<string, unknown>): Record<string
 export async function demanderCreation(
   c: Client,
   x: Contexte,
-  m: Pick<Moteur, 'quotas' | 'registreInterne' | 'statique' | 'archives'>,
+  m: Pick<Moteur, 'quotas' | 'registreInterne' | 'statique' | 'archives' | 'constructions'>,
   organisationId: string,
   document: unknown,
 ): Promise<{ applicationId: string; tacheId: string }> {
@@ -256,7 +271,7 @@ export async function demanderCreation(
       'APP-04 : manifeste refusé',
       erreurs.map((e) => ({ chemin: e.chemin, code: e.code, message: e.message })),
     );
-  const man = document as Manifeste;
+  const man = await avecSourceResolue(c, m, organisationId, document as Manifeste);
   // ADM-08 : un locataire suspendu ne crée rien (les applications qu'il a déjà restent intactes).
   const org = await c.query<{ etat: string }>('SELECT etat FROM organisations WHERE id = $1 AND supprime_le IS NULL', [
     organisationId,
@@ -361,13 +376,13 @@ export interface DemandeMiseAJour {
 export async function demanderMiseAJour(
   c: Client,
   x: Contexte,
-  m: Pick<Moteur, 'registreInterne' | 'statique'>,
+  m: Pick<Moteur, 'registreInterne' | 'statique' | 'constructions'>,
   applicationId: string,
   d: DemandeMiseAJour,
 ): Promise<{ tacheId: string }> {
   const app = await lireAppVerrouillee(c, applicationId);
   await exigerOrganisationActive(c, app.organisation_id);
-  const source = analyserSource(d.source, m.registreInterne);
+  const source = analyserSource(await resoudreSourceGit(c, m, app.organisation_id, d.source), m.registreInterne);
   const statique = app.classe === 'statique';
   if (source.type !== (statique ? 'archive' : 'image'))
     throw new ErreurMetier(
