@@ -69,11 +69,21 @@ export async function demarrerConsole(
   options: { executants?: Readonly<Record<string, Executant>>; config?: Record<string, unknown> } = {},
 ): Promise<Console> {
   const dist = new URL(`../../build/dist/${nomDist}`, import.meta.url).pathname;
-  execFileSync('npx', ['--no-install', 'vite', 'build', '--outDir', dist, '--emptyOutDir', '--logLevel', 'error'], {
-    cwd: WEB,
-    stdio: 'ignore',
-    env: { ...process.env, NODE_ENV: 'production' },
-  });
+  // Plusieurs fichiers construisent en parallèle (chacun dans son dossier) : un conflit passager de fichiers temporaires de Vite
+  // se rejoue au lieu de faire échouer l'essai ; une vraie erreur de construction échoue après les reprises.
+  for (let essai = 1; ; essai++) {
+    try {
+      execFileSync('npx', ['--no-install', 'vite', 'build', '--outDir', dist, '--emptyOutDir', '--logLevel', 'error'], {
+        cwd: WEB,
+        stdio: 'pipe',
+        env: { ...process.env, NODE_ENV: 'production' },
+      });
+      break;
+    } catch (e) {
+      if (essai >= 4) throw e;
+      await new Promise((ok) => setTimeout(ok, 500 + Math.random() * 2500));
+    }
+  }
   const ec = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const oidc = new VerificateurOidc([{ issuer: ISS, realm: 'plateforme', audience: 'souverain-api' }], Date.now, () =>
     Promise.resolve({ keys: [{ ...ec.publicKey.export({ format: 'jwk' }), kid: 'e1', use: 'sig' }] }),
