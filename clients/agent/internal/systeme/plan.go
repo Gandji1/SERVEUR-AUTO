@@ -45,6 +45,9 @@ type Op struct {
 	Annulation  []string
 	DejaFait    []string
 	Optionnelle bool // commande absente ou en échec : consigné, sans arrêter l'activation
+	// AnnulationFinale : l'annulation ne s'exécute qu'APRÈS le retrait des fichiers (ex. régénérer le magasin de
+	// certificats une fois le certificat supprimé) ; sinon elle s'exécute avant, quand les fichiers existent encore.
+	AnnulationFinale bool
 }
 
 // Plan est la suite des modifications, plus les fichiers que l'activation ne doit JAMAIS changer (INV-02).
@@ -104,7 +107,7 @@ func planLinux(p Params) Plan {
 		}
 		pl.Ops = append(pl.Ops, Op{
 			Desc: "régénération du magasin de certificats", Argv: []string{"update-ca-certificates"},
-			Annulation: []string{"update-ca-certificates", "--fresh"}, Optionnelle: true,
+			Annulation: []string{"update-ca-certificates", "--fresh"}, AnnulationFinale: true, Optionnelle: true,
 		})
 	}
 	pl.Ops = append(pl.Ops, Op{

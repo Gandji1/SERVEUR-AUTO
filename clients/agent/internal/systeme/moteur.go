@@ -62,7 +62,9 @@ type Journal struct {
 	Fichiers    []FichierAvant `json:"fichiers"`
 	Dossiers    []string       `json:"dossiers_crees"`
 	Annulations [][]string     `json:"annulations"`
-	Surveillees []FichierAvant `json:"surveillees"`
+	// AnnulationsFinales s'exécutent après la restauration des fichiers.
+	AnnulationsFinales [][]string     `json:"annulations_finales,omitempty"`
+	Surveillees        []FichierAvant `json:"surveillees"`
 }
 
 const tailleFichierMax = 4 << 20
@@ -202,8 +204,12 @@ func (m *Moteur) Appliquer(ctx context.Context, pl Plan) ([]string, error) {
 					continue
 				}
 			}
-			if len(op.Annulation) > 0 && !slices.ContainsFunc(j.Annulations, func(a []string) bool { return slices.Equal(a, op.Annulation) }) {
-				j.Annulations = append(j.Annulations, op.Annulation) // inscrite AVANT la commande
+			liste := &j.Annulations
+			if op.AnnulationFinale {
+				liste = &j.AnnulationsFinales
+			}
+			if len(op.Annulation) > 0 && !slices.ContainsFunc(*liste, func(a []string) bool { return slices.Equal(a, op.Annulation) }) {
+				*liste = append(*liste, op.Annulation) // inscrite AVANT la commande
 				if err := m.ecrire(j); err != nil {
 					return echec(err)
 				}
@@ -253,15 +259,18 @@ func (m *Moteur) Retirer(ctx context.Context) ([]string, error) {
 	}
 	var consignes []string
 	var erreurs []string
-	for i := len(j.Annulations) - 1; i >= 0; i-- {
-		code, _, err := m.Exec.Lancer(ctx, j.Annulations[i])
-		switch {
-		case err != nil:
-			consignes = append(consignes, "commande absente, annulation sans objet : "+j.Annulations[i][0])
-		case code != 0:
-			consignes = append(consignes, fmt.Sprintf("%s : code %d à l'annulation", j.Annulations[i][0], code))
+	annuler := func(liste [][]string) {
+		for i := len(liste) - 1; i >= 0; i-- {
+			code, _, err := m.Exec.Lancer(ctx, liste[i])
+			switch {
+			case err != nil:
+				consignes = append(consignes, "commande absente, annulation sans objet : "+liste[i][0])
+			case code != 0:
+				consignes = append(consignes, fmt.Sprintf("%s : code %d à l'annulation", liste[i][0], code))
+			}
 		}
 	}
+	annuler(j.Annulations)
 	for i := len(j.Fichiers) - 1; i >= 0; i-- {
 		f := j.Fichiers[i]
 		if f.Existait {
@@ -274,6 +283,7 @@ func (m *Moteur) Retirer(ctx context.Context) ([]string, error) {
 			erreurs = append(erreurs, err.Error())
 		}
 	}
+	annuler(j.AnnulationsFinales)
 	dossiers := slices.Clone(j.Dossiers)
 	slices.SortFunc(dossiers, func(a, b string) int { return len(b) - len(a) }) // les plus profonds d'abord
 	for _, d := range dossiers {

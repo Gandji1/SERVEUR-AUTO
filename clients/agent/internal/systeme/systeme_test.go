@@ -126,6 +126,35 @@ func TestEtatAvantApresIdentique(t *testing.T) {
 	}
 }
 
+// CLI-16 : le magasin de certificats n'est régénéré qu'APRÈS la suppression du certificat (sinon le lien du
+// magasin survit au retrait : défaut constaté dans un conteneur réel).
+func TestMagasinRegenereApresSuppressionDuCertificat(t *testing.T) {
+	r := appareil(t)
+	pl, _ := systeme.ParPlateforme("linux", params(t, r))
+	m, _ := moteur(t, &faux{})
+	if _, err := m.Appliquer(context.Background(), pl); err != nil {
+		t.Fatal(err)
+	}
+	certificat := filepath.Join(r, "usr/local/share/ca-certificates/souverainnet-r1.crt")
+	presentALaRegeneration := true
+	f := &faux{observe: func(argv []string) {
+		if argv[0] == "update-ca-certificates" {
+			_, err := os.Stat(certificat)
+			presentALaRegeneration = err == nil
+		}
+	}}
+	m.Exec = f
+	if _, err := m.Retirer(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(f.appels, func(a []string) bool { return a[0] == "update-ca-certificates" && slices.Contains(a, "--fresh") }) {
+		t.Fatal("magasin non régénéré au retrait")
+	}
+	if presentALaRegeneration {
+		t.Error("le magasin est régénéré AVANT la suppression du certificat")
+	}
+}
+
 // CLI-16 : un fichier déjà présent au même chemin est restauré tel quel (pas seulement supprimé).
 func TestFichierPreexistantRestaure(t *testing.T) {
 	r := appareil(t)

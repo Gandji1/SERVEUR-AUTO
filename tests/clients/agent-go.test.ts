@@ -61,6 +61,7 @@ const COUVERTURE: Record<string, [string, string][]> = {
     ['internal/systeme', 'TestSauvegardeAvantModification'],
     ['internal/systeme', 'TestEchecMilieuEtIdempotence'],
     ['internal/systeme', 'TestDejaFaitNEstPasDefait'],
+    ['internal/systeme', 'TestMagasinRegenereApresSuppressionDuCertificat'],
     ['cmd/souverain-agent', 'TestDesinstallation'],
   ],
   'INV-03': [['cmd/souverain-agent', 'TestActivationConsentementEtDesactivationEnDeuxActions']],
