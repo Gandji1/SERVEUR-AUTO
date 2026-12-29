@@ -35,7 +35,7 @@ admission_kyverno() {
     journal SIMULER "vérifierait la somme de kyverno-1.20.0.yaml puis appliquerait le manifeste rendu par rendre.mjs ($KYVERNO_REPLICAS réplicas du contrôleur d'admission, images par empreinte)"
     return 0
   fi
-  (cd "$ici" && sha256sum -c --quiet kyverno-1.20.0.yaml.sha256) || die "$E_SOMME" "somme de contrôle fausse pour kyverno-1.20.0.yaml : publication amont refusée"
+  (cd "$DEPOT" && sha256sum -c --quiet infra/platform/admission/kyverno/kyverno-1.20.0.yaml.sha256) || die "$E_SOMME" "somme de contrôle fausse pour kyverno-1.20.0.yaml : publication amont refusée"
   node "$ici/rendre.mjs" --replicas "$KYVERNO_REPLICAS" | kc apply --server-side --force-conflicts -f - >/dev/null
   for d in kyverno-admission-controller kyverno-background-controller kyverno-cleanup-controller kyverno-reports-controller; do
     kc -n "$NS_KYVERNO" rollout status "deployment/$d" --timeout=600s >/dev/null
