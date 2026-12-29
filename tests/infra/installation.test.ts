@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-return -- les inventaires YAML sont des documents libres, construits et modifiés par les essais */
 /**
  * Installateurs de machines (infra/installation) — ENG-08 (« installation d'une région depuis des machines vierges par
  * une procédure rejouable »), ENG-01 (versions et sources figées, aucun composant changé), ENG-10 (aucun secret dans le
@@ -103,7 +104,11 @@ function bac(mod?: (i: Inv) => void, somme?: string): Bac {
   };
 }
 const installer = (b: Bac, machine: string, roles: string, ...plus: string[]): Sortie =>
-  lancer('installer.sh', ['--inventaire', b.inv, '--machine', machine, '--role', roles, '--sans-preflight', ...plus], b.env);
+  lancer(
+    'installer.sh',
+    ['--inventaire', b.inv, '--machine', machine, '--role', roles, '--sans-preflight', ...plus],
+    b.env,
+  );
 
 /** Empreinte de l'état installé (chemins, modes, contenus) sans le journal, les sauvegardes ni les marques propres à l'exécution. */
 function etat(racine: string, sansAleatoire = false): string {
@@ -113,7 +118,15 @@ function etat(racine: string, sansAleatoire = false): string {
     const abs = join(racine, rel);
     for (const nom of readdirSync(abs).sort()) {
       const r = `${rel}/${nom}`;
-      if (['/src', '/var/log', '/var/lib/souverain-installation/sauvegardes', '/var/lib/souverain-installation/roles'].includes(r)) continue;
+      if (
+        [
+          '/src',
+          '/var/log',
+          '/var/lib/souverain-installation/sauvegardes',
+          '/var/lib/souverain-installation/roles',
+        ].includes(r)
+      )
+        continue;
       if (r.endsWith('/derniere-installation') || r.endsWith('/verrou')) continue;
       const st = statSync(join(racine, r), { throwIfNoEntry: false });
       if (st === undefined) {
@@ -123,7 +136,8 @@ function etat(racine: string, sansAleatoire = false): string {
       if (st.isDirectory()) {
         h.update(`${r}\0dossier\0${(st.mode & 0o777).toString(8)}\0`);
         marcher(r);
-      } else if (sansAleatoire && aleatoire.test(r)) h.update(`${r}\0${(st.mode & 0o777).toString(8)}\0${st.size}\0`);
+      } else if (sansAleatoire && aleatoire.test(r))
+        h.update(`${r}\0${(st.mode & 0o777).toString(8)}\0${String(st.size)}\0`);
       else h.update(`${r}\0${(st.mode & 0o777).toString(8)}\0`).update(readFileSync(join(racine, r)));
     }
   };
@@ -146,7 +160,11 @@ describe('ENG-08 — scripts : syntaxe, shellcheck, discipline', () => {
       const r = spawnSync('bash', ['-n', s], { encoding: 'utf8' });
       expect(r.status, `${s} : ${r.stderr}`).toBe(0);
     }
-    const py = spawnSync('python3', ['-I', '-c', `import ast,sys; ast.parse(open(sys.argv[1]).read())`, `${INST}/lib/inventaire.py`], { encoding: 'utf8' });
+    const py = spawnSync(
+      'python3',
+      ['-I', '-c', `import ast,sys; ast.parse(open(sys.argv[1]).read())`, `${INST}/lib/inventaire.py`],
+      { encoding: 'utf8' },
+    );
     expect(py.status, py.stderr).toBe(0);
   });
 
@@ -157,11 +175,14 @@ describe('ENG-08 — scripts : syntaxe, shellcheck, discipline', () => {
     const w = spawnSync('sh', ['-c', 'command -v shellcheck'], { encoding: 'utf8' });
     return w.status === 0 ? w.stdout.trim() : undefined;
   })();
-  it.skipIf(sc === undefined)('shellcheck : aucun avertissement (SHELLCHECK ou PATH ; sinon cet essai est ignoré)', () => {
-    const r = spawnSync(sc as string, ['-x', '-P', 'SCRIPTDIR', ...scripts()], { encoding: 'utf8', cwd: INST });
-    expect(r.stdout + r.stderr).toBe('');
-    expect(r.status).toBe(0);
-  });
+  it.skipIf(sc === undefined)(
+    'shellcheck : aucun avertissement (SHELLCHECK ou PATH ; sinon cet essai est ignoré)',
+    () => {
+      const r = spawnSync(sc as string, ['-x', '-P', 'SCRIPTDIR', ...scripts()], { encoding: 'utf8', cwd: INST });
+      expect(r.stdout + r.stderr).toBe('');
+      expect(r.status).toBe(0);
+    },
+  );
 
   it('chaque script exécutable déclare « set -euo pipefail » et porte le droit d’exécution', () => {
     for (const s of scripts().filter((x) => !x.includes('/lib/') && !x.includes('/roles/'))) {
@@ -186,15 +207,25 @@ describe('ENG-01 / ENG-10 — aucune source hors dépôts, aucune version mobile
   it('les seules URL absolues sont en https vers les hôtes de versions.lock ou de la documentation', () => {
     const lock = lire('versions.lock');
     const admis = new Set(
-      [...lock.matchAll(/^source = https:\/\/([^/\s:]+)/gm)].map((m) => m[1] as string).concat(['k3s.io', 'github.com', 'miroir.site.souverain.internal', 'www.shellcheck.net', 'json-schema.org']),
+      [...lock.matchAll(/^source = https:\/\/([^/\s:]+)/gm)]
+        .map((m) => m[1] as string)
+        .concat(['k3s.io', 'github.com', 'miroir.site.souverain.internal', 'www.shellcheck.net', 'json-schema.org']),
     );
     for (const f of fichiers()) {
       for (const m of readFileSync(f, 'utf8').matchAll(/\bhttps?:\/\/([a-z0-9.-]+)/gi)) {
         const hote = (m[1] as string).toLowerCase();
-        if (hote === 'localhost' || /^[0-9.]+$/.test(hote) || hote.endsWith('.souverain.internal') || hote.endsWith('.invalid')) continue;
+        if (
+          hote === 'localhost' ||
+          /^[0-9.]+$/.test(hote) ||
+          hote.endsWith('.souverain.internal') ||
+          hote.endsWith('.invalid')
+        )
+          continue;
         expect(admis.has(hote), `${f} cite l'hôte ${hote}`).toBe(true);
       }
-      expect(readFileSync(f, 'utf8'), f).not.toMatch(/\|\s*(ba|z)?sh\b.*curl|curl[^\n]*\|\s*(ba|z)?sh\b|:latest\b|@latest\b|version\s*=\s*"?latest/);
+      expect(readFileSync(f, 'utf8'), f).not.toMatch(
+        /\|\s*(ba|z)?sh\b.*curl|curl[^\n]*\|\s*(ba|z)?sh\b|:latest\b|@latest\b|version\s*=\s*"?latest/,
+      );
     }
   });
   it('aucune clé privée, aucun jeton : motifs usuels et gitleaks si présent', () => {
@@ -211,12 +242,14 @@ describe('ENG-01 / ENG-10 — aucune source hors dépôts, aucune version mobile
   });
   it("le modèle de variables de l'API ne porte aucune valeur secrète (secrets vides, chemins ou valeurs publiques seulement)", () => {
     const secrets = new Set(
-      [...lire('docs/exploitation/variables-api.md').matchAll(/^\| `(SOUVERAIN_[A-Z_]+)` \| secret \|/gm)].map((m) => m[1] as string),
+      [...lire('docs/exploitation/variables-api.md').matchAll(/^\| `(SOUVERAIN_[A-Z_]+)` \| secret \|/gm)].map(
+        (m) => m[1] as string,
+      ),
     );
     expect(secrets.size).toBeGreaterThan(3);
     for (const l of lire('infra/installation/variables-api.exemple.env').split('\n')) {
       const m = /^([A-Z_]+)=(.*)$/.exec(l);
-      if (m !== null && secrets.has(m[1] as string)) expect(m[2], `${m[1]} doit rester vide`).toBe('');
+      if (m !== null && secrets.has(m[1] as string)) expect(m[2], `${m[1] as string} doit rester vide`).toBe('');
     }
   });
   it('variables-api.obligatoires recoupe le tableau §1 de docs/exploitation/variables-api.md et le modèle', () => {
@@ -245,7 +278,11 @@ describe('ENG-08 — inventaire : schéma, validateur, sémantique', () => {
     dossiers.push(d);
     const f = join(d, 'inv.json');
     writeFileSync(f, JSON.stringify(inv));
-    const r = spawnSync('python3', ['-I', `${INST}/lib/inventaire.py`, 'valider', f, `${INST}/inventaire.schema.json`], { encoding: 'utf8' });
+    const r = spawnSync(
+      'python3',
+      ['-I', `${INST}/lib/inventaire.py`, 'valider', f, `${INST}/inventaire.schema.json`],
+      { encoding: 'utf8' },
+    );
     return { code: r.status, out: r.stdout + r.stderr, stdout: r.stdout, stderr: r.stderr };
   };
 
@@ -253,7 +290,17 @@ describe('ENG-08 — inventaire : schéma, validateur, sémantique', () => {
     expect(valideAjv(exemple()), JSON.stringify(valideAjv.errors)).toBe(true);
     const r = valider(exemple());
     expect(r.code, r.out).toBe(0);
-    const y = spawnSync('python3', ['-I', `${INST}/lib/inventaire.py`, 'valider', `${INST}/inventaire.exemple.yaml`, `${INST}/inventaire.schema.json`], { encoding: 'utf8' });
+    const y = spawnSync(
+      'python3',
+      [
+        '-I',
+        `${INST}/lib/inventaire.py`,
+        'valider',
+        `${INST}/inventaire.exemple.yaml`,
+        `${INST}/inventaire.schema.json`,
+      ],
+      { encoding: 'utf8' },
+    );
     expect(y.status, y.stderr).toBe(0);
   });
 
@@ -266,27 +313,75 @@ describe('ENG-08 — inventaire : schéma, validateur, sémantique', () => {
     ['rôles en double', (i) => (i['machines'][0]['roles'] = ['socle', 'socle']), true, /double/],
     ['version de schéma 2', (i) => (i['version'] = 2), true, /version/],
     ['préfixe de l’adresse virtuelle absent', (i) => (i['api_virtuelle'] = '10.60.0.10'), true, /api_virtuelle/],
-    ['empreinte d’image non sha256', (i) => (i['machines'][2]['passerelle']['empreinte'] = 'latest'), true, /empreinte/],
+    [
+      'empreinte d’image non sha256',
+      (i) => (i['machines'][2]['passerelle']['empreinte'] = 'latest'),
+      true,
+      /empreinte/,
+    ],
     ['machine sans interface', (i) => delete i['machines'][0]['interface'], true, /interface/],
     ['noms de machine en double', (i) => (i['machines'][1]['nom'] = 'bas-1'), false, /nom « bas-1 » en double/],
-    ['adresses en double', (i) => (i['machines'][1]['adresse'] = '10.60.0.2'), false, /adresse « 10.60.0.2 » en double/],
+    [
+      'adresses en double',
+      (i) => (i['machines'][1]['adresse'] = '10.60.0.2'),
+      false,
+      /adresse « 10.60.0.2 » en double/,
+    ],
     ['octet d’adresse hors plage', (i) => (i['machines'][0]['adresse'] = '10.60.0.300'), false, /IPv4 invalide/],
     ['deux serveurs de contrôle seulement', (i) => (i['machines'][4]['roles'] = ['dns']), false, /nombre impair/],
     ['rôle socle sans bloc socle', (i) => delete i['machines'][0]['socle'], false, /bloc « socle »/],
     ['nœud de travail sans identifiant', (i) => delete i['machines'][5]['noeud'], false, /bloc « noeud »/],
-    ['deux primaires DNS', (i) => (i['machines'][3]['dns'] = { ...i['machines'][2]['dns'], adresse_autorite: '10.60.0.12' }), false, /un primaire masqué/],
-    ['aucun secondaire DNS', (i) => ((i['machines'][3]['roles'] = ['serveur-controle', 'passerelle']), (i['machines'][4]['roles'] = ['serveur-controle'])), false, /au moins un secondaire/],
-    ['frontal sur le primaire', (i) => (i['machines'][2]['dns']['frontal'] = { adresse: '192.0.2.9', reseaux_locaux: ['10.70.8.0/22'] }), false, /primaire est masqué/],
-    ['frontal et PowerDNS sur la même adresse', (i) => (i['machines'][3]['dns']['frontal']['adresse'] = '10.60.0.12'), false, /même adresse/],
-    ['primaire qui notifie une adresse inconnue', (i) => (i['machines'][2]['dns']['secondaires'] = ['10.60.0.99']), false, /n'est l'adresse d'aucun secondaire/],
-    ['plateforme hors serveur de contrôle', (i) => (i['machines'][2]['roles'] = ['plateforme', 'dns']), false, /serveur de contrôle/],
-    ['adresse virtuelle prise par une machine', (i) => (i['api_virtuelle'] = '10.60.0.11/24'), false, /adresse virtuelle/],
+    [
+      'deux primaires DNS',
+      (i) => (i['machines'][3]['dns'] = { ...i['machines'][2]['dns'], adresse_autorite: '10.60.0.12' }),
+      false,
+      /un primaire masqué/,
+    ],
+    [
+      'aucun secondaire DNS',
+      (i) => (
+        (i['machines'][3]['roles'] = ['serveur-controle', 'passerelle']),
+        (i['machines'][4]['roles'] = ['serveur-controle'])
+      ),
+      false,
+      /au moins un secondaire/,
+    ],
+    [
+      'frontal sur le primaire',
+      (i) => (i['machines'][2]['dns']['frontal'] = { adresse: '192.0.2.9', reseaux_locaux: ['10.70.8.0/22'] }),
+      false,
+      /primaire est masqué/,
+    ],
+    [
+      'frontal et PowerDNS sur la même adresse',
+      (i) => (i['machines'][3]['dns']['frontal']['adresse'] = '10.60.0.12'),
+      false,
+      /même adresse/,
+    ],
+    [
+      'primaire qui notifie une adresse inconnue',
+      (i) => (i['machines'][2]['dns']['secondaires'] = ['10.60.0.99']),
+      false,
+      /n'est l'adresse d'aucun secondaire/,
+    ],
+    [
+      'plateforme hors serveur de contrôle',
+      (i) => (i['machines'][2]['roles'] = ['plateforme', 'dns']),
+      false,
+      /serveur de contrôle/,
+    ],
+    [
+      'adresse virtuelle prise par une machine',
+      (i) => (i['api_virtuelle'] = '10.60.0.11/24'),
+      false,
+      /adresse virtuelle/,
+    ],
   ];
   for (const [nom, mod, schemaViole, message] of cas) {
     it(`refus : ${nom}`, () => {
       const i = exemple();
       mod(i);
-      expect(valideAjv(i) === false, `Ajv : ${JSON.stringify(valideAjv.errors)}`).toBe(schemaViole);
+      expect(!valideAjv(i), `Ajv : ${JSON.stringify(valideAjv.errors)}`).toBe(schemaViole);
       const r = valider(i);
       expect(r.code, r.out).toBe(3);
       expect(r.out).toMatch(message);
@@ -300,7 +395,15 @@ describe('ENG-08 — --simuler : exact, stable, sans effet', () => {
     const b = bac();
     return lancer(
       'installer.sh',
-      ['--inventaire', 'infra/installation/inventaire.exemple.yaml', '--machine', machine, '--role', roles, '--simuler'],
+      [
+        '--inventaire',
+        'infra/installation/inventaire.exemple.yaml',
+        '--machine',
+        machine,
+        '--role',
+        roles,
+        '--simuler',
+      ],
       { SOUVERAIN_RACINE: b.racine },
     );
   };
@@ -335,11 +438,10 @@ describe('ENG-08 — --simuler : exact, stable, sans effet', () => {
       chmodSync(join(bin, c), 0o755);
     }
     const avant = etat(b.racine);
-    const r = lancer(
-      'installer.sh',
-      ['--inventaire', b.inv, '--machine', 'poly-1', '--role', 'tout', '--simuler'],
-      { SOUVERAIN_RACINE: b.racine, PATH: `${bin}:${BASE_ENV['PATH'] as string}` },
-    );
+    const r = lancer('installer.sh', ['--inventaire', b.inv, '--machine', 'poly-1', '--role', 'tout', '--simuler'], {
+      SOUVERAIN_RACINE: b.racine,
+      PATH: `${bin}:${BASE_ENV['PATH'] as string}`,
+    });
     // L'inventaire du bac porte des empreintes valides : aucune alerte d'exemple, mais des fichiers à fournir.
     expect(r.code, r.out).toBe(0);
     expect(existsSync(appels) ? readFileSync(appels, 'utf8') : '').toBe('');
@@ -350,9 +452,11 @@ describe('ENG-08 — --simuler : exact, stable, sans effet', () => {
   it('reprend les versions de versions.lock (jamais de valeur écrite en double) et les images par empreinte', () => {
     const r = simuler('poly-1');
     const lock = lire('versions.lock');
-    expect(r.out).toContain(`${/^\[k3s\]\nadr = .*\nversion = (.*)$/m.exec(lock)?.[1] as string}`);
+    expect(r.out).toContain(/^\[k3s\]\nadr = .*\nversion = (.*)$/m.exec(lock)?.[1] as string);
     expect(r.out).toContain('pdns-auth-51@sha256:a8e7fafd960caec0253d63cb0bac5ee0620d5e8ea34e942b023240f19fcdc556');
-    expect(r.out).toContain('keycloak/keycloak@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3');
+    expect(r.out).toContain(
+      'keycloak/keycloak@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3',
+    );
     expect(r.out).toContain('keepalived=1:2.3.4-1');
   });
   it('signale l’empreinte d’image d’exemple en simulation (alerte), la refuse en réel (code 4)', () => {
@@ -382,9 +486,15 @@ describe('ENG-01 / ENG-08 — refus clairs : inventaire, version, somme, source,
   });
   it('inventaire absent ou illisible : code 3', () => {
     const b = bac();
-    expect(lancer('installer.sh', ['--inventaire', join(b.dir, 'absent.yaml'), '--role', 'socle', '--simuler'], b.env).code).toBe(3);
+    expect(
+      lancer('installer.sh', ['--inventaire', join(b.dir, 'absent.yaml'), '--role', 'socle', '--simuler'], b.env).code,
+    ).toBe(3);
     writeFileSync(join(b.dir, 'casse.yaml'), 'machines: [\n');
-    const r = lancer('installer.sh', ['--inventaire', join(b.dir, 'casse.yaml'), '--machine', 'x', '--role', 'socle', '--simuler'], b.env);
+    const r = lancer(
+      'installer.sh',
+      ['--inventaire', join(b.dir, 'casse.yaml'), '--machine', 'x', '--role', 'socle', '--simuler'],
+      b.env,
+    );
     expect(r.code, r.out).toBe(3);
   });
   it('machine inconnue de l’inventaire, rôle non attribué, rôle inconnu', () => {
@@ -428,10 +538,14 @@ describe('ENG-01 / ENG-08 — refus clairs : inventaire, version, somme, source,
   });
   it('image non figée par empreinte dans versions.lock : code 4', () => {
     const b = bac();
-    const r = lancer('installer.sh', ['--inventaire', b.inv, '--machine', 'poly-1', '--role', 'dns', '--sans-preflight'], {
-      ...b.env,
-      SOUVERAIN_VERSIONS_LOCK: verrou(b, (t) => t.replace(/(\[pdns-auth\][\s\S]*?empreinte = ).*/, '$1sha256:court')),
-    });
+    const r = lancer(
+      'installer.sh',
+      ['--inventaire', b.inv, '--machine', 'poly-1', '--role', 'dns', '--sans-preflight'],
+      {
+        ...b.env,
+        SOUVERAIN_VERSIONS_LOCK: verrou(b, (t) => t.replace(/(\[pdns-auth\][\s\S]*?empreinte = ).*/, '$1sha256:court')),
+      },
+    );
     expect(r.code, r.out).toBe(4);
     expect(r.out).toMatch(/non figée par empreinte/);
   });
@@ -473,13 +587,24 @@ describe('ENG-01 / ENG-08 — refus clairs : inventaire, version, somme, source,
     // Téléchargement d'un hôte qui n'est ni dans versions.lock ni déclaré par le MOA : refus (7) avant tout accès réseau.
     const b = bac();
     const essai = (url: string): Sortie => {
-      const r = spawnSync('bash', ['-c', `set -euo pipefail; export INSTALL_DIR='${INST}'; . '${INST}/lib/commun.sh'; INV_SOURCES_BINAIRES=''; url_autorisee '${url}'`], {
-        encoding: 'utf8',
-        env: { ...BASE_ENV, SOUVERAIN_RACINE: b.racine },
-      });
+      const r = spawnSync(
+        'bash',
+        [
+          '-c',
+          `set -euo pipefail; export INSTALL_DIR='${INST}'; . '${INST}/lib/commun.sh'; INV_SOURCES_BINAIRES=''; url_autorisee '${url}'`,
+        ],
+        {
+          encoding: 'utf8',
+          env: { ...BASE_ENV, SOUVERAIN_RACINE: b.racine },
+        },
+      );
       return { code: r.status, out: r.stdout + r.stderr, stdout: r.stdout, stderr: r.stderr };
     };
-    for (const url of ['https://telechargement.exemple.net/k3s', 'https://github.com.evil.example/k3s', 'http://github.com/k3s-io/k3s']) {
+    for (const url of [
+      'https://telechargement.exemple.net/k3s',
+      'https://github.com.evil.example/k3s',
+      'http://github.com/k3s-io/k3s',
+    ]) {
       const r = essai(url);
       expect(r.code, `${url} : ${r.out}`).toBe(7);
       expect(r.out).toMatch(/source (hors dépôts autorisés|refusée)/);
@@ -507,11 +632,48 @@ describe('ENG-01 / ENG-08 — refus clairs : inventaire, version, somme, source,
     const sansMoteur = { ...b.env, SOUVERAIN_MOTEUR: '', PATH: '/usr/bin:/bin' };
     const bin = join(b.dir, 'vide');
     mkdirSync(bin);
-    for (const c of ['bash', 'sed', 'awk', 'grep', 'cat', 'mktemp', 'rm', 'python3', 'sha256sum', 'cut', 'date', 'id', 'dirname', 'mkdir', 'chmod', 'tr', 'sort', 'paste', 'head', 'od', 'base64', 'install', 'cmp', 'stat', 'mv', 'cp', 'basename', 'env', 'hostname', 'flock', 'ls', 'ln']) {
+    for (const c of [
+      'bash',
+      'sed',
+      'awk',
+      'grep',
+      'cat',
+      'mktemp',
+      'rm',
+      'python3',
+      'sha256sum',
+      'cut',
+      'date',
+      'id',
+      'dirname',
+      'mkdir',
+      'chmod',
+      'tr',
+      'sort',
+      'paste',
+      'head',
+      'od',
+      'base64',
+      'install',
+      'cmp',
+      'stat',
+      'mv',
+      'cp',
+      'basename',
+      'env',
+      'hostname',
+      'flock',
+      'ls',
+      'ln',
+    ]) {
       const w = spawnSync('sh', ['-c', `command -v ${c}`], { encoding: 'utf8' }).stdout.trim();
       if (w) spawnSync('ln', ['-sf', w, join(bin, c)]);
     }
-    const r = lancer('installer.sh', ['--inventaire', b.inv, '--machine', 'poly-1', '--role', 'dns', '--sans-preflight'], { ...sansMoteur, PATH: bin });
+    const r = lancer(
+      'installer.sh',
+      ['--inventaire', b.inv, '--machine', 'poly-1', '--role', 'dns', '--sans-preflight'],
+      { ...sansMoteur, PATH: bin },
+    );
     expect(r.code, r.out).toBe(8);
     expect(r.out).toMatch(/moteur de conteneurs absent/);
     expect(r.out).toMatch(/B7/);
@@ -524,8 +686,8 @@ describe('ENG-08 — preflight : verdict clair sur des relevés fournis', () => 
   dossiers.push(dossier);
   const proc = (coeurs: number, memGo: number, swap = false): string => {
     const p = mkdtempSync(join(dossier, 'proc-'));
-    writeFileSync(join(p, 'cpuinfo'), Array.from({ length: coeurs }, (_, i) => `processor\t: ${i}\n`).join(''));
-    writeFileSync(join(p, 'meminfo'), `MemTotal:       ${memGo * 1024 * 1024} kB\nMemFree: 1 kB\n`);
+    writeFileSync(join(p, 'cpuinfo'), Array.from({ length: coeurs }, (_, i) => `processor\t: ${String(i)}\n`).join(''));
+    writeFileSync(join(p, 'meminfo'), `MemTotal:       ${String(memGo * 1024 * 1024)} kB\nMemFree: 1 kB\n`);
     writeFileSync(join(p, 'swaps'), `Filename Type Size Used Priority\n${swap ? '/dev/x partition 1 0 -2\n' : ''}`);
     return p;
   };
@@ -536,7 +698,10 @@ describe('ENG-08 — preflight : verdict clair sur des relevés fournis', () => 
   };
   const ss = (lignes: string): string => {
     const f = join(dossier, `ss-${createHash('sha1').update(lignes).digest('hex').slice(0, 8)}`);
-    writeFileSync(f, `#!/bin/sh\ncase "$*" in *-ltn*) printf '${lignes.replace(/%/g, '%%').replace(/\n/g, '\\n')}\\n';; esac\n`);
+    writeFileSync(
+      f,
+      `#!/bin/sh\ncase "$*" in *-ltn*) printf '${lignes.replace(/%/g, '%%').replace(/\n/g, '\\n')}\\n';; esac\n`,
+    );
     chmodSync(f, 0o755);
     return f;
   };
@@ -561,7 +726,17 @@ describe('ENG-08 — preflight : verdict clair sur des relevés fournis', () => 
     expect(r.out).toMatch(/^OK +ports-serveur-controle : ports libres/m);
   });
   it('refuse : mémoire insuffisante, processeur insuffisant, système et noyau non conformes (code 6, chaque défaut nommé)', () => {
-    const r = pre({ ...bon(), SOUVERAIN_PROC: proc(4, 8), SOUVERAIN_OS_RELEASE: osr('ubuntu', '24.04'), SOUVERAIN_NOYAU: '4.19.0', SOUVERAIN_CGROUP_TYPE: 'tmpfs' }, '--role', 'serveur-controle');
+    const r = pre(
+      {
+        ...bon(),
+        SOUVERAIN_PROC: proc(4, 8),
+        SOUVERAIN_OS_RELEASE: osr('ubuntu', '24.04'),
+        SOUVERAIN_NOYAU: '4.19.0',
+        SOUVERAIN_CGROUP_TYPE: 'tmpfs',
+      },
+      '--role',
+      'serveur-controle',
+    );
     expect(r.code, r.out).toBe(6);
     expect(r.out).toMatch(/^ERREUR +systeme : Ubuntu 26.04 exigé/m);
     expect(r.out).toMatch(/^ERREUR +processeur : 4 cœurs, 8 exigés/m);
@@ -571,7 +746,11 @@ describe('ENG-08 — preflight : verdict clair sur des relevés fournis', () => 
     expect(r.out).toMatch(/VERDICT : REFUSÉ \(5 erreur/);
   });
   it('refuse : disque presque plein, architecture, droits ; le mode laboratoire abaisse les seuils et le dit', () => {
-    const r = pre({ ...bon(), SOUVERAIN_DISQUE_LIBRE_GO: '5', SOUVERAIN_ARCH: 'aarch64', SOUVERAIN_PREFLIGHT_SANS_RACINE: '0' }, '--role', 'socle');
+    const r = pre(
+      { ...bon(), SOUVERAIN_DISQUE_LIBRE_GO: '5', SOUVERAIN_ARCH: 'aarch64', SOUVERAIN_PREFLIGHT_SANS_RACINE: '0' },
+      '--role',
+      'socle',
+    );
     expect(r.out).toMatch(/^ERREUR +disque : 5 Go libres/m);
     expect(r.out).toMatch(/^ERREUR +architecture/m);
     if (spawnSync('id', ['-u'], { encoding: 'utf8' }).stdout.trim() !== '0') expect(r.out).toMatch(/^ERREUR +droits/m);
@@ -632,12 +811,16 @@ describe('ENG-08 — idempotence, reprise, convergence, retour arrière (arbores
     const ref = lire('lab/banc/k3s-config.yaml');
     expect(cfg).toContain('tls-san: [10.60.0.77]');
     expect(cfg).not.toContain('tls-san: [10.60.0.10]');
-    for (const l of ref.split('\n').filter((x) => x && !x.startsWith('#') && !x.startsWith('tls-san'))) expect(cfg, l).toContain(l);
+    for (const l of ref.split('\n').filter((x) => x && !x.startsWith('#') && !x.startsWith('tls-san')))
+      expect(cfg, l).toContain(l);
     expect(cfg).toMatch(/node-name: poly-1\nnode-ip: 10\.60\.0\.11/);
     expect(cfg).toContain('cluster-init: true');
     const cles = readFileSync(join(b.racine, 'etc/keepalived/keepalived.conf'), 'utf8');
-    expect(cles).toMatch(/interface eno1[\s\S]*priority 150[\s\S]*unicast_src_ip 10\.60\.0\.11[\s\S]*10\.60\.0\.12\n\s+10\.60\.0\.13[\s\S]*10\.60\.0\.77\/24/);
-    for (const f of ['etc/rancher/k3s/token', 'etc/rancher/k3s/config.yaml', 'etc/souverain/dns/pdns.conf']) expect(statSync(join(b.racine, f)).mode & 0o777, f).toBe(0o600);
+    expect(cles).toMatch(
+      /interface eno1[\s\S]*priority 150[\s\S]*unicast_src_ip 10\.60\.0\.11[\s\S]*10\.60\.0\.12\n\s+10\.60\.0\.13[\s\S]*10\.60\.0\.77\/24/,
+    );
+    for (const f of ['etc/rancher/k3s/token', 'etc/rancher/k3s/config.yaml', 'etc/souverain/dns/pdns.conf'])
+      expect(statSync(join(b.racine, f)).mode & 0o777, f).toBe(0o600);
     for (const s of ['cle-api-dns', 'cle-tsig']) expect(statSync(join(b.secrets, s)).mode & 0o777, s).toBe(0o600);
     const pdns = readFileSync(join(b.racine, 'etc/souverain/dns/pdns.conf'), 'utf8');
     expect(pdns).toContain('primary=yes');
@@ -676,7 +859,8 @@ describe('ENG-08 — idempotence, reprise, convergence, retour arrière (arbores
     expect(readFileSync(join(b.racine, 'etc/rancher/k3s/token'), 'utf8')).toBe('jeton-fourni-par-le-moa');
     expect(readFileSync(join(b.racine, 'etc/keepalived/keepalived.conf'), 'utf8')).toMatch(/priority 140/);
     const dd = readFileSync(join(b.racine, 'etc/systemd/system/souverain-dnsdist.service'), 'utf8');
-    for (const p of ['53:53/udp', '53:53/tcp', '853:853/tcp', '443:443/tcp']) expect(dd).toContain(`-p 192.0.2.21:${p}`);
+    for (const p of ['53:53/udp', '53:53/tcp', '853:853/tcp', '443:443/tcp'])
+      expect(dd).toContain(`-p 192.0.2.21:${p}`);
     expect(dd).toMatch(/dnsdist-20@sha256:f77615179b015637b8736d550343c99235c01539ac60dcfa4a6e02f4ffc46d05/);
     expect(readFileSync(join(b.racine, 'etc/souverain/dns/cert.pem'), 'utf8')).toMatch(/BEGIN CERTIFICATE/);
   });
@@ -690,7 +874,9 @@ describe('ENG-08 — idempotence, reprise, convergence, retour arrière (arbores
     expect(cfg).toContain('server: https://10.60.0.10:6443');
     expect(cfg).toContain('souverain.internal/noeud=calcul-1-0001');
     expect(cfg).toContain('souverain.internal/non-admis=true:NoExecute');
-    expect(readFileSync(join(b.racine, 'etc/systemd/system/k3s-agent.service'), 'utf8')).toContain('ExecStart=/usr/local/bin/k3s agent');
+    expect(readFileSync(join(b.racine, 'etc/systemd/system/k3s-agent.service'), 'utf8')).toContain(
+      'ExecStart=/usr/local/bin/k3s agent',
+    );
     expect(statSync(join(b.racine, 'etc/rancher/k3s/token')).mode & 0o777).toBe(0o600);
   });
   it('socle : configurations du dépôt réutilisées, zone interne dérivée de l’inventaire, relais systemd-resolved désactivé', () => {
@@ -705,8 +891,12 @@ describe('ENG-08 — idempotence, reprise, convergence, retour arrière (arbores
     expect(zone).toMatch(/bas-1 +IN A +10\.60\.0\.2/);
     expect(zone).toMatch(/bas-2 +IN A +10\.60\.0\.3/);
     expect(zone).toMatch(/registre +IN A +10\.60\.0\.3/);
-    expect(readFileSync(join(b.racine, 'etc/systemd/resolved.conf.d/souverain.conf'), 'utf8')).toContain('DNSStubListener=no');
-    expect(readFileSync(join(b.racine, 'etc/systemd/system/tangd.socket.d/souverain.conf'), 'utf8')).toContain('ListenStream=7500');
+    expect(readFileSync(join(b.racine, 'etc/systemd/resolved.conf.d/souverain.conf'), 'utf8')).toContain(
+      'DNSStubListener=no',
+    );
+    expect(readFileSync(join(b.racine, 'etc/systemd/system/tangd.socket.d/souverain.conf'), 'utf8')).toContain(
+      'ListenStream=7500',
+    );
   });
   it('reprise : une étape interrompue est rejouée seule, les étapes faites sont sautées, l’état final est celui d’une exécution propre', () => {
     const propre = bac();
@@ -726,7 +916,9 @@ describe('ENG-08 — idempotence, reprise, convergence, retour arrière (arbores
     const c = bac();
     const e = installer(c, 'poly-2', 'serveur-controle');
     expect(e.code, e.out).toBe(8);
-    expect(existsSync(join(c.racine, 'var/lib/souverain-installation/etapes/serveur-controle/configuration'))).toBe(true);
+    expect(existsSync(join(c.racine, 'var/lib/souverain-installation/etapes/serveur-controle/configuration'))).toBe(
+      true,
+    );
     expect(existsSync(join(c.racine, 'var/lib/souverain-installation/etapes/serveur-controle/jeton'))).toBe(false);
     mkdirSync(c.secrets, { recursive: true });
     writeFileSync(join(c.secrets, 'k3s-token'), 'jeton');
@@ -762,7 +954,11 @@ describe('ENG-08 — idempotence, reprise, convergence, retour arrière (arbores
     writeFileSync(b.inv, stringify(inv));
     expect(installer(b, 'poly-1', 'serveur-controle').code).toBe(0);
     expect(readFileSync(join(b.racine, 'etc/rancher/k3s/config.yaml'), 'utf8')).not.toBe(avant);
-    const sim = lancer('desinstaller.sh', ['--inventaire', b.inv, '--machine', 'poly-1', '--revenir', '--simuler'], b.env);
+    const sim = lancer(
+      'desinstaller.sh',
+      ['--inventaire', b.inv, '--machine', 'poly-1', '--revenir', '--simuler'],
+      b.env,
+    );
     expect(sim.out).toMatch(/SIMULER restaurerait \/etc\/rancher\/k3s\/config\.yaml/);
     const r = lancer('desinstaller.sh', ['--inventaire', b.inv, '--machine', 'poly-1', '--revenir', 'dernier'], b.env);
     expect(r.code, r.out).toBe(0);
@@ -775,14 +971,17 @@ describe('ENG-08 — idempotence, reprise, convergence, retour arrière (arbores
     expect(r2.code, r2.out).toBe(0);
     expect(existsSync(join(c.racine, 'etc/souverain/dns/pdns.conf'))).toBe(false);
     expect(existsSync(join(c.secrets, 'cle-api-dns'))).toBe(true);
-    expect(lancer('desinstaller.sh', ['--inventaire', c.inv, '--machine', 'poly-1', '--revenir', 'inconnu'], c.env).code).toBe(2);
+    expect(
+      lancer('desinstaller.sh', ['--inventaire', c.inv, '--machine', 'poly-1', '--revenir', 'inconnu'], c.env).code,
+    ).toBe(2);
   });
   it('désinstallation : retire unités, configuration et marques ; garde secrets et données ; refuse les nœuds ; la purge exige une confirmation', () => {
     const b = bac();
     expect(installer(b, 'poly-1', 'dns,passerelle').code).toBe(0);
     mkdirSync(join(b.racine, 'var/lib/souverain/pdns'), { recursive: true });
     writeFileSync(join(b.racine, 'var/lib/souverain/pdns/pdns.sqlite3'), 'donnees');
-    const d = (...a: string[]): Sortie => lancer('desinstaller.sh', ['--inventaire', b.inv, '--machine', 'poly-1', ...a], b.env);
+    const d = (...a: string[]): Sortie =>
+      lancer('desinstaller.sh', ['--inventaire', b.inv, '--machine', 'poly-1', ...a], b.env);
     const sim = d('--role', 'dns', '--simuler');
     expect(sim.code, sim.out).toBe(0);
     expect(existsSync(join(b.racine, 'etc/souverain/dns/pdns.conf'))).toBe(true);
@@ -799,7 +998,11 @@ describe('ENG-08 — idempotence, reprise, convergence, retour arrière (arbores
     expect(sans.out).toMatch(/--confirmer-destruction/);
     const refus = d('--role', 'serveur-controle');
     expect(refus.code, refus.out).toBe(8);
-    const noeud = lancer('desinstaller.sh', ['--inventaire', b.inv, '--machine', 'calcul-1', '--role', 'noeud-travail'], b.env);
+    const noeud = lancer(
+      'desinstaller.sh',
+      ['--inventaire', b.inv, '--machine', 'calcul-1', '--role', 'noeud-travail'],
+      b.env,
+    );
     expect(noeud.code, noeud.out).toBe(8);
     expect(noeud.out).toMatch(/noeuds\.md/);
     expect(installer(b, 'poly-1', 'dns').code).toBe(0);
@@ -829,7 +1032,13 @@ describe('ENG-10 / ENG-08 — variables de l’API : fusion, refus, secrets gén
     const a = appeler(bac(), undefined);
     expect(a.code, a.out).toBe(8);
     expect(a.out).toMatch(/variables-api\.env/);
-    const b = appeler(bac(), obligatoires.slice(2).map((n) => `${n}=x`).join('\n'));
+    const b = appeler(
+      bac(),
+      obligatoires
+        .slice(2)
+        .map((n) => `${n}=x`)
+        .join('\n'),
+    );
     expect(b.code, b.out).toBe(8);
     expect(b.out).toContain(obligatoires[0] as string);
     expect(b.out).toContain(obligatoires[1] as string);
@@ -855,11 +1064,16 @@ describe('ENG-10 / ENG-08 — variables de l’API : fusion, refus, secrets gén
     const r = appeler(b, `# commentaire\n${complet()}\nSOUVERAIN_PANNEAU_ORIGINE=https://admin.exemple.invalid\n`);
     expect(r.code, r.out).toBe(0);
     const sortie = readFileSync(join(b.dir, 'env.sortie'), 'utf8');
-    for (const n of lire('infra/installation/variables-api.obligatoires').split('\n').filter((l) => /^SOUVERAIN_/.test(l)).map((l) => l.split(' ')[0] as string)) {
+    for (const n of lire('infra/installation/variables-api.obligatoires')
+      .split('\n')
+      .filter((l) => /^SOUVERAIN_/.test(l))
+      .map((l) => l.split(' ')[0] as string)) {
       expect(sortie, n).toMatch(new RegExp(`^${n}=.+$`, 'm'));
     }
     expect(sortie).toContain('SOUVERAIN_PROFIL=prod');
-    expect(sortie).toMatch(/^SOUVERAIN_PG_APP=postgres:\/\/souverain_app:[0-9a-f]{48}@souverain-controle-pg-rw\.souverain-controle\.svc:5432\/app$/m);
+    expect(sortie).toMatch(
+      /^SOUVERAIN_PG_APP=postgres:\/\/souverain_app:[0-9a-f]{48}@souverain-controle-pg-rw\.souverain-controle\.svc:5432\/app$/m,
+    );
     expect(sortie).toMatch(/^SOUVERAIN_PG_MIGRATION=postgres:\/\/souverain_migration:[0-9a-f]{48}@/m);
     const curseurs = /^SOUVERAIN_CLE_CURSEURS=(.+)$/m.exec(sortie)?.[1];
     const crochets = /^SOUVERAIN_CLE_CROCHETS=(.+)$/m.exec(sortie)?.[1];
@@ -896,7 +1110,13 @@ describe('ENG-08 / DNS-11 — sondes de verifier-installation.sh (commandes remp
 
   it('socle : ports, résolution, annonce Tang conformes → CONFORME ; l’absence de systemd est IGNORÉE, jamais comptée réussie', () => {
     const b = bac();
-    const r = verifier(b, 'bas-1', outils(b, { ss: 'LISTEN 0 1 0.0.0.0:53 0.0.0.0:*\nLISTEN 0 1 0.0.0.0:7500 0.0.0.0:*\nUNCONN 0 0 0.0.0.0:123 0.0.0.0:*' }));
+    const r = verifier(
+      b,
+      'bas-1',
+      outils(b, {
+        ss: 'LISTEN 0 1 0.0.0.0:53 0.0.0.0:*\nLISTEN 0 1 0.0.0.0:7500 0.0.0.0:*\nUNCONN 0 0 0.0.0.0:123 0.0.0.0:*',
+      }),
+    );
     expect(r.out).toMatch(/^OK +port-tcp-53 : en écoute/m);
     expect(r.out).toMatch(/^OK +dns-registre\.site\.souverain\.internal@10\.60\.0\.2 : réponse NOERROR/m);
     expect(r.out).toMatch(/^OK +tang-annonce/m);
@@ -917,7 +1137,13 @@ describe('ENG-08 / DNS-11 — sondes de verifier-installation.sh (commandes remp
     const sans = outils(b, { ss: 'LISTEN 0 1 10.60.0.11:53 0.0.0.0:*', dig: 'sans statut' });
     const r = verifier(b, 'poly-1', sans, '--role', 'dns');
     expect(r.out).toMatch(/^ECHEC +dns-exemple\.invalid@10\.60\.0\.11 : aucune réponse DNS/m);
-    const nx = verifier(b, 'poly-1', outils(b, { ss: 'LISTEN 0 1 10.60.0.11:53 0.0.0.0:*', dig: 'status: NXDOMAIN' }), '--role', 'dns');
+    const nx = verifier(
+      b,
+      'poly-1',
+      outils(b, { ss: 'LISTEN 0 1 10.60.0.11:53 0.0.0.0:*', dig: 'status: NXDOMAIN' }),
+      '--role',
+      'dns',
+    );
     expect(nx.out).toMatch(/le serveur répond mais ne sert pas ce nom/);
   });
   it('API : 401 sans jeton = vivante ; 502 ou absence = ECHEC ; HTTPS de la passerelle : 000 = aucun site servi', () => {
@@ -937,9 +1163,21 @@ describe('ENG-08 / DNS-11 — sondes de verifier-installation.sh (commandes remp
     // Sans systemd actif, les sondes de grappe sont IGNORÉES (jamais « réussies »).
     const r = verifier(b, 'poly-1', outils(b, { curl: '401' }), '--role', 'plateforme');
     expect(r.out).toMatch(/^IGNORÉ +plateforme : k3s ou systemd absent/m);
-    const p = verifier(b, 'poly-1', outils(b, { ss: 'LISTEN 0 1 *:443 *:*\nLISTEN 0 1 *:80 *:*', curl: '000' }), '--role', 'passerelle');
+    const p = verifier(
+      b,
+      'poly-1',
+      outils(b, { ss: 'LISTEN 0 1 *:443 *:*\nLISTEN 0 1 *:80 *:*', curl: '000' }),
+      '--role',
+      'passerelle',
+    );
     expect(p.out).toMatch(/^ECHEC +https : aucune réponse HTTPS/m);
-    const q = verifier(b, 'poly-1', outils(b, { ss: 'LISTEN 0 1 *:443 *:*\nLISTEN 0 1 *:80 *:*', curl: '404' }), '--role', 'passerelle');
+    const q = verifier(
+      b,
+      'poly-1',
+      outils(b, { ss: 'LISTEN 0 1 *:443 *:*\nLISTEN 0 1 *:80 *:*', curl: '404' }),
+      '--role',
+      'passerelle',
+    );
     expect(q.out).toMatch(/^OK +https : HTTPS de exemple\.invalid répond \(HTTP 404\)/m);
   });
   it('rôle non attribué à la machine : code 2', () => {

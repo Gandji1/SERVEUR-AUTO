@@ -167,17 +167,6 @@ recuperer() {
 
 # --- Écritures idempotentes -------------------------------------------------------------------------------------
 
-agir() { # description commande…
-  local d=$1
-  shift
-  if [ "$SIMULER" = 1 ]; then
-    journal SIMULER "$d"
-    return 0
-  fi
-  journal INFO "$d"
-  "$@"
-}
-
 sauvegarde_dossier() { printf '%s/sauvegardes/%s' "$ETAT" "$RUN_ID"; }
 
 # ecrire_fichier /chemin/logique mode < contenu : n'écrit que si le contenu ou le mode diffère ; garde l'ancienne

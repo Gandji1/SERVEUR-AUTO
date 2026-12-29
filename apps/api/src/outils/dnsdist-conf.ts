@@ -14,7 +14,8 @@ export function configurationDepuisJson(texte: string): string {
   const o = v as Record<string, unknown>;
   const liste = (k: string): string[] => {
     const x = o[k];
-    if (!Array.isArray(x) || !x.every((e): e is string => typeof e === 'string')) throw new Error(`${k} : liste de textes attendue`);
+    if (!Array.isArray(x) || !x.every((e): e is string => typeof e === 'string'))
+      throw new Error(`${k} : liste de textes attendue`);
     return x;
   };
   const texteDe = (k: string): string => {
