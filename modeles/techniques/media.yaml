@@ -1,9 +1,10 @@
-# APP-09 : modèle technique « Média (vidéo et transcodage) ». Le bloc `modele` décrit classe, ressources, services et sondes ; le bloc
+# APP-09 : modèle technique « media ». Le bloc `modele` décrit classe, ressources, services et sondes ; le bloc
 # `manifeste` est le manifeste de l'application d'exemple (APP-10), validé par contracts/souverain.schema.json.
-# L'empreinte de l'image d'exemple est un emplacement (zéros) : le déploiement réel d'un modèle non statique (image construite,
-# poussée au registre interne, sauvegarde et restauration) n'est PAS vérifié par T2-13 ; seule la cohérence du manifeste, de la
-# capacité et du placement l'est (tests/sites/modeles.test.ts).
-# Transcodage FFmpeg isolé, file à concurrence bornée (APP-07) : MEDIA_API_URL et MEDIA_TOKEN.
+# L'application d'exemple est dans modeles/techniques/exemples/media/ (image construite, signée, déployée, migrée, sauvegardée
+# et restaurée par tests/grappe/modeles-dynamiques.test.ts). L'empreinte ci-dessous est un EMPLACEMENT (zéros) : l'empreinte
+# réelle est celle de l'image construite, poussée au registre interne et signée, qui n'existe qu'après cette construction.
+# Variables de service (DATABASE_URL, S3_*, CACHE_URL…) : Secret `services` de l'espace, écrit par le provisionnement des
+# services de données (D9, non livré) : voir docs/exploitation/sites-dynamiques.md.
 modele:
   id: media
   titre: Média (vidéo et transcodage)
@@ -33,4 +34,6 @@ manifeste:
       objects: { quota: 50Gi, maxFileSize: 512Mi }
       sessions: base
     health: { readiness: /sante/prete, liveness: /sante/vive }
+    release:
+      migrate: [migrations/appliquer]
     backup: { schedule: daily, retentionDays: 30 }
