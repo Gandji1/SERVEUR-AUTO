@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- Un seul droit : le réseau. Pas de VPN, pas de service d'accessibilité, pas de lecture des contacts ni des fichiers. -->
+  <uses-permission android:name="android.permission.INTERNET" />
+
+  <application
+      android:label="@string/nom"
+      android:allowBackup="false"
+      android:usesCleartextTraffic="false"
+      android:networkSecurityConfig="@xml/network_security_config"
+      android:supportsRtl="true">
+    <meta-data android:name="android.content.APP_RESTRICTIONS" android:resource="@xml/app_restrictions" />
+
+    <activity android:name=".MainActivity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+      <!-- CLI-17, CLI-27 : lien d'application VÉRIFIÉ (autoVerify) vers l'hôte d'amorçage : https://acces.<domaine>/ouvrir/<nom>.
+           Les domaines réels sont ceux de la configuration signée du MOA ; l'hôte ci-dessous est un gabarit à remplacer
+           à la construction (voir docs/exploitation/client-android.md) : ne jamais publier avec le gabarit. -->
+      <intent-filter android:autoVerify="true">
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="https" android:host="acces.DOMAINE-AMORCAGE-A-REMPLACER" android:pathPrefix="/ouvrir/" />
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>

@@ -15,7 +15,12 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { RACINE } from './outils/agent.js';
-import { assetLinks, CHEMIN_ASSETLINKS, lireConfigurationDomaines, lireLiensAndroid } from '../../contracts/src/index.js';
+import {
+  assetLinks,
+  CHEMIN_ASSETLINKS,
+  lireConfigurationDomaines,
+  lireLiensAndroid,
+} from '../../contracts/src/index.js';
 import { genererConfiguration } from '../../apps/api/src/domaine/passerelles.js';
 import { controlerOptionsAcces } from '../../apps/api/src/domaine/passerelles-acces.js';
 
@@ -68,7 +73,11 @@ describe('CLI-27 : contrat des liens Android', () => {
     expect(j).toEqual([
       {
         relation: ['delegate_permission/common.handle_all_urls'],
-        target: { namespace: 'android_app', package_name: 'net.souverain.navigateur', sha256_cert_fingerprints: [EMPREINTE] },
+        target: {
+          namespace: 'android_app',
+          package_name: 'net.souverain.navigateur',
+          sha256_cert_fingerprints: [EMPREINTE],
+        },
       },
     ]);
     expect(assetLinks(lireLiensAndroid(LIENS))).toBe(assetLinks(lireLiensAndroid(LIENS)));
@@ -84,7 +93,16 @@ describe('CLI-27 : contrat des liens Android', () => {
       { paquet: 'net.souverain.navigateur', empreintes: [EMPREINTE.toLowerCase()] },
       { paquet: 'net.souverain.navigateur', empreintes: [EMPREINTE.slice(0, -3)] },
       { paquet: 'net.souverain.navigateur', empreintes: [EMPREINTE, EMPREINTE] },
-      { paquet: 'net.souverain.navigateur', empreintes: [EMPREINTE, `${EMPREINTE.slice(0, -2)}AA`, `${EMPREINTE.slice(0, -2)}AB`, `${EMPREINTE.slice(0, -2)}AC`, `${EMPREINTE.slice(0, -2)}AD`] },
+      {
+        paquet: 'net.souverain.navigateur',
+        empreintes: [
+          EMPREINTE,
+          `${EMPREINTE.slice(0, -2)}AA`,
+          `${EMPREINTE.slice(0, -2)}AB`,
+          `${EMPREINTE.slice(0, -2)}AC`,
+          `${EMPREINTE.slice(0, -2)}AD`,
+        ],
+      },
       { paquet: 'net.souverain.navigateur', empreintes: [EMPREINTE], autre: 1 },
       { paquet: 'net.souverain.navigateur"; } respond', empreintes: [EMPREINTE] },
     ];
@@ -127,25 +145,33 @@ describe('CLI-27 CLI-02 : la passerelle sert le fichier de liens sur CHAQUE hôt
   });
 });
 
+const IMAGE_PASSERELLE = process.env['SOUVERAIN_IMAGE_PASSERELLE'] ?? 'a5-passerelle:essai';
+// Image absente : le test est IGNORÉ (visible comme tel), jamais compté comme réussi (ENG-07 : « non vérifié »).
+const imagePresente = spawnSync('docker', ['image', 'inspect', IMAGE_PASSERELLE], { encoding: 'utf8' }).status === 0;
+
 describe('CLI-27 : Caddy réel accepte la configuration générée (caddy validate)', () => {
-  it('CLI-27 : la configuration avec fichier de liens passe « caddy validate » sur l’image de passerelle du dépôt', () => {
-    const image = process.env['SOUVERAIN_IMAGE_PASSERELLE'] ?? 'a5-passerelle:essai';
-    const present = spawnSync('docker', ['image', 'inspect', image], { encoding: 'utf8' });
-    if (present.status !== 0) {
-      // Image absente : preuve non obtenue, jamais présumée (ENG-07).
-      console.warn(`CLI-27 NON VÉRIFIÉ : image ${image} absente, caddy validate non exécuté`);
-      return;
-    }
-    const r = spawnSync(
-      'docker',
-      [
-        'run', '--rm', '-i', '--entrypoint', 'sh', image, '-c',
-        'mkdir -p /conf /var/log/passerelle /data && cp /etc/ssl/certs/ca-certificates.crt /conf/racine.pem && cat > /tmp/Caddyfile && if caddy validate --config /tmp/Caddyfile --adapter caddyfile >/tmp/sortie 2>&1; then echo CONFIGURATION-VALIDE; else cat /tmp/sortie; fi',
-      ],
-      { input: caddyfile(LIENS), encoding: 'utf8', timeout: 120_000 },
-    );
-    expect(r.stdout, r.stdout + r.stderr).toContain('CONFIGURATION-VALIDE');
-  }, 150_000);
+  it.skipIf(!imagePresente)(
+    'CLI-27 : la configuration avec fichier de liens passe « caddy validate » sur l’image de passerelle du dépôt',
+    () => {
+      const image = IMAGE_PASSERELLE;
+      const r = spawnSync(
+        'docker',
+        [
+          'run',
+          '--rm',
+          '-i',
+          '--entrypoint',
+          'sh',
+          image,
+          '-c',
+          'mkdir -p /conf /var/log/passerelle /data && cp /etc/ssl/certs/ca-certificates.crt /conf/racine.pem && cat > /tmp/Caddyfile && if caddy validate --config /tmp/Caddyfile --adapter caddyfile >/tmp/sortie 2>&1; then echo CONFIGURATION-VALIDE; else cat /tmp/sortie; fi',
+        ],
+        { input: caddyfile(LIENS), encoding: 'utf8', timeout: 120_000 },
+      );
+      expect(r.stdout, r.stdout + r.stderr).toContain('CONFIGURATION-VALIDE');
+    },
+    150_000,
+  );
 
   it('ENG-07 : le dépôt est bien celui sous test', () => {
     expect(join(RACINE, 'contracts/src/android.ts')).toMatch(/contracts\/src\/android\.ts$/);

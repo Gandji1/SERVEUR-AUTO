@@ -35,7 +35,9 @@ export function lireLiensAndroid(x: unknown): LiensAndroid {
   const vues = new Set<string>();
   for (const e of a.empreintes as unknown[]) {
     if (typeof e !== 'string' || !EMPREINTE.test(e) || vues.has(e))
-      throw new Error('« androidLiens.empreintes » : empreinte SHA-256 « AA:BB:… » (32 octets, majuscules), sans doublon');
+      throw new Error(
+        '« androidLiens.empreintes » : empreinte SHA-256 « AA:BB:… » (32 octets, majuscules), sans doublon',
+      );
     vues.add(e);
   }
   return { paquet: a.paquet, empreintes: [...vues] };

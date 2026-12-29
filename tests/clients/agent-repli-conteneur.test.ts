@@ -23,7 +23,13 @@ import { MODULE, RACINE, construire, dossierEssai, lancer } from './outils/agent
 const IMAGE = 'mirror.gcr.io/library/python:3.13-slim';
 const RESEAU = 'h35-repli-net';
 const IP = { p1: '172.31.35.2', p2: '172.31.35.3', amont: '172.31.35.4', lan: '172.31.35.5', poste: '172.31.35.10' };
-const C = { p1: 'h35-repli-p1', p2: 'h35-repli-p2', amont: 'h35-repli-amont', lan: 'h35-repli-lan', poste: 'h35-repli-poste' };
+const C = {
+  p1: 'h35-repli-p1',
+  p2: 'h35-repli-p2',
+  amont: 'h35-repli-amont',
+  lan: 'h35-repli-lan',
+  poste: 'h35-repli-poste',
+};
 const DOM = {
   A: { amorcage: 'amorcage-a.net', contenus: 'contenus-a.net', bureau: 'Bureau A' },
   B: { amorcage: 'amorcage-b.org', contenus: 'contenus-b.org', bureau: 'Bureau B' },
@@ -31,7 +37,8 @@ const DOM = {
 };
 const EXTENSIONS = ['bni', 'afriq', 'zeta', 'souverain'];
 
-const docker = (args: string[], input?: string): ReturnType<typeof lancer> => lancer('docker', args, { input, timeout: 300_000 });
+const docker = (args: string[], input?: string): ReturnType<typeof lancer> =>
+  lancer('docker', args, { input, timeout: 300_000 });
 const poste = (cmd: string): ReturnType<typeof lancer> => docker(['exec', C.poste, 'sh', '-c', cmd]);
 
 let ech = '';
@@ -43,7 +50,9 @@ const vider = (): void => {
   writeFileSync(join(ech, 'evenements.log'), '');
   writeFileSync(join(ech, 'bloques.txt'), '');
 };
-const bloquer = (...noms: string[]): void => writeFileSync(join(ech, 'bloques.txt'), `${noms.join('\n')}\n`);
+const bloquer = (...noms: string[]): void => {
+  writeFileSync(join(ech, 'bloques.txt'), `${noms.join('\n')}\n`);
+};
 const evenements = (): { t: number; source: string; detail: string }[] =>
   lire('evenements.log')
     .split('\n')
@@ -104,12 +113,23 @@ beforeAll(() => {
   construire('souverain-agent', join(outils, 'souverain-agent'), { version: '1.0.0' });
   signer = join(outils, 'souverain-signer');
   writeFileSync(join(ech, 'etat.py'), SNAPSHOT_PY);
-  const p = lancer(join(outils, 'essai-banc'), ['preparer', '-sortie', ech, '-amont', IP.amont, '-extensions', EXTENSIONS.join(',')]);
+  const p = lancer(join(outils, 'essai-banc'), [
+    'preparer',
+    '-sortie',
+    ech,
+    '-amont',
+    IP.amont,
+    '-extensions',
+    EXTENSIONS.join(','),
+  ]);
   if (p.status !== 0) throw new Error(p.stderr);
   const noms = Object.values(DOM).flatMap((x) => [`acces.${x.amorcage}`, `sonde.c.${x.contenus}`]);
   const cp = lancer(join(outils, 'essai-banc'), ['certifier-passerelle', '-sortie', ech, '-noms', noms.join(',')]);
   if (cp.status !== 0) throw new Error(cp.stderr);
-  writeFileSync(join(ech, 'bundle.pem'), readFileSync(join(ech, 'ca-serveur.pem')) + readFileSync(join(ech, 'ca-passerelle.pem')).toString());
+  writeFileSync(
+    join(ech, 'bundle.pem'),
+    readFileSync(join(ech, 'ca-serveur.pem'), 'utf8') + readFileSync(join(ech, 'ca-passerelle.pem'), 'utf8'),
+  );
   // Configuration signée avec la section repli (clé d'ESSAI fabriquée à l'instant, jamais une clé réelle).
   const pub = readFileSync(join(ech, 'cle.pub.pem'), 'utf8');
   const conf = {
@@ -127,9 +147,20 @@ beforeAll(() => {
   };
   mkdirSync(join(ech, 'conf'));
   writeFileSync(join(ech, 'conf/configuration-initiale.json'), JSON.stringify(conf));
-  let r = lancer(signer, ['valider-configuration', '-fichier', join(ech, 'conf/configuration-initiale.json'), '-exiger-repli']);
+  let r = lancer(signer, [
+    'valider-configuration',
+    '-fichier',
+    join(ech, 'conf/configuration-initiale.json'),
+    '-exiger-repli',
+  ]);
   if (r.status !== 0) throw new Error(r.stderr);
-  r = lancer(signer, ['signer', '-fichier', join(ech, 'conf/configuration-initiale.json'), '-cle', join(ech, 'cle.pem')]);
+  r = lancer(signer, [
+    'signer',
+    '-fichier',
+    join(ech, 'conf/configuration-initiale.json'),
+    '-cle',
+    join(ech, 'cle.pem'),
+  ]);
   if (r.status !== 0) throw new Error(r.stderr);
   copyFileSync(join(ech, 'cle.pub.pem'), join(ech, 'conf/cles-configuration.pem'));
   writeFileSync(
@@ -147,7 +178,20 @@ beforeAll(() => {
     [C.p1, IP.p1, ['/outils/essai-banc', 'passerelle', '-dossier', '/echange', '-etiquette', 'p1']],
     [C.p2, IP.p2, ['/outils/essai-banc', 'passerelle', '-dossier', '/echange', '-etiquette', 'p2']],
     [C.amont, IP.amont, ['/outils/essai-banc', 'amont', '-dossier', '/echange']],
-    [C.lan, IP.lan, ['/outils/essai-banc', 'lan', '-dossier', '/echange', '-refuser-extensions', EXTENSIONS.join(','), '-journal', 'noms-bloqueur.log']],
+    [
+      C.lan,
+      IP.lan,
+      [
+        '/outils/essai-banc',
+        'lan',
+        '-dossier',
+        '/echange',
+        '-refuser-extensions',
+        EXTENSIONS.join(','),
+        '-journal',
+        'noms-bloqueur.log',
+      ],
+    ],
   ] as const) {
     const x = docker([...base, '--name', nom, '--ip', ip, IMAGE, ...cmd]);
     if (x.status !== 0) throw new Error(x.stderr);
@@ -176,7 +220,11 @@ describe('CLI-28 CLI-21 : blocage simulé, chaîne de repli observée côté ser
     vider();
     const { code, sortie } = repli('boutique.bni');
     expect(code).toBe(0);
-    expect(sortie).toMatchObject({ atteint: true, etape: 'relais_passerelle', url: 'https://acces.amorcage-a.net/ouvrir/boutique.bni' });
+    expect(sortie).toMatchObject({
+      atteint: true,
+      etape: 'relais_passerelle',
+      url: 'https://acces.amorcage-a.net/ouvrir/boutique.bni',
+    });
     const e = evenements();
     expect(e.some((x) => x.source === 'doh')).toBe(false); // le DNS chiffré n'est pas essayé quand le relais répond
     expect(e.some((x) => x.detail.includes('amorcage-b.org'))).toBe(false);
@@ -196,8 +244,12 @@ describe('CLI-28 CLI-21 : blocage simulé, chaîne de repli observée côté ser
     expect(sortie['adresses']).toEqual(['192.0.2.1']);
     expect(etapes(sortie)).toEqual(['relais_passerelle', 'dns_chiffre_443']);
     const e = evenements();
-    const refus = e.filter((x) => x.source === 'passerelle' && x.detail.includes(`acces.${DOM.A.amorcage}`) && x.detail.endsWith('refuse'));
-    expect(new Set(refus.map((x) => x.detail.split(' ')[0])), 'chaque adresse de passerelle est essayée').toEqual(new Set(['p1', 'p2']));
+    const refus = e.filter(
+      (x) => x.source === 'passerelle' && x.detail.includes(`acces.${DOM.A.amorcage}`) && x.detail.endsWith('refuse'),
+    );
+    expect(new Set(refus.map((x) => x.detail.split(' ')[0])), 'chaque adresse de passerelle est essayée').toEqual(
+      new Set(['p1', 'p2']),
+    );
     const doh = e.find((x) => x.source === 'doh');
     expect(doh?.detail).toBe('boutique.bni');
     expect(Math.min(...refus.map((x) => x.t))).toBeLessThan(doh?.t ?? 0); // ordre : les refus précèdent la requête chiffrée
@@ -211,7 +263,11 @@ describe('CLI-28 CLI-21 : blocage simulé, chaîne de repli observée côté ser
     try {
       const { code, sortie } = repli('boutique.bni');
       expect(code).toBe(0);
-      expect(sortie).toMatchObject({ atteint: true, etape: 'second_domaine', url: 'https://acces.amorcage-b.org/ouvrir/boutique.bni' });
+      expect(sortie).toMatchObject({
+        atteint: true,
+        etape: 'second_domaine',
+        url: 'https://acces.amorcage-b.org/ouvrir/boutique.bni',
+      });
       expect(etapes(sortie)).toEqual(['relais_passerelle', 'dns_chiffre_443', 'second_domaine']);
       const e = evenements().filter((x) => x.source === 'passerelle');
       const dernierA = Math.max(...e.filter((x) => x.detail.includes('amorcage-a.net')).map((x) => x.t));
@@ -234,7 +290,11 @@ describe('CLI-28 CLI-21 : blocage simulé, chaîne de repli observée côté ser
       expect(es[0]?.succes).toBe(false);
       expect(es.at(-1)?.cible).toContain(IP.p2);
       expect(es.at(-1)?.succes).toBe(true);
-      expect(evenements().filter((x) => x.source === 'passerelle').every((x) => x.detail.startsWith('p2 '))).toBe(true);
+      expect(
+        evenements()
+          .filter((x) => x.source === 'passerelle')
+          .every((x) => x.detail.startsWith('p2 ')),
+      ).toBe(true);
     } finally {
       docker(['start', C.p1]);
     }
@@ -249,7 +309,12 @@ describe('CLI-28 CLI-21 : blocage simulé, chaîne de repli observée côté ser
       expect(code).toBe(1);
       expect(sortie['atteint']).toBe(false);
       expect(String(sortie['erreur'])).toMatch(/distribution hors ligne requise/);
-      expect(etapes(sortie)).toEqual(['relais_passerelle', 'dns_chiffre_443', 'second_domaine', 'distribution_hors_ligne']);
+      expect(etapes(sortie)).toEqual([
+        'relais_passerelle',
+        'dns_chiffre_443',
+        'second_domaine',
+        'distribution_hors_ligne',
+      ]);
     } finally {
       docker(['start', C.amont]);
     }
@@ -276,15 +341,24 @@ describe('CLI-28 CLI-21 : blocage simulé, chaîne de repli observée côté ser
         ],
       };
       writeFileSync(join(dossier, 'amorcage.json'), JSON.stringify(doc));
-      expect(lancer(signer, ['signer', '-fichier', join(dossier, 'amorcage.json'), '-cle', join(ech, 'cle.pem')]).status).toBe(0);
+      expect(
+        lancer(signer, ['signer', '-fichier', join(dossier, 'amorcage.json'), '-cle', join(ech, 'cle.pem')]).status,
+      ).toBe(0);
       chmodSync(dossier, 0o755);
-      const imp = poste('/outils/souverain-agent importer -dossier /echange/remise -conf /echange/conf -donnees /tmp/donnees');
+      const imp = poste(
+        '/outils/souverain-agent importer -dossier /echange/remise -conf /echange/conf -donnees /tmp/donnees',
+      );
       expect(imp.status, imp.stderr).toBe(0);
       const { code, sortie } = repli('boutique.bni');
       expect(code, JSON.stringify(sortie)).toBe(0);
       expect(sortie['etape']).toBe('distribution_hors_ligne');
       expect(String(sortie['url'])).toMatch(/^https:\/\/acces\.amorcage-c\.info\/ouvrir\/boutique\.bni$/);
-      expect(etapes(sortie)).toEqual(['relais_passerelle', 'dns_chiffre_443', 'second_domaine', 'distribution_hors_ligne']);
+      expect(etapes(sortie)).toEqual([
+        'relais_passerelle',
+        'dns_chiffre_443',
+        'second_domaine',
+        'distribution_hors_ligne',
+      ]);
       const e = evenements().filter((x) => x.source === 'passerelle');
       const dernierB = Math.max(...e.filter((x) => x.detail.includes('amorcage-b.org')).map((x) => x.t));
       const premierC = Math.min(...e.filter((x) => x.detail.includes('amorcage-c.info')).map((x) => x.t));
@@ -297,19 +371,32 @@ describe('CLI-28 CLI-21 : blocage simulé, chaîne de repli observée côté ser
   it('CLI-03 : un fichier d’amorçage remis hors ligne et signé par une AUTRE clé est refusé, rien n’est copié', () => {
     const dossier = join(ech, 'remise-fausse');
     mkdirSync(dossier, { recursive: true });
-    writeFileSync(join(dossier, 'amorcage.json'), JSON.stringify({ version: 1, serie: 9, domaines: [{ role: 'amorcage', domaine: 'pirate.example.net', bureau: 'X', etat: 'actif' }] }));
+    writeFileSync(
+      join(dossier, 'amorcage.json'),
+      JSON.stringify({
+        version: 1,
+        serie: 9,
+        domaines: [{ role: 'amorcage', domaine: 'pirate.example.net', bureau: 'X', etat: 'actif' }],
+      }),
+    );
     const autre = join(ech, 'autre');
     expect(lancer(signer, ['cle-essai', '-essai', '-sortie', autre]).status).toBe(0);
-    expect(lancer(signer, ['signer', '-fichier', join(dossier, 'amorcage.json'), '-cle', `${autre}.pem`]).status).toBe(0);
+    expect(lancer(signer, ['signer', '-fichier', join(dossier, 'amorcage.json'), '-cle', `${autre}.pem`]).status).toBe(
+      0,
+    );
     chmodSync(dossier, 0o755);
-    const imp = poste('/outils/souverain-agent importer -dossier /echange/remise-fausse -conf /echange/conf -donnees /tmp/donnees2');
+    const imp = poste(
+      '/outils/souverain-agent importer -dossier /echange/remise-fausse -conf /echange/conf -donnees /tmp/donnees2',
+    );
     expect(imp.status).not.toBe(0);
     expect(poste('ls /tmp/donnees2/hors-ligne 2>&1').stdout).toMatch(/No such file/);
   });
 
   it('CLI-06 : un nom hors des extensions de la configuration ne déclenche AUCUNE connexion', () => {
     vider();
-    const r = poste('SSL_CERT_FILE=/echange/bundle.pem /outils/souverain-agent repli -json -conf /echange/conf -donnees /tmp/donnees www.exemple.com');
+    const r = poste(
+      'SSL_CERT_FILE=/echange/bundle.pem /outils/souverain-agent repli -json -conf /echange/conf -donnees /tmp/donnees www.exemple.com',
+    );
     expect(r.status).not.toBe(0);
     expect(evenements()).toEqual([]);
   });
@@ -336,24 +423,33 @@ describe('CLI-19 INV-03 : aucune installation sans consentement visible, dans un
   it('CLI-19 : sans réponse visible (entrée fermée) ou par « non », l’activation ne se fait pas ; état identique', () => {
     const avant = etat('avant2');
     for (const entree of ['', 'echo n |', 'echo peut-etre |']) {
-      const r = poste(`${entree} /outils/souverain-agent activer -conf /echange/conf -donnees /tmp/donnees ${entree === '' ? '</dev/null' : ''}`);
+      const r = poste(
+        `${entree} /outils/souverain-agent activer -conf /echange/conf -donnees /tmp/donnees ${entree === '' ? '</dev/null' : ''}`,
+      );
       expect(r.status, entree).not.toBe(0);
       expect(r.stderr).toMatch(/activation refusée/);
     }
     expect(etat('apres-refus')).toBe(avant);
-    expect(poste('/outils/souverain-agent statut -json -conf /echange/conf -donnees /tmp/donnees').stdout).toMatch(/"active":false/);
+    expect(poste('/outils/souverain-agent statut -json -conf /echange/conf -donnees /tmp/donnees').stdout).toMatch(
+      /"active":false/,
+    );
   });
 
   it('CLI-19 CLI-26 : une décision d’organisation fabriquée (signée par une autre clé) n’ouvre pas l’activation silencieuse ; état identique', () => {
     const avant = etat('avant3');
     const doc = '{"version":1,"organisation":"Pirate","emis":"2026-12-29T00:00:00Z","consentement_organisation":true}';
     writeFileSync(join(ech, 'conf/administre.json'), doc);
-    expect(lancer(signer, ['signer', '-fichier', join(ech, 'conf/administre.json'), '-cle', `${join(ech, 'autre')}.pem`]).status).toBe(0);
+    expect(
+      lancer(signer, ['signer', '-fichier', join(ech, 'conf/administre.json'), '-cle', `${join(ech, 'autre')}.pem`])
+        .status,
+    ).toBe(0);
     const r = poste('/outils/souverain-agent activer -silencieux -conf /echange/conf -donnees /tmp/donnees');
     expect(r.status).not.toBe(0);
     expect(r.stderr).toMatch(/CLI-19/);
     expect(etat('apres-fausse')).toBe(avant);
-    expect(poste('/outils/souverain-agent statut -json -conf /echange/conf -donnees /tmp/donnees').stdout).toMatch(/invalide/);
+    expect(poste('/outils/souverain-agent statut -json -conf /echange/conf -donnees /tmp/donnees').stdout).toMatch(
+      /invalide/,
+    );
   });
 });
 

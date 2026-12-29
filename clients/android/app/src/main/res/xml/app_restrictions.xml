@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- CLI-26 : restrictions gérées, fournies par l'outil de gestion de parc de l'organisation (N3). Elles portent les OCTETS de la
+     décision signée par le MOA et sa signature ; l'application les vérifie avec les clés de confiance qu'elle embarque (Politique). -->
+<restrictions xmlns:android="http://schemas.android.com/apk/res/android">
+  <restriction android:key="decision_organisation" android:title="Décision d'organisation (JSON signé par le MOA)" android:restrictionType="string" />
+  <restriction android:key="decision_organisation_signature" android:title="Signature de la décision (base64)" android:restrictionType="string" />
+</restrictions>

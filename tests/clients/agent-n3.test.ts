@@ -69,9 +69,19 @@ beforeAll(() => {
   decision = decider(e, 'Mairie de Test', 'administre.json');
   decisionAutreCle = decider(autre, 'Mairie de Test', 'administre-autre.json');
   sortie = dossierEssai('agent-n3');
-  const r = construirePaquets(e, 'n3-msi', sortie, confRepli, ['--decision', decision, '--decision-signature', `${decision}.sig`]);
+  const r = construirePaquets(e, 'n3-msi', sortie, confRepli, [
+    '--decision',
+    decision,
+    '--decision-signature',
+    `${decision}.sig`,
+  ]);
   if (r.status !== 0) throw new Error(`construction N3 msi : ${r.stderr}`);
-  const p = construirePaquets(e, 'n3-pkg', sortie, confRepli, ['--decision', decision, '--decision-signature', `${decision}.sig`]);
+  const p = construirePaquets(e, 'n3-pkg', sortie, confRepli, [
+    '--decision',
+    decision,
+    '--decision-signature',
+    `${decision}.sig`,
+  ]);
   if (p.status !== 0) throw new Error(`construction N3 pkg : ${p.stderr}`);
 }, 600_000);
 
@@ -102,7 +112,11 @@ describe('CLI-26 CLI-19 CLI-10 : paquet N3 MSI', () => {
 
   it('CLI-26 : aucune icône, aucun service Windows, aucune connexion VPN (CLI-09), comme le paquet ordinaire', () => {
     // Une table vide s'exporte avec ses seules lignes d'en-tête (3 lignes).
-    const lignes = (t: string): string[] => table(t).split('\n').filter((l) => l !== '').slice(3);
+    const lignes = (t: string): string[] =>
+      table(t)
+        .split('\n')
+        .filter((l) => l !== '')
+        .slice(3);
     expect(lignes('ServiceInstall')).toEqual([]);
     expect(lignes('Icon')).toEqual([]);
   });
@@ -176,7 +190,12 @@ describe('CLI-19 CLI-26 CLI-21 : le paquet N3 est refusé quand il serait douteu
   });
 
   it('CLI-19 : décision signée par une autre clé que celle du paquet : refusée', () => {
-    const r = construire(confRepli, ['--decision', decisionAutreCle, '--decision-signature', `${decisionAutreCle}.sig`]);
+    const r = construire(confRepli, [
+      '--decision',
+      decisionAutreCle,
+      '--decision-signature',
+      `${decisionAutreCle}.sig`,
+    ]);
     expect(r.status).not.toBe(0);
     expect(r.stderr).toMatch(/pas signée par la clé fournie/);
   });
@@ -191,7 +210,13 @@ describe('CLI-19 CLI-26 CLI-21 : le paquet N3 est refusé quand il serait douteu
 
   it('CLI-19 : le MOA ne signe pas la décision d’une organisation sans son accord écrit', () => {
     const r = lancer(e.signer, [
-      'decision-organisation', '-organisation', 'Mairie de Test', '-cle', e.clePrivee, '-sortie', join(e.dossier, 'x.json'),
+      'decision-organisation',
+      '-organisation',
+      'Mairie de Test',
+      '-cle',
+      e.clePrivee,
+      '-sortie',
+      join(e.dossier, 'x.json'),
     ]);
     expect(r.status).not.toBe(0);
     expect(r.stderr).toMatch(/accord écrit/);
@@ -242,7 +267,8 @@ describe('CLI-26 : jamais proposé à un visiteur', () => {
         autresHotes: ['acces.amorcage-b.org'],
         installeursDisponibles: true,
       }).html,
-      pageOuverture({ nom: 'boutique.bni', cibles: [], bloque: true, autresHotes: [], installeursDisponibles: true }).html,
+      pageOuverture({ nom: 'boutique.bni', cibles: [], bloque: true, autresHotes: [], installeursDisponibles: true })
+        .html,
       fragmentProposition('boutique.bni'),
       pagePortail({ empreinte: 'ab'.repeat(32), hotes: ['acces.amorcage-a.net'], qr: true }).html,
     ];
