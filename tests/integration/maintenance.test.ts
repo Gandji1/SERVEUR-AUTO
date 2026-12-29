@@ -250,7 +250,7 @@ describe('EXP-05, PKI-07 — fenêtres de maintenance : effets réels', () => {
     let t = 0;
     const filtre = filtreAlertesMaintenance(
       b.pool,
-      (n, m) => {
+      (n: 'info' | 'alerte' | 'erreur', m: string, _c?: Record<string, unknown>) => {
         envoyes.push(`${n}:${m}`);
       },
       {

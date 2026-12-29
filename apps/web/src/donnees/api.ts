@@ -129,6 +129,12 @@ export class ClientApi {
     return (await this.appeler('GET', chemin, undefined, '*/*')).text();
   }
 
+  /** Texte brut d'une route et un en-tête de la réponse (paquet de diagnostic : son empreinte). */
+  async texteEtEntete(chemin: string, entete: string): Promise<{ texte: string; entete: string | null }> {
+    const r = await this.appeler('GET', chemin, undefined, '*/*');
+    return { texte: await r.text(), entete: r.headers.get(entete) };
+  }
+
   /** Octets d'une route (téléchargement d'un élément chiffré) avec la somme annoncée par le serveur. */
   async octets(chemin: string): Promise<{ octets: Blob; sha256: string | null }> {
     const r = await this.appeler('GET', chemin, undefined, '*/*');
