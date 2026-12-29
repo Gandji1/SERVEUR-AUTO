@@ -287,3 +287,15 @@ Reprise après vous : à la fin de votre maillon, laissez ici un bloc daté « r
 DÉCISIONS MOA (ENG-01, ENG-11 ; rien n'est inventé, colonnes « Approuvé par » vides) : voir `docs/suivi/decisions-moa-a-signer.md` §G.
 PROUVÉ (exécuté) : validation de paquet par format et par refus (55 essais) ; dépôt multipartie et reprise ; **2,3 Gio sur un vrai Garage** ; paire et retour arrière (14 essais) ; construction : Job BuildKit sans privilèges **réel dans Docker** (image poussée dans un vrai registre, somme erronée arrêtée avant toute construction) ; routes sur le serveur réel (9 essais) ; client Go (4 essais) ; portail (9 essais) ; catalogue des libellés ; réglages.
 NON VÉRIFIÉ : 5 et 10 Gio de bout en bout ; clamd réel sur gros volume ; Jobs de construction et d'import sur la grappe et sous gVisor (grappe d'essai à 2 nœuds sur 4 prêts) ; espace `construction-sources` en profil `privileged` sur une vraie grappe ; restauration contre migration inverse sur une vraie base ; empreinte BuildKit non revérifiée sur Docker Hub ; images des outils d'import à figer ; portail en navigateur réel (essais unitaires seulement).
+
+## Hors connexion Internet au déploiement (h47, 2026-12-29)
+
+Décision de l'utilisateur : le locataire CHOISIT, au déploiement, que son site s'ouvre sans Internet (après une première visite en ligne). Guide : `docs/exploitation/hors-connexion-au-deploiement.md` (audit compartiment par compartiment).
+
+Livré, sans migration ni nouvelle variable d'environnement : option `horsConnexion` (`desactive` par défaut, `lecture`, `lecture_ecriture_differee`, `ilot_local` refusé 501) ; UNE table de correspondance (`contracts/src/hors-connexion-choix.ts`) ; balise « auto » ajoutée par la plateforme aux pages d'un site statique (la bibliothèque s'initialise seule) ; relais `/_souverain/…` généré par la passerelle (il n'existait que dans le banc d'essai) ; préchargement de tout le site pour `/*` ; routes `GET`/`PUT /applications/{id}/hors-connexion` et paramètre `horsConnexion` de `creerApplication`, `mettre_a_jour`, `deployer` ; portail, console, `souverain-agent publier --hors-connexion` ; modèles (`offline.level: aucun` explicite).
+
+Défauts trouvés : (1) personne n'enregistrait le service worker sans code du locataire ; (2) le relais `/_souverain/` n'était pas dans la configuration de passerelle générée.
+
+DÉCISIONS MOA (rien n'est tranché ici) : (a) `lecture` proposé pour les modèles statiques, laissé DÉSACTIVÉ ; (b) sites dynamiques : ajouter la balise dans leurs pages exige un module Caddy `replace-response` (changement de composant, ENG-01) ; en attendant le site ajoute lui-même la balise ; (c) `ilot_local` : T4-08 non livré ; (d) la page d'accès N0 (`acces-pages.ts`, autre lot) devra relayer les mêmes chemins et dire « disponible hors connexion ».
+
+NON VÉRIFIÉ : Caddy réel rechargé avec la configuration générée (texte vérifié seulement) ; Firefox, Safari, appareils réels, coupure réelle d'Internet ; site dynamique avec balise injectée.
