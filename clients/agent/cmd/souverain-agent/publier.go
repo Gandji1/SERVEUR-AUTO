@@ -30,6 +30,7 @@ func cmdPublier(args []string) error {
 	nom := fs.String("nom-image", "app", "nom de l'image construite")
 	modele := fs.String("modele", "", "modèle technique (node, php) si le paquet n'a pas de Dockerfile")
 	migration := fs.String("migration", "", "identifiant de la migration jouée au déploiement")
+	incompatible := fs.Bool("migration-incompatible", false, "la migration n'est pas compatible avec la version précédente : le retour arrière restaure la sauvegarde (écritures intermédiaires perdues)")
 	var exclure liste
 	fs.Var(&exclure, "exclure", "motif à ne pas inclure dans l'archive d'un dossier (répétable, ex. .git)")
 	if err := fs.Parse(args); err != nil {
@@ -52,7 +53,7 @@ func cmdPublier(args []string) error {
 	defer stop()
 	o := &publier.Options{
 		API: *api, Jeton: jeton, Organisation: *org, Nature: *nature, Application: *app, Construire: *construire || *deployer,
-		Deployer: *deployer, AppliquerBase: *appliquer, NomImage: *nom, Modele: *modele, Migration: *migration, Journal: os.Stderr,
+		Deployer: *deployer, AppliquerBase: *appliquer, NomImage: *nom, Modele: *modele, Migration: *migration, MigrationIncompatible: *incompatible, Journal: os.Stderr,
 	}
 	id, err := publier.Publier(ctx, o, p)
 	if err != nil {

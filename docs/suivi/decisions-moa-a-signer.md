@@ -75,6 +75,20 @@ Ordre de lecture : d'abord ce qui bloque un « fait » logiciel, ensuite les val
 | F15 | Vérification T3-11 (v33) : AUT-14 fait. AUT-13, BAK-10, ENG-13, OBS-08 sous réserve : installation système et jonction k3s non livrées, planification trimestrielle et pipeline de version non câblés, miroirs OBS-07 non exercés. | | |
 | F16 | Vérification T3-08 (v35) : AUT-04, AUT-05, AUT-07, CLU-20 sous réserve : TPM/Tang/LUKS2 réels non vérifiés, essais E-06 manquants (arrêt long, sans Internet, caches vidés), orchestrateur non appelé dans l'API (lieu d'exécution à décider), 6 étapes sur 21 projetées sur k3d. | | |
 
+## G. Décisions ajoutées par le dépôt de code et de base (h44, 2026-12-29) — « décision de l'utilisateur du 2026-12-29, à signer »
+| # | Sujet | Décision | Approuvé par |
+|---|---|---|---|
+| G1 | Principe : « on charge le code, ça prend le code et c'est appliqué ; pour la base de données, on change la base, ça prend ; les deux sont liés systématiquement ». Dossier complet, zip, tar, tar.gz ou fichiers simples ; aucune limite fonctionnelle de taille (5 et 10 Gio et plus). Décision de l'utilisateur du 2026-12-29, à signer. | | |
+| G2 | Limites par défaut très élevées (20 Gio par archive et par fichier, 200 Gio décompressés, 1 000 000 de fichiers, rapport de décompression 100 avec plafond 1 000), toutes réglables ; garde-fou réel : quota de disque de l'organisation. Valeurs sans source. | | |
+| G3 | Constructeur d'images : BuildKit sans privilèges (ADR-55, « Proposée », ENG-11 levé par l'utilisateur le 2026-12-29). Ratification de l'ADR-55 par le MOA. | | |
+| G4 | Dérogation PSS : l'espace `construction-sources` est en profil `privileged` (BuildKit sans privilèges exige seccomp et AppArmor non confinés, capacités SETUID et SETGID, utilisateur 1000, `--oci-worker-no-process-sandbox`), compensée par gVisor, réseau fermé, aucun secret ni jeton Kubernetes. À accepter ou à remplacer. | | |
+| G5 | Empreinte de l'image BuildKit (`v0.23.2-rootless`, `sha256:cab9367…a85a9`) relevée via `mirror.gcr.io` ; non revérifiée sur Docker Hub (saturé). À revérifier avant la mise en service. | | |
+| G6 | Images des outils d'import de base (PostgreSQL, MariaDB) : version à figer par le MOA (`SOUVERAIN_IMPORT_BASE_IMAGE_*`) ; sans elles, l'import répond 501. | | |
+| G7 | INV-04 : une migration incompatible avec la version précédente n'est acceptée qu'avec `retourBase: restauration` ; le retour arrière restaure la sauvegarde d'avant la migration, donc les écritures faites entre-temps sont PERDUES. À accepter explicitement, ou à refuser (migrations expand/contract seulement). | | |
+| G8 | Rétention d'un dépôt non lié : 168 h ; fenêtres antivirus de 1 Gio avec recouvrement de 1 Mio ; parts de 64 Mio ; URL présignées de 15 min au plus. Valeurs sans source. | | |
+| G9 | Clé de publication des images (`SOUVERAIN_CLE_PUBLICATION`) : sans elle l'image construite reste `A_PUBLIER` (l'opérateur signe avec la clé du MOA, ENG-10). | | |
+| G10 | Vérification de la somme de chaque part à l'envoi (`x-amz-content-sha256`) non faite : une corruption n'est détectée qu'à la vérification de l'archive. À accepter. | | |
+
 ## E. Ce qui ne se ferme pas par du logiciel (matériel ou durée réelle)
 Essai sous charge sur grappe réelle (T3-01, nécessite une seconde grappe : limite `fs.inotify.max_user_instances` de l'hôte d'essai), ZFS réel et site de sauvegarde physique, modems GSM, onduleurs et capteurs, groupe électrogène, effacement cryptographique réel, 72 h et 30 jours d'essai, liaison d'opérateur réelle, Garage réel sur trois machines, MariaDB Galera sur trois machines.
 Ces points restent « non vérifié » ; leurs dispositions logicielles (règles, guides, essais prêts) sont livrées.

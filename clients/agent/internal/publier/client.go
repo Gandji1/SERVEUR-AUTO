@@ -19,23 +19,26 @@ import (
 
 // Options d'une publication.
 type Options struct {
-	API            string // https://api.exemple/api/v1
-	Jeton          string // jeton d'API : jamais en argument de ligne de commande (variable d'environnement)
-	Organisation   string
-	Nature         string // code | base
-	Application    string // pour déployer (code) ou appliquer (base)
-	Construire     bool
-	Deployer       bool
-	AppliquerBase  bool
-	NomImage       string
-	Modele         string
-	Migration      string // identifiant de migration jouée au déploiement
-	Parallele      int
-	Essais         int
-	AttenteBuild   time.Duration
-	HTTP           *http.Client
-	Journal        io.Writer
-	PauseEntreEssa time.Duration
+	API           string // https://api.exemple/api/v1
+	Jeton         string // jeton d'API : jamais en argument de ligne de commande (variable d'environnement)
+	Organisation  string
+	Nature        string // code | base
+	Application   string // pour déployer (code) ou appliquer (base)
+	Construire    bool
+	Deployer      bool
+	AppliquerBase bool
+	NomImage      string
+	Modele        string
+	Migration     string // identifiant de migration jouée au déploiement
+	// MigrationIncompatible : la migration n'est pas compatible avec la version précédente ; le retour arrière restaure alors la
+	// sauvegarde d'avant la migration (les écritures faites entre-temps sont perdues : risque INV-04, choix explicite).
+	MigrationIncompatible bool
+	Parallele             int
+	Essais                int
+	AttenteBuild          time.Duration
+	HTTP                  *http.Client
+	Journal               io.Writer
+	PauseEntreEssa        time.Duration
 }
 
 type vue struct {
@@ -337,7 +340,10 @@ func Suite(ctx context.Context, o *Options, id string) error {
 	}
 	c := map[string]any{"applicationId": o.Application}
 	if o.Migration != "" {
-		c["migration"] = map[string]any{"id": o.Migration, "compatiblePrecedente": true}
+		c["migration"] = map[string]any{"id": o.Migration, "compatiblePrecedente": !o.MigrationIncompatible}
+		if o.MigrationIncompatible {
+			c["retourBase"] = "restauration"
+		}
 	}
 	return o.appel(ctx, http.MethodPost, "/depots-sources/"+id+"/actions/deployer", c, nil)
 }
