@@ -1,0 +1,18 @@
+# T5-01 — descripteur du service « bridge » (D33, E-36) : le point d'extension, pas le Bridge.
+# Désactivé, sans aucune valeur : ni domaine du relais de courriel, ni machine, ni relais média, ni ADR. Ces modalités
+# attendent le MOA (docs/errata/E-36.md, « Questions ouvertes ») et ne sont JAMAIS appliquées par délégation. Tant
+# qu'elles manquent, `POST /services/bridge/actions/activer` répond 409 BRIDGE_MODALITIES_MISSING ; même fournies, la
+# base garde l'état actif fermé (contrainte services_bridge_ferme, migration 0087) jusqu'à une migration décidée par le MOA.
+# Quand le MOA répondra : le Bridge est une application de classe Argent au moins (SVC-12), isolée, derrière le proxy
+# de sortie ; ses sorties se déclarent dans son manifeste comme celles de toute application (spec.network.egress), sont
+# approuvées par un opérateur, plafonnées par des quotas stricts et journalisées (SVC-11, E-36 §8).
+code: bridge
+decision: D33
+erratum: E-36
+etat: desactive
+modalites:
+  domaineRelais: null
+  machineRelais: null
+  relaisMedia: null
+  adrComposants: null
+sorties: []
