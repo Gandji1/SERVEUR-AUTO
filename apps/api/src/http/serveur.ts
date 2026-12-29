@@ -117,6 +117,7 @@ import { creerControleurChangements } from './routes-changements.js';
 import { PLATEFORME as FLUX_PLATEFORME, RelaisTempsReel } from './temps-reel.js';
 import { validerCorps } from './validation.js';
 import { creerControleurDerogations } from './derogations-routes.js';
+import { creerControleurDepotsSources, type ConfigDepotsSources } from './depots-sources.js';
 import { creerControleurSitesStatiques } from './sites-statiques.js';
 import { creerControleurAcces } from './acces.js';
 import { creerControleurHorsConnexion } from './hors-connexion.js';
@@ -184,6 +185,8 @@ export interface ConfigApi {
   readonly grappe?: PorteGrappe;
   /** T2-11 : moteur de déploiement (APP-01 à APP-06) ; absent : les routes `/applications` répondent 503. */
   readonly moteur?: Moteur;
+  /** APP-03, APP-05, APP-06 : dépôt de code et de base, construction BuildKit, import de base ; absent : routes /depots-sources en 501. */
+  readonly depotsSources?: ConfigDepotsSources;
   /** DAT-10 à DAT-12 : stockage des médias (envoi présigné, promotion, service) ; absent : routes en 503. */
   readonly medias?: ConfigMedias;
   /** T3-03 : service de sauvegarde (BAK-01, BAK-02, BAK-04) ; absent : routes de sauvegarde en 503, rien n'est simulé. */
@@ -2447,6 +2450,17 @@ const ControleurSitesStatiques = creerControleurSitesStatiques({
   identifiant,
 });
 
+/** APP-03, APP-05, APP-06 : dépôt de code et de base, construction, déploiement chaîné (depots-sources.ts). */
+const ControleurDepotsSources = creerControleurDepotsSources({
+  CONFIG,
+  Exige,
+  contexteDe,
+  memeOrganisation,
+  idempotent,
+  envoyer,
+  identifiant,
+});
+
 /** DNS-04 à DNS-09 : routes /domains (domaines.ts). */
 const ControleurDomaines = creerControleurDomaines({
   CONFIG,
@@ -2551,6 +2565,7 @@ const CONTROLEURS = [
   ControleurApplications,
   ControleurMedias,
   ControleurSitesStatiques,
+  ControleurDepotsSources,
   creerControleurAcces({ CONFIG }),
   creerControleurServicesTransverses({ CONFIG }),
   creerControleurPontCourriel({ CONFIG }),
