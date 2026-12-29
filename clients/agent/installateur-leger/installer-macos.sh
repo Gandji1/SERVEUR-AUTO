@@ -103,7 +103,7 @@ else
   [ "$HORS_LIGNE" != oui ] || refus 9 "mode hors ligne : $NOM_PAQUET n'est pas à côté du script (ni indiqué)"
   echo "SouverainNet : téléchargement..."
   PROTO=https; [ "${URL_PAQUET#https://}" != "$URL_PAQUET" ] || PROTO=http
-  curl -fsS --proto "=$PROTO" --max-redirs 0 --connect-timeout 30 --max-time 1800 --max-filesize "$TAILLE_PAQUET" -o "$PAQUET" -- "$URL_PAQUET" || refus 9 "téléchargement impossible (réseau, adresse ou taille) ; hors ligne : placez $NOM_PAQUET à côté du script"
+  curl -q -fsS --proto "=$PROTO" --max-redirs 0 --connect-timeout 30 --max-time 1800 --max-filesize "$TAILLE_PAQUET" -o "$PAQUET" -- "$URL_PAQUET" || refus 9 "téléchargement impossible (réseau, adresse ou taille) ; hors ligne : placez $NOM_PAQUET à côté du script"
 fi
 
 # 7. Vérification AVANT toute exécution : SHA-256. Une différence efface le fichier et arrête tout.

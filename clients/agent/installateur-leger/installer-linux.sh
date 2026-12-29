@@ -112,7 +112,7 @@ else
   echo "SouverainNet : téléchargement..."
   if command -v curl >/dev/null 2>&1; then
     PROTO=https; [ "${URL_PAQUET#https://}" != "$URL_PAQUET" ] || PROTO=http
-    curl -fsS --proto "=$PROTO" --max-redirs 0 --connect-timeout 30 --max-time 1800 --max-filesize "$TAILLE_PAQUET" -o "$PAQUET" -- "$URL_PAQUET" || refus 9 "téléchargement impossible (réseau, adresse ou taille) ; hors ligne : placez $NOM_PAQUET à côté du script"
+    curl -q -fsS --proto "=$PROTO" --max-redirs 0 --connect-timeout 30 --max-time 1800 --max-filesize "$TAILLE_PAQUET" -o "$PAQUET" -- "$URL_PAQUET" || refus 9 "téléchargement impossible (réseau, adresse ou taille) ; hors ligne : placez $NOM_PAQUET à côté du script"
   elif command -v wget >/dev/null 2>&1; then
     OPT=''; if wget --help 2>&1 | grep -q -- --max-redirect; then OPT=--max-redirect=0; fi
     # shellcheck disable=SC2086
