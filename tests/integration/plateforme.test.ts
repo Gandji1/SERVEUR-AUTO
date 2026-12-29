@@ -682,6 +682,21 @@ describe('ADM-01 — matrice rôles × routes de la plateforme, éprouvée contr
     'POST /api/v1/bridge/organisations/:organisationId/abus': 'abus.traiter',
     'POST /api/v1/bridge/arret': 'abus.traiter',
     'POST /api/v1/bridge/reprise': 'region.gerer',
+    // Back-office de maintenance (fenêtres, tâches, services, diagnostic, postes d'amélioration) et réarmement du disjoncteur.
+    'GET /api/v1/maintenance/tableau': 'noeud.lire',
+    'GET /api/v1/maintenance/fenetres': 'noeud.lire',
+    'POST /api/v1/maintenance/fenetres': 'noeud.maintenance',
+    'POST /api/v1/maintenance/fenetres/:fenetreId/actions/annuler': 'noeud.maintenance',
+    'POST /api/v1/maintenance/taches/:tacheId/actions/relancer': 'noeud.maintenance',
+    'POST /api/v1/maintenance/files/actions/reprendre': 'noeud.maintenance',
+    'GET /api/v1/maintenance/services': 'noeud.lire',
+    'POST /api/v1/maintenance/services/:nom/actions/redemarrer': 'noeud.maintenance',
+    'POST /api/v1/remediations/disjoncteur/actions/rearmer': 'disjoncteur.lever',
+    'GET /api/v1/maintenance/diagnostic': 'audit.exporter',
+    'GET /api/v1/maintenance/propositions': 'changement.lire',
+    'GET /api/v1/maintenance/postes': 'poste_amelioration.gerer',
+    'POST /api/v1/maintenance/postes': 'poste_amelioration.gerer',
+    'POST /api/v1/maintenance/postes/:jetonId/actions/revoquer': 'poste_amelioration.gerer',
   };
 
   it('ADM-01 : chaque route de plateforme est gardée par l’action attendue, et aucune route n’échappe à la liste', () => {
