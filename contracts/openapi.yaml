@@ -20,6 +20,7 @@ security:
   - jetonApi: []
   - sessionPanneau: []
 tags:
+  - name: pont
   - name: organisations
   - name: domaines
   - name: applications
@@ -2070,6 +2071,210 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ServiceTransverse' }
         default: { $ref: '#/components/responses/Probleme' }
+  /bridge:
+    get:
+      tags: [pont]
+      operationId: lireEtatPont
+      description: >-
+        D33, E-36 — état du pont de courriel vers l'extérieur dans la région : ouvert ou fermé (et pourquoi), NOMS des
+        éléments de configuration du MOA absents ou mal formés (jamais leurs valeurs), arrêts en vigueur, file par état.
+        Le pont est fermé tant que la configuration est vide.
+      responses:
+        '200':
+          description: État du pont
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EtatPont' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /bridge/aliases:
+    get:
+      tags: [pont]
+      operationId: listerAliasPont
+      description: E-36 n° 1 — alias externes associés aux boîtes internes (la boîte interne n'est jamais rendue).
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Limite'
+        - name: organisationId
+          in: query
+          schema: { $ref: '#/components/schemas/Uuid' }
+      responses:
+        '200':
+          description: Page d'alias
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    required: [elements]
+                    properties:
+                      elements: { type: array, items: { $ref: '#/components/schemas/AliasPont' } }
+        default: { $ref: '#/components/responses/Probleme' }
+    post:
+      tags: [pont]
+      operationId: associerAliasPont
+      description: >-
+        E-36 n° 1 — associe à une boîte interne son alias externe « utilisateur.domaine » (dernière étiquette du domaine
+        interne retirée). Idempotent : 201 à la création, 200 sinon ; 409 ALIAS_CONFLICT si l'alias ou la boîte sont pris.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NouvelAliasPont' }
+      responses:
+        '200':
+          description: Alias déjà associé
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AliasPont' }
+        '201':
+          description: Alias associé
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AliasPont' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /bridge/journal:
+    get:
+      tags: [pont]
+      operationId: listerJournalPontCourriel
+      description: >-
+        SVC-11, E-36 n° 8 — journal de tout courrier qui franchit le pont (accepté, refusé, envoyé, reporté, échoué,
+        annulé, livré) : domaines de destination, nombre de destinataires, volume ; jamais le corps, l'objet, une adresse
+        de destinataire ni l'adresse interne.
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Limite'
+        - name: organisationId
+          in: query
+          schema: { $ref: '#/components/schemas/Uuid' }
+        - name: decision
+          in: query
+          schema: { enum: [ACCEPTE, REFUSE, REJEU, ENVOYE, REPORTE, ECHEC, ANNULE, LIVRE] }
+      responses:
+        '200':
+          description: Page d'entrées du journal, de la plus récente à la plus ancienne
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    required: [elements]
+                    properties:
+                      elements: { type: array, items: { $ref: '#/components/schemas/EntreeJournalPont' } }
+        default: { $ref: '#/components/responses/Probleme' }
+  /bridge/sortants:
+    post:
+      tags: [pont]
+      operationId: deposerCourrielSortant
+      description: >-
+        E-36 n° 2, 4 — dépose un courriel sortant dans la file persistante (le message est réécrit : liste blanche
+        d'en-têtes, From = alias, X-Souverain-Origin). L'Idempotency-Key est la clé d'idempotence du message : un rejeu
+        rend le même message sans second envoi. 202 déposé ; refus journalisé : 409 BRIDGE_MODALITIES_MISSING
+        (configuration du MOA vide), 409 BRIDGE_LOCKED (service bridge non actif), 409 BRIDGE_STOPPED, 403
+        BRIDGE_ORG_DISABLED, 429 BRIDGE_QUOTA_EXCEEDED, 404 BRIDGE_ALIAS_UNKNOWN, 422 BRIDGE_RECIPIENT_INVALID,
+        BRIDGE_RECIPIENT_INTERNAL, BRIDGE_MESSAGE_INVALID, BRIDGE_HEADER_LEAK, 413 BRIDGE_MESSAGE_TOO_LARGE.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DepotCourrielSortant' }
+      responses:
+        '202':
+          description: Message dans la file (ou rejeu du même dépôt)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CourrielSortant' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /bridge/organisations/{organisationId}/actions/{action}:
+    parameters:
+      - $ref: '#/components/parameters/OrganisationId'
+      - name: action
+        in: path
+        required: true
+        schema:
+          enum: [activer, desactiver]
+    post:
+      tags: [pont]
+      operationId: agirSurOrganisationPont
+      description: >-
+        E-36 n° 8 — active le pont pour une organisation (quotaJour OBLIGATOIRE : destinataires par jour UTC, aucune
+        valeur par défaut) ou le désactive (ses messages en file restent retenus, rien ne part).
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReglagePontOrganisation' }
+      responses:
+        '200':
+          description: Réglage de l'organisation après action
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EtatPontOrganisation' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /bridge/organisations/{organisationId}/abus:
+    parameters: [{ $ref: '#/components/parameters/OrganisationId' }]
+    post:
+      tags: [pont]
+      operationId: signalerAbusPont
+      description: >-
+        E-36 n° 8 — arrêt immédiat d'une organisation pour abus : le pont lui est fermé, ses messages à envoyer sont
+        annulés, effacés et journalisés. Motif écrit de 10 caractères au moins. La reprise est une décision humaine
+        (POST /bridge/reprise).
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MotifObligatoire' }
+      responses:
+        '200':
+          description: Arrêt posé
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ArretPontOrganisation' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /bridge/arret:
+    post:
+      tags: [pont]
+      operationId: arreterPont
+      description: >-
+        E-36 n° 8 — arrêt immédiat de tout le pont de la région (rien ne part ni n'entre ; la file est retenue, pas
+        perdue). Motif écrit de 10 caractères au moins. Sans effet sur le courriel, le chat et les appels internes.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MotifObligatoire' }
+      responses:
+        '200':
+          description: Arrêt en vigueur
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ArretPontGlobal' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /bridge/reprise:
+    post:
+      tags: [pont]
+      operationId: reprendrePont
+      description: E-36 n° 8 — lève l'arrêt en vigueur, global (sans organisationId) ou d'une organisation.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReprisePont' }
+      responses:
+        '200':
+          description: Résultat de la reprise
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ResultatReprisePont' }
+        default: { $ref: '#/components/responses/Probleme' }
   /applications/{applicationId}/annuaire:
     parameters: [{ $ref: '#/components/parameters/ApplicationId' }]
     get:
@@ -2780,6 +2985,125 @@ components:
         octetsEnvoyes: { type: integer, minimum: 0 }
         octetsRecus: { type: integer, minimum: 0 }
         region: { type: string }
+    EtatPont:
+      type: object
+      required: [ouvert, configurationManquante, arrets, organisationsActives, file]
+      properties:
+        ouvert: { type: boolean }
+        motifFermeture:
+          enum: [CONFIG_ABSENTE, SERVICE_INACTIF, ARRET_URGENCE]
+        configurationManquante: { type: array, items: { type: string } }
+        arrets:
+          type: array
+          items:
+            type: object
+            required: [id, motif, decideLe]
+            properties:
+              id: { $ref: '#/components/schemas/Uuid' }
+              organisationId: { $ref: '#/components/schemas/Uuid' }
+              motif: { type: string }
+              decideLe: { $ref: '#/components/schemas/Horodatage' }
+        organisationsActives: { type: integer, minimum: 0 }
+        file:
+          type: object
+          additionalProperties: { type: integer, minimum: 0 }
+    NouvelAliasPont:
+      type: object
+      additionalProperties: false
+      required: [organisationId, boiteInterne]
+      properties:
+        organisationId: { $ref: '#/components/schemas/Uuid' }
+        boiteInterne: { type: string, maxLength: 254 }
+    AliasPont:
+      type: object
+      required: [id, organisationId, aliasLocal, creeLe]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        organisationId: { $ref: '#/components/schemas/Uuid' }
+        aliasLocal: { type: string, maxLength: 64 }
+        creeLe: { $ref: '#/components/schemas/Horodatage' }
+    EntreeJournalPont:
+      type: object
+      required: [id, instant, direction, decision, domaines, nbDestinataires, octets]
+      properties:
+        id: { type: string }
+        instant: { $ref: '#/components/schemas/Horodatage' }
+        direction: { enum: [SORTANT, ENTRANT] }
+        decision: { enum: [ACCEPTE, REFUSE, REJEU, ENVOYE, REPORTE, ECHEC, ANNULE, LIVRE] }
+        motif: { type: string }
+        organisationId: { $ref: '#/components/schemas/Uuid' }
+        aliasLocal: { type: string }
+        messageId: { type: string }
+        domaines: { type: array, items: { type: string } }
+        nbDestinataires: { type: integer, minimum: 0 }
+        octets: { type: integer, minimum: 0 }
+    DepotCourrielSortant:
+      type: object
+      additionalProperties: false
+      required: [organisationId, boiteInterne, destinataires, message]
+      properties:
+        organisationId: { $ref: '#/components/schemas/Uuid' }
+        boiteInterne: { type: string, maxLength: 254 }
+        destinataires:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items: { type: string, maxLength: 254 }
+        message:
+          type: string
+          maxLength: 1400000
+          description: Message RFC 5322 complet, en base64.
+    CourrielSortant:
+      type: object
+      required: [id, messageId, etat, nbDestinataires, octets]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        messageId: { type: string }
+        etat: { enum: [EN_ATTENTE, EN_COURS, ENVOYE, ECHEC, ANNULE] }
+        nbDestinataires: { type: integer, minimum: 1 }
+        octets: { type: integer, minimum: 1 }
+    ReglagePontOrganisation:
+      type: object
+      additionalProperties: false
+      properties:
+        quotaJour: { type: integer, minimum: 1 }
+        motif: { type: string, maxLength: 500 }
+    EtatPontOrganisation:
+      type: object
+      required: [organisationId, actif, quotaJour]
+      properties:
+        organisationId: { $ref: '#/components/schemas/Uuid' }
+        actif: { type: boolean }
+        quotaJour: { type: integer, minimum: 1 }
+    MotifObligatoire:
+      type: object
+      additionalProperties: false
+      required: [motif]
+      properties:
+        motif: { type: string, minLength: 10, maxLength: 500 }
+    ArretPontOrganisation:
+      type: object
+      required: [arretId, organisationId, messagesAnnules]
+      properties:
+        arretId: { $ref: '#/components/schemas/Uuid' }
+        organisationId: { $ref: '#/components/schemas/Uuid' }
+        messagesAnnules: { type: integer, minimum: 0 }
+    ArretPontGlobal:
+      type: object
+      required: [arretId, motif]
+      properties:
+        arretId: { $ref: '#/components/schemas/Uuid' }
+        motif: { type: string }
+    ReprisePont:
+      type: object
+      additionalProperties: false
+      properties:
+        organisationId: { $ref: '#/components/schemas/Uuid' }
+    ResultatReprisePont:
+      type: object
+      required: [leve]
+      properties:
+        leve: { type: boolean }
     NouveauServiceTransverse:
       type: object
       additionalProperties: false
