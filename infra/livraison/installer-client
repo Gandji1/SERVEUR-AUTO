@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Point d'entrée de l'archive CLIENT de SouverainNet (agent de bureau : paquets deb, rpm, msi, pkg ; repli ; accès sans installation).
+#
+#   ./installer-client somme               contrôle les sommes de l'archive (altération = refus, code 5)
+#   ./installer-client paquets             dit quel paquet convient à CETTE machine et ce qui a été construit
+#   sudo ./installer-client installer      installe le paquet d'ESSAI de cette archive (deb ou rpm), SANS activer le client
+#   ./installer-client verifier            contrôle l'agent installé : version, auto-test, état (sans réseau)
+#   sudo ./installer-client desinstaller   retire le paquet (rétablit l'état antérieur de l'appareil)
+#
+# Le paquet d'essai porte une clé et une configuration d'ESSAI (adresses de documentation) : il sert à éprouver
+# l'installation, jamais à équiper un poste réel. Les paquets du MOA se fabriquent avec SA clé : LISEZMOI-CLIENT.md.
+set -euo pipefail
+export LC_ALL=C
+ICI=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+AGENT=/usr/lib/souverain-agent/souverain-agent
+usage() { sed -n '2,10p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+
+somme() {
+  [ -r "$ICI/SHA256SUMS" ] && [ -r "$ICI/MANIFESTE" ] || { echo "SOMME FAUSSE : SHA256SUMS ou MANIFESTE absent" >&2; return 5; }
+  local inconnus manquants
+  if ! (cd "$ICI" && sha256sum --strict --quiet -c SHA256SUMS >&2); then
+    echo "SOMME FAUSSE : un fichier de l'archive est altéré ou manquant (voir ci-dessus)" >&2
+    return 5
+  fi
+  inconnus=$(comm -13 <(awk '{ sub(/^[0-9a-f]+  /, ""); print }' "$ICI/SHA256SUMS" | sort) <(cd "$ICI" && find . -type f ! -name SHA256SUMS | sed 's#^\./##' | sort))
+  if [ -n "$inconnus" ]; then echo "SOMME FAUSSE : fichiers non déclarés dans SHA256SUMS :" >&2; printf '  %s\n' $inconnus >&2; return 5; fi
+  manquants=$(comm -3 <(awk '!/^#/ { print $3 }' "$ICI/MANIFESTE" | sort) <(awk '{ sub(/^[0-9a-f]+  /, ""); print }' "$ICI/SHA256SUMS" | grep -vx MANIFESTE | sort))
+  if [ -n "$manquants" ]; then echo "SOMME FAUSSE : le MANIFESTE et SHA256SUMS ne listent pas les mêmes fichiers :" >&2; printf '  %s\n' $manquants >&2; return 5; fi
+  echo "SOMME BONNE : $(grep -c . "$ICI/SHA256SUMS") fichiers conformes à SHA256SUMS et au MANIFESTE (l'authenticité de SHA256SUMS se prouve par la signature du MOA, voir LISEZMOI-CLIENT.md)"
+}
+
+paquet_pour_cette_machine() {
+  if command -v dpkg >/dev/null 2>&1; then ls "$ICI"/paquets-essai/souverain-agent_*_amd64.deb 2>/dev/null | head -1
+  elif command -v rpm >/dev/null 2>&1; then ls "$ICI"/paquets-essai/x86_64/souverain-agent-*.x86_64.rpm 2>/dev/null | head -1
+  fi
+}
+
+[ $# -ge 1 ] || usage
+cmd=$1
+shift
+case "$cmd" in
+  somme) somme ;;
+  paquets)
+    echo "Paquets présents dans cette archive (essai) :"
+    (cd "$ICI" && find paquets-essai -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.msi' -o -name '*.pkg' \) | sort)
+    [ -r "$ICI/paquets-essai/NON-CONSTRUIT.txt" ] && cat "$ICI/paquets-essai/NON-CONSTRUIT.txt"
+    p=$(paquet_pour_cette_machine || true)
+    if [ -n "$p" ]; then echo "Pour cette machine : $p"; else echo "Aucun paquet de cette archive ne convient à cette machine (ni dpkg ni rpm)."; fi
+    echo "Exécutables seuls : bin/ (Windows et macOS : installation NON VÉRIFIÉE, appareil réel requis)." ;;
+  installer)
+    somme
+    [ "$(id -u)" -eq 0 ] || { echo "l'installation du paquet exige le super-utilisateur (sudo)" >&2; exit 1; }
+    p=$(paquet_pour_cette_machine || true)
+    [ -n "$p" ] || { echo "aucun paquet adapté à cette machine" >&2; exit 1; }
+    case "$p" in
+      *.deb) DEBIAN_FRONTEND=noninteractive dpkg -i "$p" ;;
+      *.rpm) rpm -Uvh "$p" ;;
+    esac
+    echo "Installé, NON activé (INV-03). Pour l'activer : sudo $AGENT activer ; pour le contrôler : ./installer-client verifier" ;;
+  verifier)
+    [ -x "$AGENT" ] || { echo "agent absent : $AGENT (installer d'abord)" >&2; exit 1; }
+    "$AGENT" version
+    "$AGENT" auto-test
+    "$AGENT" statut ;;
+  desinstaller)
+    [ "$(id -u)" -eq 0 ] || { echo "le retrait exige le super-utilisateur (sudo)" >&2; exit 1; }
+    if command -v dpkg >/dev/null 2>&1; then dpkg -r souverain-agent; elif command -v rpm >/dev/null 2>&1; then rpm -e souverain-agent; else echo "ni dpkg ni rpm" >&2; exit 1; fi ;;
+  aide | -h | --help) usage ;;
+  *) echo "commande inconnue : $cmd" >&2; usage ;;
+esac

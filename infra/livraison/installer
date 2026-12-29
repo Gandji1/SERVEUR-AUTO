@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Point d'entrée de l'archive d'ADMINISTRATION de SouverainNet (plateforme, console, API, rôles d'infrastructure).
+# Rien à écrire le jour de l'installation : un inventaire (modèle fourni) et les fichiers du MOA suffisent.
+#
+#   ./installer somme                                  contrôle les sommes de l'archive (altération = refus, code 5)
+#   ./installer valider  inventaire.yaml               valide l'inventaire (code 3 et message précis si invalide)
+#   ./installer simuler  inventaire.yaml [--machine n] affiche ce qui serait fait, ne change rien, sans réseau
+#   ./installer preflight inventaire.yaml [--machine n] contrôle la machine avant installation
+#   sudo ./installer poser inventaire.yaml [--machine n] installe (somme, preflight puis rôles), idempotent, reprenable
+#   ./installer verifier inventaire.yaml [--machine n] sondes après installation (OK / ECHEC / IGNORÉ)
+#   sudo ./installer desinstaller inventaire.yaml --role r [--machine n] [--simuler]   retire un rôle (garde secrets, données)
+#   ./installer roles                                  liste les rôles que cette archive sait installer
+#
+# Options communes : --machine <nom> (défaut : nom court de la machine), --role r1,r2|tout (défaut : tout, ceux de
+# l'inventaire pour la machine), --laboratoire (seuils abaissés, écrit dans le verdict : INF-01).
+# Codes de sortie de l'installateur : voir docs/exploitation/installation.md. Ici : 5 = somme fausse, 2 = usage.
+set -euo pipefail
+export LC_ALL=C
+ICI=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+IN=$ICI/infra/installation
+usage() { sed -n '2,15p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+
+somme() {
+  [ -r "$ICI/SHA256SUMS" ] && [ -r "$ICI/MANIFESTE" ] || { echo "SOMME FAUSSE : SHA256SUMS ou MANIFESTE absent" >&2; return 5; }
+  local reste manquants inconnus
+  if ! (cd "$ICI" && sha256sum --strict --quiet -c SHA256SUMS >&2); then
+    echo "SOMME FAUSSE : un fichier de l'archive est altéré ou manquant (voir ci-dessus)" >&2
+    return 5
+  fi
+  # Aucun fichier ne doit s'ajouter : l'ensemble présent est exactement l'ensemble déclaré.
+  reste=$(cd "$ICI" && find . -type f ! -name SHA256SUMS | sed 's#^\./##' | LC_ALL=C sort)
+  inconnus=$(comm -13 <(awk '{ sub(/^[0-9a-f]+  /, ""); print }' "$ICI/SHA256SUMS" | LC_ALL=C sort) <(printf '%s\n' "$reste"))
+  if [ -n "$inconnus" ]; then echo "SOMME FAUSSE : fichiers non déclarés dans SHA256SUMS :" >&2; printf '  %s\n' $inconnus >&2; return 5; fi
+  # Le MANIFESTE liste chaque fichier (hors SHA256SUMS et lui-même) : même ensemble que SHA256SUMS.
+  manquants=$(comm -3 <(awk '!/^#/ { print $3 }' "$ICI/MANIFESTE" | LC_ALL=C sort) <(awk '{ sub(/^[0-9a-f]+  /, ""); print }' "$ICI/SHA256SUMS" | grep -vx MANIFESTE | LC_ALL=C sort))
+  if [ -n "$manquants" ]; then echo "SOMME FAUSSE : le MANIFESTE et SHA256SUMS ne listent pas les mêmes fichiers :" >&2; printf '  %s\n' $manquants >&2; return 5; fi
+  echo "SOMME BONNE : $(grep -c . "$ICI/SHA256SUMS") fichiers conformes à SHA256SUMS et au MANIFESTE (l'authenticité de SHA256SUMS se prouve par la signature du MOA, voir LISEZMOI-INSTALLATION.md)"
+}
+
+[ $# -ge 1 ] || usage
+cmd=$1
+shift
+case "$cmd" in
+  somme) somme; exit ;;
+  roles)
+    for f in "$IN"/roles/*.sh; do basename "$f" .sh; done
+    exit ;;
+  aide | -h | --help) usage ;;
+esac
+
+inventaire=${1:-}
+[ -n "$inventaire" ] && [ -r "$inventaire" ] || { echo "inventaire illisible ou absent : « ${inventaire} » (modèle : infra/installation/inventaire.exemple.yaml)" >&2; usage; }
+shift
+ARGS=("$@")
+machine="" roles="" labo=() simuler=0 reste=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --machine) machine=${2:?--machine exige un nom}; shift 2 ;;
+    --role) roles=${2:?--role exige une valeur}; shift 2 ;;
+    --laboratoire) labo=(--laboratoire); shift ;;
+    --simuler) simuler=1; shift ;;
+    *) reste+=("$1"); shift ;;
+  esac
+done
+[ -n "$machine" ] || machine=$(hostname -s)
+[ -n "$roles" ] || roles=tout
+
+case "$cmd" in
+  valider)
+    exec python3 -I "$IN/lib/inventaire.py" valider "$inventaire" "$IN/inventaire.schema.json" ;;
+  simuler)
+    somme
+    exec "$IN/installer.sh" --inventaire "$inventaire" --role "$roles" --machine "$machine" --simuler "${labo[@]}" "${reste[@]}" ;;
+  preflight)
+    somme
+    r=(); [ "$roles" = tout ] || r=(--role "$roles")
+    exec "$IN/preflight.sh" --inventaire "$inventaire" --machine "$machine" "${r[@]}" "${labo[@]}" "${reste[@]}" ;;
+  poser)
+    somme
+    exec "$IN/installer.sh" --inventaire "$inventaire" --role "$roles" --machine "$machine" "${labo[@]}" "${reste[@]}" ;;
+  verifier)
+    exec "$IN/verifier-installation.sh" --inventaire "$inventaire" --machine "$machine" "${reste[@]}" ;;
+  desinstaller)
+    somme
+    exec "$IN/desinstaller.sh" --inventaire "$inventaire" "${ARGS[@]}" ;;
+  *) echo "commande inconnue : $cmd" >&2; usage ;;
+esac
