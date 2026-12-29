@@ -18,6 +18,7 @@ const SERVICE_WORKER = String.raw`'use strict';
 var P = __POLITIQUE__;
 var NOM = 'souverain-hc-' + P.version;
 var DUREE = __DUREE__;
+var ROUTES = P.routes.concat(['/_souverain/hors-connexion.js']);
 var MOTIF = /^\/[A-Za-z0-9._~%!$&'()+,;=:@\/-]*\*?$/;
 var SUSPECT = /%2e|%2f|%5c|%00|\\|\/\.\.?(\/|$)|\/\//i;
 function cheminSur(c) { return c.charAt(0) === '/' && !SUSPECT.test(c); }
@@ -32,7 +33,7 @@ function correspond(motifs, c) {
   return false;
 }
 function refus(q, r, ctx) {
-  if (P.niveau === 'aucun' || !correspond(P.routes, q.chemin)) return 'NON_DECLAREE';
+  if (P.niveau === 'aucun' || !correspond(ROUTES, q.chemin)) return 'NON_DECLAREE';
   if (q.methode !== 'GET') return 'METHODE';
   if (q.avecAutorisation) return 'AUTORISATION';
   if (!q.memeOrigine) return 'AUTRE_ORIGINE';
@@ -164,7 +165,7 @@ function nettoyer() {
       var p = Promise.resolve();
       cles.forEach(function (k) { if (!connues[k.url]) p = p.then(function () { return c['delete'](k); }); });
       es.forEach(function (e) {
-        var ok = correspond(P.routes, new URL(e.url).pathname);
+        var ok = correspond(ROUTES, new URL(e.url).pathname);
         p = p.then(function () { return ok ? c.match(e.url, { ignoreVary: true }) : null; }).then(function (m) { if (!ok || !m) return retirer(e.url); });
       });
       return p;
@@ -179,11 +180,11 @@ self.addEventListener('fetch', function (e) {
   if (r.method !== 'GET') return;
   var u = new URL(r.url);
   if (u.origin !== self.location.origin || u.search !== '' || r.headers.has('authorization')) return;
-  if (!correspond(P.routes, u.pathname)) return;
+  if (!correspond(ROUTES, u.pathname)) return;
   e.respondWith(servir(e, r));
 });
 function precharger() {
-  var exactes = P.routes.filter(function (m) { return m.charAt(m.length - 1) !== '*' && cheminSur(m); });
+  var exactes = ROUTES.filter(function (m) { return m.charAt(m.length - 1) !== '*' && cheminSur(m); });
   return exactes.reduce(function (p, m) {
     return p.then(function () {
       var r = new Request(new URL(m, self.location.origin).href);
@@ -199,10 +200,10 @@ function etat() {
   });
 }
 function traiter(d) {
-  if (d.action === 'etat') return etat();
-  if (d.action === 'precharger') return precharger().then(etat);
-  if (d.action === 'reglages') return serie(function () { return ecrire('reglages', { cle: 'quotaMb', valeur: d.quotaMb }).then(evincer); }).then(etat);
-  if (d.action === 'session') return ecrire('reglages', { cle: 'session', valeur: d.ouverte === true }).then(etat);
+  if (d.action === 'etat') return serie(etat);
+  if (d.action === 'precharger') return precharger().then(function () { return serie(etat); });
+  if (d.action === 'reglages') return serie(function () { return ecrire('reglages', { cle: 'quotaMb', valeur: d.quotaMb }).then(evincer); }).then(function () { return serie(etat); });
+  if (d.action === 'session') return ecrire('reglages', { cle: 'session', valeur: d.ouverte === true }).then(function () { return serie(etat); });
   if (d.action === 'purger') {
     return serie(function () {
       return caches['delete'](NOM).then(function () { return lireTout('entrees'); }).then(function (es) {
@@ -393,8 +394,11 @@ function resoudre(id, decision) {
     if (decision === 'abandonner') return retirer('file', id).then(rafraichir).then(function () { return true; });
     if (decision === 'reprendre' || decision === 'reessayer') {
       if (decision === 'reprendre' && a.conflit && typeof a.conflit.version === 'number') a.base = a.conflit.version;
-      a.statut = 'en_attente'; a.detail = null; a.conflit = null; a.blocage = null;
-      return ecrire('file', a).then(rafraichir).then(function () { return synchroniser(); }).then(function () { return true; });
+      // Une décision de l'utilisateur est une NOUVELLE action (nouvelle clé d'idempotence : l'ancienne a un résultat enregistré
+      // à la source). Remplacement en une seule transaction : à aucun instant l'action n'est absente de la file.
+      var n = Object.assign({}, a, { id: crypto.randomUUID(), statut: 'en_attente', detail: null, conflit: null, blocage: null, tentatives: 0 });
+      return acces('file', 'readwrite', function (s) { s.put(n); return s['delete'](a.id); })
+        .then(rafraichir).then(function () { return synchroniser(); }).then(function () { return true; });
     }
     return false;
   });

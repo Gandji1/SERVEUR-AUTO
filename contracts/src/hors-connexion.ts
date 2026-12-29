@@ -87,9 +87,16 @@ export function routeCorrespond(motifs: readonly string[], chemin: string): bool
   });
 }
 
+/**
+ * Ressource de la plateforme elle-même, jamais du locataire : la bibliothèque du client, sans laquelle la file et l'état
+ * ne démarrent pas hors connexion. C'est la SEULE route implicite ; elle ne porte aucune donnée d'un site.
+ */
+export const ROUTES_PLATEFORME: readonly string[] = ['/_souverain/hors-connexion.js'];
+export const routesCachables = (p: PolitiqueHorsConnexion): readonly string[] => [...p.routes, ...ROUTES_PLATEFORME];
+
 /** Routes exactes (sans `*`) : celles que le client peut précharger lors d'une première visite en ligne. */
 export const routesExactes = (p: PolitiqueHorsConnexion): readonly string[] =>
-  p.routes.filter((m) => !m.endsWith('*') && cheminSur(m));
+  routesCachables(p).filter((m) => !m.endsWith('*') && cheminSur(m));
 
 /** APP-17 : l'absence de bloc équivaut à `aucun`. Un niveau inconnu est traité comme `aucun` (échec fermé). */
 export function politiqueHorsConnexion(offline: BlocOffline | undefined): PolitiqueHorsConnexion {
@@ -172,7 +179,7 @@ export function refusMiseEnCache(
   r: ReponseCache,
   contexte: ContexteCache,
 ): RefusCache | null {
-  if (politique.niveau === 'aucun' || !routeCorrespond(politique.routes, q.chemin)) return 'NON_DECLAREE';
+  if (politique.niveau === 'aucun' || !routeCorrespond(routesCachables(politique), q.chemin)) return 'NON_DECLAREE';
   if (q.methode !== 'GET') return 'METHODE';
   if (q.avecAutorisation) return 'AUTORISATION';
   if (!q.memeOrigine) return 'AUTRE_ORIGINE';

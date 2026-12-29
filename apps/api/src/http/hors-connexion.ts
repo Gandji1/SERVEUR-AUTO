@@ -76,6 +76,9 @@ export function creerControleurHorsConnexion(o: OutilsHorsConnexion): new (confi
         .header('content-type', 'text/javascript; charset=utf-8')
         .header('cache-control', 'no-cache')
         .header('service-worker-allowed', '/')
+        // La politique de contenu d'un service worker est celle de SON script : celle de l'API (`default-src 'none'`)
+        // lui interdirait toute requête. Il ne joint que sa propre origine (prouvé sur Chromium).
+        .header('content-security-policy', "default-src 'none'; connect-src 'self'")
         .header('x-content-type-options', 'nosniff');
       return genererServiceWorker(s.politique);
     }
