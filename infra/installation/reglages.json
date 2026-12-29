@@ -1151,6 +1151,24 @@
       "lieu": "écrite par la plateforme dans les Jobs : ne pas la fournir",
       "renvoi": "docs/exploitation/sites-dynamiques.md",
       "note": "image cible de la construction"
+    },
+    {
+      "nom": "SOUVERAIN_REDEMARRAGE_SERVICES",
+      "nature": "config",
+      "obligatoire": "non",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "defaut": "aucun : absent, le redémarrage d'un service depuis la console est refusé (503)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/back-office-maintenance.md",
+      "note": "liste blanche JSON des services redémarrables ; exige SOUVERAIN_MAINTENANCE_KUBECTL ; non vérifié sur grappe réelle"
+    },
+    {
+      "nom": "SOUVERAIN_VERSIONS_DEPLOYEES",
+      "nature": "config",
+      "obligatoire": "non",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "defaut": "aucun : version de l'API lue du paquet, panneau « non déclarée »",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/back-office-maintenance.md",
+      "note": "objet JSON api, panneau, commit (facultatif) affiché au tableau de maintenance"
     }
   ],
   "installateur": [

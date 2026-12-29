@@ -50,6 +50,12 @@ export interface RoutePasserelle {
    * (`PAGE_SUSPENSION`) : aucun amont n'est joint, aucune donnée du locataire n'est lue ni envoyée.
    */
   readonly suspendu?: boolean;
+  /**
+   * Back-office de maintenance : une fenêtre de maintenance en cours (non annulée, page_maintenance) couvre ce site. Le nom
+   * reste servi, mais par la page de maintenance fixe (503 + Retry-After) ; aucun amont n'est joint. La suspension du
+   * locataire (ADM-08) l'emporte.
+   */
+  readonly enMaintenance?: boolean;
 }
 
 export interface DerogationWaf {
@@ -308,6 +314,17 @@ export const PAGE_SUSPENSION =
   'Les données du site sont conservées. Contactez le titulaire du site ou le support de la plateforme.</p></body></html>';
 export const STATUT_SUSPENSION = 503;
 
+/**
+ * Page servie pendant une fenêtre de maintenance. Texte FIXE (aucune valeur extérieure, rien à échapper ; ni guillemet ni
+ * accolade que le Caddyfile interpréterait). Retry-After : 5 minutes (valeur sans source, décision MOA).
+ */
+export const PAGE_MAINTENANCE =
+  '<!doctype html><html lang=fr><head><meta charset=utf-8><meta name=robots content=noindex>' +
+  '<title>Maintenance en cours</title></head><body><h1>Maintenance en cours</h1>' +
+  '<p>Ce site est momentanément indisponible pour une opération de maintenance planifiée. ' +
+  'Vos données sont conservées. Merci de réessayer dans quelques minutes.</p></body></html>';
+export const RETRY_AFTER_MAINTENANCE_S = 300;
+
 /** ADM-08 : bloc d'un site suspendu — mêmes TLS, en-têtes de sécurité et journal ; aucun amont, aucune WAF utile. */
 export function blocSuspendu(r: RoutePasserelle, o: OptionsPasserelle): string {
   const i = '\t';
@@ -327,6 +344,31 @@ export function blocSuspendu(r: RoutePasserelle, o: OptionsPasserelle): string {
     `${i}route {`,
     `${i}${i}header Content-Type "text/html; charset=utf-8"`,
     `${i}${i}respond "${PAGE_SUSPENSION}" ${String(STATUT_SUSPENSION)}`,
+    `${i}}`,
+    `}`,
+  ].join('\n');
+}
+
+/** Site couvert par une fenêtre de maintenance : même enveloppe que `blocSuspendu`, page et Retry-After propres. */
+export function blocMaintenance(r: RoutePasserelle, o: OptionsPasserelle): string {
+  const i = '\t';
+  return [
+    `${r.nom} {`,
+    `${i}tls {`,
+    ...lignesTls(o),
+    `${i}}`,
+    `${i}header {`,
+    `${i}${i}Strict-Transport-Security "max-age=31536000"`,
+    `${i}${i}X-Content-Type-Options nosniff`,
+    `${i}${i}Cache-Control no-store`,
+    `${i}${i}Retry-After "${String(RETRY_AFTER_MAINTENANCE_S)}"`,
+    `${i}${i}Content-Security-Policy "default-src 'none'"`,
+    `${i}${i}-Server`,
+    `${i}}`,
+    ...lignesJournal(o),
+    `${i}route {`,
+    `${i}${i}header Content-Type "text/html; charset=utf-8"`,
+    `${i}${i}respond "${PAGE_MAINTENANCE}" ${String(STATUT_SUSPENSION)}`,
     `${i}}`,
     `}`,
   ].join('\n');
@@ -478,8 +520,11 @@ export function genererConfiguration(
     // ADM-08 : un site suspendu reste servi (page d'information) même si sa route est désactivée ; seul son nom
     // compte, aucun amont n'est joint.
     const suspendu = r.suspendu === true;
-    if (!r.actif && !suspendu) continue;
-    const erreurs = suspendu ? (NOM.test(r.nom) ? [] : [`${r.nom} : nom invalide`]) : controlerRoute(r);
+    // Fenêtre de maintenance : le site reste servi (page de maintenance) même si sa route est momentanément inactive.
+    const enMaintenance = !suspendu && r.enMaintenance === true;
+    if (!r.actif && !suspendu && !enMaintenance) continue;
+    const erreurs =
+      suspendu || enMaintenance ? (NOM.test(r.nom) ? [] : [`${r.nom} : nom invalide`]) : controlerRoute(r);
     if (vus.has(r.nom)) erreurs.push(`${r.nom} : route en double`);
     if (publique && certificatPublicInterdit(r.nom, o.extensionsAlignees ?? new Set()))
       erreurs.push(`${r.nom} : extension alignée, aucun certificat de l’autorité publique (DNS-18)`);
@@ -490,6 +535,11 @@ export function genererConfiguration(
     vus.add(r.nom);
     if (suspendu) {
       blocs.push(blocSuspendu(r, o));
+      relayes.push({ route: r, niveaux: null });
+      continue;
+    }
+    if (enMaintenance) {
+      blocs.push(blocMaintenance(r, o));
       relayes.push({ route: r, niveaux: null });
       continue;
     }
@@ -552,13 +602,18 @@ export async function lireRegistrePasserelle(db: pg.Pool | pg.PoolClient, region
     actif: boolean;
     hote_amont: string | null;
     suspendu: boolean;
+    en_maintenance: boolean;
   }>(
     // ADM-08 : un nom servi par une application d'une organisation suspendue est servi par la page d'information.
     `SELECT r.nom, r.amont, r.en_ligne_le, r.niveau_crs, r.websocket, r.corps_max_octets, r.debit_par_minute, r.actif, r.hote_amont,
             EXISTS (SELECT 1 FROM routes_application ra
                       JOIN applications a ON a.id = ra.application_id
                       JOIN organisations o ON o.id = a.organisation_id
-                     WHERE ra.nom_complet = r.nom AND o.etat = 'SUSPENDUE') AS suspendu
+                     WHERE ra.nom_complet = r.nom AND o.etat = 'SUSPENDUE') AS suspendu,
+            -- Back-office de maintenance : fenêtre en cours, non annulée, avec page de maintenance (sites vides = tous).
+            EXISTS (SELECT 1 FROM fenetres_maintenance f
+                     WHERE f.page_maintenance AND f.annulee_le IS NULL AND f.debut <= now() AND now() < f.fin
+                       AND f.region = r.region AND (cardinality(f.sites) = 0 OR r.nom = ANY (f.sites))) AS en_maintenance
        FROM routes_passerelle r WHERE r.region = $1 ORDER BY r.nom`,
     [region],
   );
@@ -620,6 +675,7 @@ export async function lireRegistrePasserelle(db: pg.Pool | pg.PoolClient, region
       actif: x.actif,
       ...(x.hote_amont !== null ? { hoteAmont: x.hote_amont } : {}),
       suspendu: x.suspendu,
+      ...(x.en_maintenance ? { enMaintenance: true } : {}),
     })),
     derogations: d.rows.map((x) => ({
       nom: x.nom,

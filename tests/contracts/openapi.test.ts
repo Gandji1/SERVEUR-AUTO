@@ -64,10 +64,19 @@ describe('API-01 — contrat OpenAPI 3.1 écrit avant le code', () => {
     // dans le corps. Les autres appels de l'agent exigent l'identité de nœud remise à l'inscription.
     const publiques = ['activerSecours', 'debuterConnexion', 'terminerConnexion', 'inscrireNoeud'];
     const agent = ['signalerNoeud', 'adhesionNoeud'];
+    // Postes d'amélioration (IA sous contrôle) : jeton « pst_ » à portée réduite, jamais une identité humaine.
+    const poste = [
+      'lireJetonPosteCourant',
+      'lireEtatPoste',
+      'lireDiagnosticPoste',
+      'lireChangementsPoste',
+      'deposerPropositionPoste',
+    ];
     for (const [chemin, m, op] of operations()) {
       const securite = (op as { security?: unknown }).security;
       if (publiques.includes(op.operationId ?? '')) expect(securite, chemin).toEqual([]);
       else if (agent.includes(op.operationId ?? '')) expect(securite, chemin).toEqual([{ identiteNoeud: [] }]);
+      else if (poste.includes(op.operationId ?? '')) expect(securite, chemin).toEqual([{ jetonPoste: [] }]);
       else expect(securite, `${m} ${chemin}`).toBeUndefined();
     }
   });

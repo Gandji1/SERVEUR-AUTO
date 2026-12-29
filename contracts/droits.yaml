@@ -41,6 +41,10 @@ actions:
   jeton_noeud.creer:
     super_administrateur: globale
     operateur: globale
+  # Postes d'amélioration (assistance par IA sous contrôle) : création, liste et révocation de leurs jetons à portée
+  # réduite. Réservé aux super-administrateurs ; un poste n'approuve ni n'applique jamais (ENG-10).
+  poste_amelioration.gerer:
+    super_administrateur: globale
 
   # Extensions du réseau souverain (DNS-02, D1)
   extension.lire:

@@ -31,6 +31,7 @@ tags:
   - name: changements
   - name: sorties
   - name: services
+  - name: maintenance
 paths:
   /organizations:
     get:
@@ -2275,6 +2276,458 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ResultatReprisePont' }
         default: { $ref: '#/components/responses/Probleme' }
+  /maintenance/tableau:
+    get:
+      tags: [maintenance]
+      operationId: lireTableauMaintenance
+      description: >-
+        Back-office de maintenance — état consolidé lu dans les tables réelles : nœuds, services, versions déployées, tâches
+        (dont bloquées), constructions, file du pont de courriel, alertes ouvertes, dernière sauvegarde et dernier essai de
+        restauration, certificats proches d'expiration, quotas, fenêtres de maintenance. Droit noeud.lire.
+      responses:
+        '200':
+          description: Tableau de maintenance
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TableauMaintenance' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /maintenance/fenetres:
+    get:
+      tags: [maintenance]
+      operationId: lireFenetresMaintenance
+      description: Fenêtres de maintenance (planifiées, en cours, terminées, annulées) ; `alertesSuspendues` dit si une fenêtre en cours suspend les alertes. Droit noeud.lire.
+      parameters:
+        - name: etat
+          in: query
+          schema: { enum: [PLANIFIEE, EN_COURS, TERMINEE, ANNULEE] }
+      responses:
+        '200':
+          description: Fenêtres
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [elements, suivant, alertesSuspendues]
+                properties:
+                  elements: { type: array, items: { $ref: '#/components/schemas/FenetreMaintenance' } }
+                  suivant: { type: 'null' }
+                  alertesSuspendues: { type: boolean }
+        default: { $ref: '#/components/responses/Probleme' }
+    post:
+      tags: [maintenance]
+      operationId: planifierFenetreMaintenance
+      description: >-
+        Planifie une fenêtre (7 jours au plus). Effets réels : page de maintenance (503, Retry-After) servie par la passerelle
+        pour les sites listés (tous si la liste est vide) ; suspension des alertes de niveau « alerte » (le niveau « erreur »
+        passe toujours). Confirmation explicite obligatoire. Droit noeud.maintenance ; journal d'audit scellé.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PlanificationFenetreMaintenance' }
+      responses:
+        '201':
+          description: Fenêtre planifiée
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FenetreMaintenance' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /maintenance/fenetres/{fenetreId}/actions/annuler:
+    post:
+      tags: [maintenance]
+      operationId: annulerFenetreMaintenance
+      description: Annule une fenêtre planifiée ou en cours (motif et confirmation obligatoires). Droit noeud.maintenance.
+      parameters:
+        - name: fenetreId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/Uuid' }
+        - $ref: '#/components/parameters/CleIdempotence'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ConfirmationMaintenance' }
+      responses:
+        '200':
+          description: Fenêtre annulée
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FenetreMaintenance' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /maintenance/taches/{tacheId}/actions/relancer:
+    post:
+      tags: [maintenance]
+      operationId: relancerTacheMaintenance
+      description: Relance une tâche ECHOUEE (retour en file, événement `reprendre` de la machine « tache »). Droit noeud.maintenance.
+      parameters:
+        - name: tacheId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/Uuid' }
+        - $ref: '#/components/parameters/CleIdempotence'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ConfirmationMaintenance' }
+      responses:
+        '200':
+          description: Tâche remise en file
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tacheId, etat]
+                properties:
+                  tacheId: { $ref: '#/components/schemas/Uuid' }
+                  etat: { type: string }
+        default: { $ref: '#/components/responses/Probleme' }
+  /maintenance/files/actions/reprendre:
+    post:
+      tags: [maintenance]
+      operationId: reprendreFileMaintenance
+      description: Reprend les tâches ECHOUEE (50 au plus par appel, éventuellement d'un seul type). Droit noeud.maintenance.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [confirmer, motif]
+              properties:
+                confirmer: { type: boolean }
+                motif: { type: string, minLength: 3, maxLength: 500 }
+                type: { type: string, pattern: '^[a-z]+\.[a-z_]+$' }
+                max: { type: integer, minimum: 1, maximum: 50 }
+      responses:
+        '200':
+          description: Tâches reprises
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reprises, restantes]
+                properties:
+                  reprises: { type: array, items: { $ref: '#/components/schemas/Uuid' } }
+                  restantes: { type: integer, minimum: 0 }
+        default: { $ref: '#/components/responses/Probleme' }
+  /maintenance/services:
+    get:
+      tags: [maintenance]
+      operationId: lireServicesRedemarrables
+      description: >-
+        Services que la plateforme peut redémarrer (liste blanche déclarée par l'exploitation, SOUVERAIN_REDEMARRAGE_SERVICES).
+        `configure` est faux tant qu'aucune liste n'est déclarée : aucun redémarrage n'est alors simulé. Droit noeud.lire.
+      responses:
+        '200':
+          description: Services redémarrables
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [elements, suivant, configure]
+                properties:
+                  elements:
+                    type: array
+                    items:
+                      type: object
+                      required: [nom, description]
+                      properties:
+                        nom: { type: string }
+                        description: { type: string }
+                  suivant: { type: 'null' }
+                  configure: { type: boolean }
+        default: { $ref: '#/components/responses/Probleme' }
+  /maintenance/services/{nom}/actions/redemarrer:
+    post:
+      tags: [maintenance]
+      operationId: redemarrerServiceMaintenance
+      description: >-
+        Redémarre un service de la liste blanche (pause de 120 s entre deux demandes du même service ; demande, résultat et échec
+        journalisés). Non configuré : 503. L'exécution réelle sur la grappe n'est pas vérifiée ici. Droit noeud.maintenance.
+      parameters:
+        - name: nom
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[a-z0-9][a-z0-9.-]{0,62}$' }
+        - $ref: '#/components/parameters/CleIdempotence'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ConfirmationMaintenance' }
+      responses:
+        '200':
+          description: Service redémarré
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [service, resultat]
+                properties:
+                  service: { type: string }
+                  resultat: { enum: [redemarre] }
+        default: { $ref: '#/components/responses/Probleme' }
+  /remediations/disjoncteur/actions/rearmer:
+    post:
+      tags: [infrastructure]
+      operationId: rearmerDisjoncteurRemediation
+      description: E-05 n° 6 — réarme à la main le disjoncteur d'une région (journalisé). Droit disjoncteur.lever ; 409 s'il n'est pas ouvert.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [region, confirmer, motif]
+              properties:
+                region: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$' }
+                confirmer: { type: boolean }
+                motif: { type: string, minLength: 3, maxLength: 500 }
+      responses:
+        '200':
+          description: Disjoncteur réarmé
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [region, etat]
+                properties:
+                  region: { type: string }
+                  etat: { enum: [FERME] }
+        default: { $ref: '#/components/responses/Probleme' }
+  /maintenance/diagnostic:
+    get:
+      tags: [maintenance]
+      operationId: exporterDiagnosticMaintenance
+      description: >-
+        Paquet de diagnostic JSON : état et journaux récents, liste blanche de champs, SANS secret (masquage structurel et du
+        texte), horodaté, avec l'empreinte SHA-256 de son contenu canonique (en-tête X-Diagnostic-Empreinte). Adresses privées
+        masquées par défaut. Chaque export est journalisé. Droit audit.exporter.
+      parameters:
+        - name: adressesPrivees
+          in: query
+          schema: { enum: [masquer, conserver], default: masquer }
+      responses:
+        '200':
+          description: Paquet de diagnostic
+          headers:
+            X-Diagnostic-Empreinte: { schema: { type: string, pattern: '^sha256:[0-9a-f]{64}$' } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaquetDiagnostic' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /maintenance/propositions:
+    get:
+      tags: [maintenance]
+      operationId: lirePropositionsPoste
+      description: Propositions de changement déposées par des postes d'amélioration (origine « poste_amelioration »). Droit changement.lire.
+      responses:
+        '200':
+          description: Propositions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [elements, suivant]
+                properties:
+                  elements: { type: array, items: { $ref: '#/components/schemas/PropositionPoste' } }
+                  suivant: { type: 'null' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /maintenance/postes:
+    get:
+      tags: [maintenance]
+      operationId: lireJetonsPoste
+      description: Jetons de postes d'amélioration (jamais leur valeur). Droit poste_amelioration.gerer.
+      responses:
+        '200':
+          description: Jetons de poste
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [elements, suivant]
+                properties:
+                  elements: { type: array, items: { $ref: '#/components/schemas/JetonPosteVue' } }
+                  suivant: { type: 'null' }
+        default: { $ref: '#/components/responses/Probleme' }
+    post:
+      tags: [maintenance]
+      operationId: creerJetonPoste
+      description: >-
+        Crée un jeton « pst_ » de poste d'amélioration : portées `poste:lire` et `poste:proposer` seulement, 24 h par défaut,
+        7 jours au plus ; la valeur n'est renvoyée qu'ici, une seule fois. Droit poste_amelioration.gerer.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [nom, portees, confirmer, motif]
+              properties:
+                nom: { type: string, minLength: 1, maxLength: 100 }
+                portees: { type: array, minItems: 1, maxItems: 2, uniqueItems: true, items: { enum: [poste:lire, poste:proposer] } }
+                dureeHeures: { type: integer, minimum: 1, maximum: 168 }
+                confirmer: { type: boolean }
+                motif: { type: string, minLength: 3, maxLength: 500 }
+      responses:
+        '201':
+          description: Jeton créé (valeur montrée une seule fois)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, nom, portees, expireLe, jeton]
+                properties:
+                  id: { $ref: '#/components/schemas/Uuid' }
+                  nom: { type: string }
+                  portees: { type: array, items: { type: string } }
+                  expireLe: { $ref: '#/components/schemas/Horodatage' }
+                  jeton: { type: string }
+        default: { $ref: '#/components/responses/Probleme' }
+  /maintenance/postes/{jetonId}/actions/revoquer:
+    post:
+      tags: [maintenance]
+      operationId: revoquerJetonPoste
+      description: Révoque un jeton de poste (effet immédiat). Droit poste_amelioration.gerer.
+      parameters:
+        - name: jetonId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/Uuid' }
+        - $ref: '#/components/parameters/CleIdempotence'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ConfirmationMaintenance' }
+      responses:
+        '200':
+          description: Jeton révoqué
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, nom, revoqueLe]
+                properties:
+                  id: { $ref: '#/components/schemas/Uuid' }
+                  nom: { type: string }
+                  revoqueLe: { $ref: '#/components/schemas/Horodatage' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /poste/jeton:
+    get:
+      tags: [maintenance]
+      operationId: lireJetonPosteCourant
+      description: Identité et portées du jeton de poste présenté (jamais sa valeur).
+      security: [{ jetonPoste: [] }]
+      responses:
+        '200':
+          description: Jeton courant
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, nom, portees, origine]
+                properties:
+                  id: { $ref: '#/components/schemas/Uuid' }
+                  nom: { type: string }
+                  portees: { type: array, items: { type: string } }
+                  origine: { enum: [poste_amelioration] }
+        default: { $ref: '#/components/responses/Probleme' }
+  /poste/etat:
+    get:
+      tags: [maintenance]
+      operationId: lireEtatPoste
+      description: Tableau de maintenance, en lecture seule, pour un poste d'amélioration (portée poste:lire).
+      security: [{ jetonPoste: [] }]
+      responses:
+        '200':
+          description: Tableau de maintenance
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TableauMaintenance' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /poste/diagnostic:
+    get:
+      tags: [maintenance]
+      operationId: lireDiagnosticPoste
+      description: Paquet de diagnostic pour un poste d'amélioration (portée poste:lire) ; adresses privées toujours masquées.
+      security: [{ jetonPoste: [] }]
+      responses:
+        '200':
+          description: Paquet de diagnostic
+          headers:
+            X-Diagnostic-Empreinte: { schema: { type: string, pattern: '^sha256:[0-9a-f]{64}$' } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaquetDiagnostic' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /poste/changements:
+    get:
+      tags: [maintenance]
+      operationId: lireChangementsPoste
+      description: Changements récents, en lecture seule (portée poste:lire).
+      security: [{ jetonPoste: [] }]
+      responses:
+        '200':
+          description: Changements
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [elements, suivant]
+                properties:
+                  elements: { type: array, items: { type: object } }
+                  suivant: { type: 'null' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /poste/propositions:
+    post:
+      tags: [maintenance]
+      operationId: deposerPropositionPoste
+      description: >-
+        Dépose une PROPOSITION de changement (portée poste:proposer) : un changement en état DEMANDEE, jamais urgent, dont le
+        demandeur est « poste:<id> » et l'origine « poste_amelioration ». Elle ne s'applique jamais seule : l'évaluation, la
+        pré-production, l'approbation par un humain distinct et le déclenchement restent humains (ENG-10). Le contenu (correctif)
+        voyage par le dépôt de code ; la proposition en porte l'empreinte.
+      security: [{ jetonPoste: [] }]
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [titre, description, cible, empreinte]
+              properties:
+                titre: { type: string, minLength: 3, maxLength: 200 }
+                description: { type: string, minLength: 3, maxLength: 4000 }
+                cible: { enum: [application, parametre, manifeste, infrastructure] }
+                empreinte: { type: string, pattern: '^sha256:[0-9a-f]{64}$' }
+                diagnosticEmpreinte: { type: string, pattern: '^sha256:[0-9a-f]{64}$' }
+      responses:
+        '201':
+          description: Proposition déposée
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, changementId, etat, origine, suite]
+                properties:
+                  id: { $ref: '#/components/schemas/Uuid' }
+                  changementId: { $ref: '#/components/schemas/Uuid' }
+                  etat: { enum: [DEMANDEE] }
+                  origine: { enum: [poste_amelioration] }
+                  suite: { type: string }
+        default: { $ref: '#/components/responses/Probleme' }
   /applications/{applicationId}/annuaire:
     parameters: [{ $ref: '#/components/parameters/ApplicationId' }]
     get:
@@ -2346,6 +2799,10 @@ components:
       type: http
       scheme: bearer
       description: CLU-04, E-20 — identité d'agent « nod_ » remise à l'inscription ; révoquée en quarantaine (CLU-08).
+    jetonPoste:
+      type: http
+      scheme: bearer
+      description: Poste d'amélioration — jeton « pst_ » à portée réduite (poste:lire, poste:proposer), 7 jours au plus, révocable ; jamais une identité humaine.
     jetonApi:
       type: http
       scheme: bearer
@@ -3104,6 +3561,96 @@ components:
       required: [leve]
       properties:
         leve: { type: boolean }
+    ConfirmationMaintenance:
+      type: object
+      additionalProperties: false
+      required: [confirmer, motif]
+      properties:
+        confirmer: { type: boolean, description: "Confirmation explicite : doit valoir true (422 sinon)." }
+        motif: { type: string, minLength: 3, maxLength: 500 }
+    PlanificationFenetreMaintenance:
+      type: object
+      additionalProperties: false
+      required: [titre, motif, debut, fin, confirmer]
+      properties:
+        titre: { type: string, minLength: 3, maxLength: 200 }
+        motif: { type: string, minLength: 3, maxLength: 1000 }
+        debut: { $ref: '#/components/schemas/Horodatage' }
+        fin: { $ref: '#/components/schemas/Horodatage' }
+        pageMaintenance: { type: boolean }
+        suspendreAlertes: { type: boolean }
+        sites: { type: array, maxItems: 200, uniqueItems: true, items: { type: string, maxLength: 253 } }
+        confirmer: { type: boolean }
+    FenetreMaintenance:
+      type: object
+      required: [id, titre, motif, debut, fin, pageMaintenance, suspendreAlertes, sites, creePar, creeLe, etat]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        titre: { type: string }
+        motif: { type: string }
+        debut: { $ref: '#/components/schemas/Horodatage' }
+        fin: { $ref: '#/components/schemas/Horodatage' }
+        pageMaintenance: { type: boolean }
+        suspendreAlertes: { type: boolean }
+        sites: { type: array, items: { type: string } }
+        creePar: { type: string }
+        creeLe: { $ref: '#/components/schemas/Horodatage' }
+        annuleeLe: { type: [string, 'null'] }
+        annuleePar: { type: [string, 'null'] }
+        motifAnnulation: { type: [string, 'null'] }
+        etat: { enum: [PLANIFIEE, EN_COURS, TERMINEE, ANNULEE] }
+    TableauMaintenance:
+      type: object
+      required: [genereLe, versions, noeuds, services, applications, taches, constructions, pontCourriel, alertes, sauvegardes, certificats, quotas, fenetres]
+      properties:
+        genereLe: { $ref: '#/components/schemas/Horodatage' }
+        versions: { type: object }
+        noeuds: { type: object }
+        services: { type: array, items: { type: object } }
+        applications: { type: array, items: { type: object } }
+        taches: { type: object }
+        constructions: { type: object }
+        pontCourriel: { type: object }
+        alertes: { type: array, items: { type: object } }
+        sauvegardes: { type: object }
+        certificats: { type: object }
+        quotas: { type: array, items: { type: object } }
+        fenetres: { type: array, items: { type: object } }
+    PaquetDiagnostic:
+      type: object
+      required: [format, genereLe, adressesPriveesMasquees, masque, sources, erreurs]
+      properties:
+        format: { enum: ['souverainnet-diagnostic/1'] }
+        genereLe: { $ref: '#/components/schemas/Horodatage' }
+        adressesPriveesMasquees: { type: boolean }
+        masque: { type: integer, minimum: 0 }
+        sources: { type: object }
+        erreurs: { type: array, items: { type: string } }
+    PropositionPoste:
+      type: object
+      required: [id, changementId, jetonId, origine, creeLe, titre, etat, cible]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        changementId: { $ref: '#/components/schemas/Uuid' }
+        jetonId: { $ref: '#/components/schemas/Uuid' }
+        origine: { enum: [poste_amelioration] }
+        diagnosticEmpreinte: { type: [string, 'null'] }
+        creeLe: { $ref: '#/components/schemas/Horodatage' }
+        titre: { type: string }
+        etat: { type: string }
+        cible: { type: string }
+    JetonPosteVue:
+      type: object
+      required: [id, nom, portees, creePar, creeLe, expireLe]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        nom: { type: string }
+        portees: { type: array, items: { type: string } }
+        creePar: { type: string }
+        creeLe: { $ref: '#/components/schemas/Horodatage' }
+        expireLe: { $ref: '#/components/schemas/Horodatage' }
+        revoqueLe: { type: [string, 'null'] }
+        dernierUsage: { type: [string, 'null'] }
     NouveauServiceTransverse:
       type: object
       additionalProperties: false
