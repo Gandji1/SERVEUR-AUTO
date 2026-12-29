@@ -35,6 +35,17 @@ export function lireDisjoncteurs(texte: string): { region: string; ouvert: boole
  * boutons n'applique quoi que ce soit en production : la décision et l'exécution restent humaines (ENG-10). Le réarmement du
  * disjoncteur, le lot de reconstruction et les détenteurs de parts n'ont pas de route : non livrés.
  */
+const CHAMPS_PREUVE = [
+  { nom: 'grappe', cle: 'autonomie.preuve_grappe', nombre: false },
+  { nom: 'noeuds', cle: 'autonomie.preuve_noeuds', nombre: true },
+  { nom: 'noeudsPrets', cle: 'autonomie.preuve_prets', nombre: true },
+  { nom: 'versionsProduction', cle: 'autonomie.preuve_versions_prod', nombre: false },
+  { nom: 'versionsPreprod', cle: 'autonomie.preuve_versions_preprod', nombre: false },
+  { nom: 'etatInitial', cle: 'autonomie.preuve_initial', nombre: false },
+  { nom: 'etatApresChangement', cle: 'autonomie.preuve_apres', nombre: false },
+  { nom: 'etatApresRetour', cle: 'autonomie.preuve_retour', nombre: false },
+] as const;
+
 export function Autonomie(props: {
   readonly api: ClientApi;
   readonly surJournal: (m: string) => void;
@@ -59,6 +70,17 @@ export function Autonomie(props: {
   const [evaluation, setEvaluation] = useState<Changement | undefined>();
   const [eval1, setEval1] = useState({ risque: 'faible', evaluation: '', plan: '', debut: '', fin: '' });
   const [gel, setGel] = useState({ debut: '', fin: '', motif: '' });
+  const [preuvePour, setPreuvePour] = useState<Changement | undefined>();
+  const [preuve, setPreuve] = useState({
+    grappe: '',
+    noeuds: '3',
+    noeudsPrets: '3',
+    versionsProduction: '',
+    versionsPreprod: '',
+    etatInitial: '',
+    etatApresChangement: '',
+    etatApresRetour: '',
+  });
 
   const executer = async (travail: () => Promise<void>, ok: string): Promise<void> => {
     setEchec(undefined);
@@ -159,6 +181,16 @@ export function Autonomie(props: {
                       {t('machine.evaluer')}
                     </button>
                   ) : null}
+                  {c.etat === 'ESSAI_PREPROD' && peut('changement.preproduction') ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreuvePour(c);
+                      }}
+                    >
+                      {t('autonomie.preuve_joindre')}
+                    </button>
+                  ) : null}
                   {evenementsPermis(MACHINES.changement, c.etat)
                     .filter((e) => Object.hasOwn(DROIT_CHANGEMENT, e) && peut(DROIT_CHANGEMENT[e] ?? ''))
                     .map((e) => (
@@ -180,6 +212,57 @@ export function Autonomie(props: {
             },
           ]}
         />
+        {preuvePour !== undefined ? (
+          <form
+            className="formulaire"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const c = preuvePour;
+              void executer(
+                async () => {
+                  await api.ecrire(`/changes/${c.id}/preproduction-proof`, {
+                    ...preuve,
+                    noeuds: Number(preuve.noeuds),
+                    noeudsPrets: Number(preuve.noeudsPrets),
+                  });
+                  setPreuvePour(undefined);
+                },
+                t('autonomie.journal_preuve', { titre: c.titre }),
+              );
+            }}
+          >
+            <h3>{t('autonomie.preuve_titre', { titre: preuvePour.titre })}</h3>
+            <Note cle="autonomie.preuve_aide" />
+            <div className="champs">
+              {CHAMPS_PREUVE.map((k) => (
+                <label key={k.nom} htmlFor={`pre-${k.nom}`}>
+                  {t(k.cle)}
+                  <input
+                    id={`pre-${k.nom}`}
+                    value={preuve[k.nom]}
+                    onChange={(e) => {
+                      setPreuve({ ...preuve, [k.nom]: e.target.value.trim() });
+                    }}
+                    spellCheck={false}
+                    required
+                    {...(k.nombre ? { type: 'number', min: 0, max: 100 } : {})}
+                  />
+                </label>
+              ))}
+              <button type="submit" className="principal">
+                {t('autonomie.preuve_enregistrer')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPreuvePour(undefined);
+                }}
+              >
+                {t('confirmation.annuler')}
+              </button>
+            </div>
+          </form>
+        ) : null}
         {motifPour !== undefined ? (
           <form
             className="formulaire"

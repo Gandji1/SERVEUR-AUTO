@@ -24,7 +24,8 @@ const enc = (o: unknown): string => Buffer.from(JSON.stringify(o)).toString('bas
 const TYPES: Readonly<Record<string, string>> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
 const WEB = new URL('../../apps/web', import.meta.url).pathname;
 
-export type RoleEssai = 'super_administrateur' | 'operateur' | 'support' | 'auditeur';
+/** Cinq comptes réels ; `super_administrateur_bis` est un second super-administrateur (approbation distincte, EXP-06). */
+export type RoleEssai = 'super_administrateur' | 'super_administrateur_bis' | 'operateur' | 'support' | 'auditeur';
 
 export interface DoubleApi {
   /** Renvoie une réponse pour remplacer l'API réelle (route non fusionnée) ; undefined : l'API réelle répond. */
@@ -74,6 +75,7 @@ export async function demarrerConsole(
   const sfx = randomBytes(3).toString('hex');
   const sujets: Record<RoleEssai, string> = {
     super_administrateur: `sa-${sfx}`,
+    super_administrateur_bis: `sb-${sfx}`,
     operateur: `op-${sfx}`,
     support: `sup-${sfx}`,
     auditeur: `aud-${sfx}`,
@@ -93,7 +95,10 @@ export async function demarrerConsole(
         donnees: {},
         correlation: 'essai',
       });
-      await c.query('INSERT INTO appartenances (utilisateur_id, role) VALUES ($1, $2)', [id, role]);
+      await c.query('INSERT INTO appartenances (utilisateur_id, role) VALUES ($1, $2)', [
+        id,
+        role === 'super_administrateur_bis' ? 'super_administrateur' : role,
+      ]);
     });
   const jeton = (role: RoleEssai): string => {
     const maintenant = Math.floor(Date.now() / 1000);
