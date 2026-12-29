@@ -57,6 +57,20 @@ export interface ChaineConstruction {
 
 export async function verifierChaine(ch: ChaineConstruction, depot: string, empreinte: string): Promise<PreuveChaine> {
   const signature = await verifierSignatureImage(ch.registre, depot, empreinte, ch.cles);
+  const { sbomSha256, analyse } = await analyserImage(ch, depot, empreinte);
+  return { signature, sbomSha256, analyse };
+}
+
+/**
+ * SBOM puis analyse de vulnérabilités d'une image du registre, échec FERMÉ : une étape indisponible refuse l'image.
+ * Commune au contrôle avant déploiement (verifierChaine) et à la publication d'une image de locataire (APP-05,
+ * publication-image.ts : l'image n'est signée qu'après cette analyse).
+ */
+export async function analyserImage(
+  ch: Pick<ChaineConstruction, 'adresseRegistre' | 'sbom' | 'analyse'>,
+  depot: string,
+  empreinte: string,
+): Promise<Pick<PreuveChaine, 'sbomSha256' | 'analyse'>> {
   const sbom = await ch.sbom.produire(`${ch.adresseRegistre}/${depot}@${empreinte}`).catch((e: unknown) => {
     throw new ErreurMetier('SBOM_UNAVAILABLE', 503, `SBOM impossible : ${e instanceof Error ? e.message : String(e)}`);
   });
@@ -81,7 +95,6 @@ export async function verifierChaine(ch: ChaineConstruction, depot: string, empr
         .join(', ')}`,
     );
   return {
-    signature,
     sbomSha256: sbom.sha256,
     analyse: { outil: analyse.outil, resultat: 'sans-faille', composants: sbom.composants },
   };
