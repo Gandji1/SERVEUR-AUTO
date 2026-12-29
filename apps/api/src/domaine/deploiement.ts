@@ -56,6 +56,12 @@ export interface PorteDonnees {
   sauvegarder(application: string): Promise<{ readonly id: string }>;
   migrer(application: string, migration: string): Promise<void>;
   sauvegardeFinale(application: string): Promise<{ readonly id: string }>;
+  /**
+   * APP-06, BAK-02 : remet la base de l'application dans l'état de la sauvegarde `sauvegardeId` (retour arrière d'une
+   * migration NON compatible avec la version précédente du code). RISQUE (INV-04) : les écritures faites depuis la
+   * sauvegarde sont perdues ; décision du MOA à signer. Absent : le retour arrière ne touche pas à la base.
+   */
+  restaurer?(application: string, sauvegardeId: string): Promise<void>;
 }
 
 /** Identifiant technique « <nom>-<hex8> » : nom tronqué à 40 caractères, sans tiret final. */

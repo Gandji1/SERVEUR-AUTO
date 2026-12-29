@@ -350,6 +350,9 @@ export function porteSauvegardes(m: MoteurSauvegardes, migrer: PorteDonnees['mig
     sauvegarder: (technique) => pour(technique, 'pre_migration'),
     sauvegardeFinale: (technique) => pour(technique, 'finale'),
     migrer,
+    restaurer: async (_technique, sauvegardeId) => {
+      await restaurer(m, { sauvegardeId, cible: { lieu: 'origine' }, auteur: 'systeme:retour-arriere' });
+    },
   };
 }
 
