@@ -107,6 +107,23 @@ const DELAI_PROGRESSION_DEFAUT_S = 120;
 const DEBIT_PAR_DEFAUT_MBPS = 10;
 const DEBIT_PLAFOND_MBPS = 100;
 
+/** Nom du Secret de l'espace qui porte les variables des services (§10.4 : DATABASE_URL, S3_*, CACHE_URL…). */
+export const SECRET_SERVICES = 'services';
+
+/**
+ * Sources de variables d'environnement du conteneur : le Secret `services` (écrit par le provisionnement des
+ * services de données, D9 : non livré, donc FACULTATIF : le pod démarre sans, l'application répond « service non
+ * configuré ») quand le manifeste déclare un service ; la ConfigMap du proxy de sortie (SVC-11) quand il déclare des sorties.
+ */
+export function envFrom(m: Manifeste, sorties: boolean): Record<string, unknown>[] {
+  const s = m.spec.services;
+  const services = s?.database !== undefined || s?.objects !== undefined || s?.cache !== undefined;
+  return [
+    ...(services ? [{ secretRef: { name: SECRET_SERVICES, optional: true } }] : []),
+    ...(sorties ? [{ configMapRef: { name: 'proxy-sortie', optional: true } }] : []),
+  ];
+}
+
 /** Déploiement, service et politiques réseau d'une application non statique, pour une image désignée par empreinte. */
 export function objetsCharge(id: string, m: Manifeste, image: string, o: OptionsCharge = {}): ObjetKube[] {
   if (m.spec.class === 'statique') throw new RangeError('la classe statique n’a pas de pod propre');
@@ -175,7 +192,7 @@ export function objetsCharge(id: string, m: Manifeste, image: string, o: Options
               ports: [{ containerPort: port }],
               // SVC-11 : une application qui déclare des sorties lit l'adresse du proxy de sa région (écrite par le
               // réconciliateur du proxy une fois la sortie approuvée) ; facultative : sans elle, l'application démarre.
-              ...(declareDesSorties ? { envFrom: [{ configMapRef: { name: 'proxy-sortie', optional: true } }] } : {}),
+              ...(envFrom(m, declareDesSorties).length > 0 ? { envFrom: envFrom(m, declareDesSorties) } : {}),
               resources: gabarit.resources,
               readinessProbe: { ...sonde(sante.readiness, 2), successThreshold: 1 },
               livenessProbe: { ...sonde(sante.liveness, 10), initialDelaySeconds: 5 },
