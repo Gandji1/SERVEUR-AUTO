@@ -196,7 +196,7 @@
       "defaut": "aucun",
       "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
       "renvoi": "docs/exploitation/variables-api.md §2 ; ADM-05",
-      "note": "`https://admin.<domaine>`, origine seule"
+      "note": "origine seule du domaine d’administration (schéma https, hôte `admin.` suivi du domaine)"
     },
     {
       "nom": "SOUVERAIN_ANCRE_AUDIT",
