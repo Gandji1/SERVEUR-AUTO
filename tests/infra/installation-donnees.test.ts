@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-return -- les inventaires YAML sont des documents libres, construits et modifiés par les essais */
+/* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-argument -- les inventaires YAML sont des documents libres, construits et modifiés par les essais */
 /**
  * Installateurs de données de la grappe et placement multi-machines (infra/installation, rôles stockage-objets, stockage-blocs,
  * bases-postgres, bases-mariadb, admission, registre-images, dhcp) — ENG-08 (installation rejouable), ENG-01 (versions et
@@ -303,6 +303,16 @@ describe('ENG-08 / CLU-09 — inventaire multi-postes : schéma, partitionnement
         parNom(i, 'poly-1')['noeud'] = { id: 'poly-1-00001' };
       },
       /le rôle (stockage-blocs|stockage-objets|bases-postgres|bases-mariadb|admission|plateforme) s'installe depuis un serveur de contrôle/,
+    ],
+    [
+      'CLU-09 : le rôle stockage-objets posé sur une machine de travail (kubectl absent), la plateforme restant sur un serveur de contrôle',
+      (i) => {
+        parNom(i, 'poly-1')['roles'] = (parNom(i, 'poly-1')['roles'] as string[]).filter(
+          (r) => r !== 'stockage-objets',
+        );
+        parNom(i, 'calcul-1')['roles'].push('stockage-objets');
+      },
+      /machine calcul-1 : le rôle stockage-objets s'installe depuis un serveur de contrôle/,
     ],
     [
       'un bloc donnees.objets manquant alors que le rôle est attribué',

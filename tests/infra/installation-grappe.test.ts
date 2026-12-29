@@ -66,7 +66,7 @@ describe.skipIf(!saine)(
 set -euo pipefail
 export INSTALL_DIR=${R}/infra/installation SOUVERAIN_RACINE=${dir}/racine SOUVERAIN_KUBECTL=${kc} SIMULER=0 FORCER=0
 . "$INSTALL_DIR/lib/commun.sh"; . "$INSTALL_DIR/lib/donnees.sh"; . "$INSTALL_DIR/roles/plateforme.sh"
-NS=h32-pg-${process.pid}
+NS=h32-pg-${String(process.pid)}
 N1=${noeuds[0] as string}; N2=${noeuds[1] as string}
 nettoyer() { kc delete namespace $NS --ignore-not-found --wait=false >/dev/null 2>&1 || true; for n in $N1 $N2; do kc label node $n souverain.internal/donnees-postgres- >/dev/null 2>&1 || true; done; }
 trap nettoyer EXIT
@@ -129,7 +129,7 @@ kc -n $NS get pod -l cnpg.io/cluster=souverain-controle-pg -o jsonpath='{range .
         },
       );
       expect(rendu.status, rendu.stderr).toBe(0);
-      const ns = `h32-dry-${process.pid}`;
+      const ns = `h32-dry-${String(process.pid)}`;
       const dir = mkdtempSync(join(tmpdir(), 'h32-dry-'));
       dossiers.push(dir);
       writeFileSync(join(dir, 'm.yaml'), rendu.stdout.replace(/namespace: donnees/g, `namespace: ${ns}`));
@@ -154,7 +154,8 @@ kc -n $NS get pod -l cnpg.io/cluster=souverain-controle-pg -o jsonpath='{range .
 
 describe.skipIf(saine)('ENG-07 — grappe d’essai non saine : « non vérifié », jamais déclaré réussi', () => {
   it('constate l’état de la grappe et l’écrit', () => {
-    const etat = g === null ? 'grappe injoignable' : `${g.prets.length} nœud(s) Ready pour ${MIN} exigés`;
+    const etat =
+      g === null ? 'grappe injoignable' : `${String(g.prets.length)} nœud(s) Ready pour ${String(MIN)} exigés`;
     expect(etat.length).toBeGreaterThan(0);
     process.stderr.write(`installation-grappe : NON VÉRIFIÉ (${etat})\n`);
   });

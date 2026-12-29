@@ -35,7 +35,7 @@ const sh = (
     timeout: opt.timeout ?? 120_000,
     env: { PATH: process.env['PATH'] ?? '', HOME: process.env['HOME'] ?? '', LANG: 'C.UTF-8', ...opt.env },
   });
-const SUFFIXE = `${process.pid}`;
+const SUFFIXE = String(process.pid);
 const dossiers: string[] = [];
 const conteneurs: string[] = [];
 const reseaux: string[] = [];
@@ -73,7 +73,7 @@ describe.skipIf(!docker)(
       const secret = 'a'.repeat(64); // secret d'essai de la grappe jetable ; aucune valeur d'exploitation (ENG-10)
       for (let i = 0; i < 3; i++) {
         writeFileSync(
-          join(d, `g${i}.toml`),
+          join(d, `g${String(i)}.toml`),
           [
             'metadata_dir = "/var/lib/garage/meta"',
             'data_dir = "/var/lib/garage/data"',
@@ -81,7 +81,7 @@ describe.skipIf(!docker)(
             'replication_factor = 3',
             'consistency_mode = "consistent"',
             'rpc_bind_addr = "0.0.0.0:3901"',
-            `rpc_public_addr = "${prefixe}-${i}:3901"`,
+            `rpc_public_addr = "${prefixe}-${String(i)}:3901"`,
             `rpc_secret = "${secret}"`,
             '[s3_api]',
             's3_region = "souverain"',
@@ -89,16 +89,16 @@ describe.skipIf(!docker)(
             '',
           ].join('\n'),
         );
-        conteneurs.push(`${prefixe}-${i}`);
+        conteneurs.push(`${prefixe}-${String(i)}`);
         const r = sh('docker', [
           'run',
           '-d',
           '--name',
-          `${prefixe}-${i}`,
+          `${prefixe}-${String(i)}`,
           '--network',
           reseau,
           '-v',
-          `${d}/g${i}.toml:/etc/garage.toml:ro`,
+          `${d}/g${String(i)}.toml:/etc/garage.toml:ro`,
           image,
           '/garage',
           'server',
@@ -173,13 +173,14 @@ describe.skipIf(!docker)(
       const racine = join(dir, 'racine');
       mkdirSync(join(racine, 'src'), { recursive: true });
       mkdirSync(join(racine, 'etc/souverain/secrets'), { recursive: true });
-      const inv = parse(readFileSync(`${R}/infra/installation/inventaire.exemple-multipostes.yaml`, 'utf8')) as Record<
-        string,
-        any
-      >; // eslint-disable-line @typescript-eslint/no-explicit-any
-      inv['sources'] = { dossier_local: '/src' };
-      const bas = (inv['machines'] as Record<string, any>[]).find((m) => m['nom'] === 'bas-1') as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-      bas['registre'] = { amorcage: 'present', tls };
+      const inv = parse(readFileSync(`${R}/infra/installation/inventaire.exemple-multipostes.yaml`, 'utf8')) as {
+        sources?: unknown;
+        machines: { nom: string; registre?: unknown }[];
+      };
+      inv.sources = { dossier_local: '/src' };
+      const bas = inv.machines.find((m) => m.nom === 'bas-1');
+      if (bas === undefined) throw new Error('bas-1 absente de l’exemple multi-postes');
+      bas.registre = { amorcage: 'present', tls };
       writeFileSync(join(dir, 'inv.yaml'), stringify(inv));
       if (tls) {
         // Certificat d'essai auto-signé, créé ici, jeté avec le dossier : ce n'est ni un secret ni une clé d'exploitation.
@@ -227,7 +228,7 @@ describe.skipIf(!docker)(
       expect(ligne).toContain('--cap-drop=ALL');
       expect(ligne).toContain('--pull=never');
       const adapte = ligne
-        .replace('--network host', `-d -p 127.0.0.1:${port}:5000`)
+        .replace('--network host', `-d -p 127.0.0.1:${String(port)}:5000`)
         .replace('--name souverain-registre', `--name ${nom}`)
         .replace('-v /var/lib/souverain/registre:', `-v ${racine}/var/lib/souverain/registre:`)
         .replace('-v /etc/souverain/registre:', `-v ${racine}/etc/souverain/registre:`)
@@ -279,9 +280,10 @@ describe.skipIf(!docker)(
         // Le contenu survit à un redémarrage (volume /var/lib/registry sur disque de la machine).
         sh('docker', ['restart', nom]);
         expect(attendre('http://127.0.0.1:35731/v2/')).toBe('200');
-        expect(JSON.parse(sh('curl', ['-s', 'http://127.0.0.1:35731/v2/h32/essai/tags/list']).stdout).tags).toEqual([
-          'v1',
-        ]);
+        expect(
+          (JSON.parse(sh('curl', ['-s', 'http://127.0.0.1:35731/v2/h32/essai/tags/list']).stdout) as { tags: string[] })
+            .tags,
+        ).toEqual(['v1']);
         sh('docker', ['rmi', '127.0.0.1:35731/h32/essai:v1']);
       },
       400_000,
@@ -293,7 +295,7 @@ describe.skipIf(!docker)(
         const { racine, sortie, code } = installerRole(true);
         expect(code, sortie).toBe(0);
         const conf = join(racine, 'etc/souverain/registre/config.json');
-        expect(JSON.parse(readFileSync(conf, 'utf8')).http.tls).toEqual({
+        expect((JSON.parse(readFileSync(conf, 'utf8')) as { http: { tls: unknown } }).http.tls).toEqual({
           cert: '/etc/zot/tls/cert.pem',
           key: '/etc/zot/tls/cle.pem',
         });
