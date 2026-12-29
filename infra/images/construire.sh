@@ -6,7 +6,7 @@
 # Reproductibilité : bases figées par empreinte (Dockerfile), dépendances par package-lock.json (npm ci), dates des
 # fichiers ramenées à celle du commit (SOURCE_DATE_EPOCH, rewrite-timestamp). L'identité de l'image dépend donc du
 # seul commit ; deux constructions du même commit sur une même version de Docker donnent la même empreinte (à
-# confirmer sur la machine du MOA : voir tests/infra/images-application.test.ts, qui le contrôle par deux constructions).
+# confirmer sur la machine du MOA avec SOUVERAIN_SANS_CACHE=oui, deux fois, en comparant les empreintes).
 # Arbre modifié (fichier suivi) : refusé, sauf SOUVERAIN_ARBRE_SALE=oui (l'empreinte ne se rattache plus à un commit).
 # Derrière un mandataire TLS : le bundle de certificats est passé en secret de construction (jamais écrit dans l'image).
 set -euo pipefail
@@ -46,7 +46,11 @@ for v in HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy; do
   if [ -n "${!v:-}" ]; then mandataire+=(--build-arg "$v=${!v}"); fi
 done
 
-DOCKER_BUILDKIT=1 docker buildx build "${secret[@]}" "${mandataire[@]}" \
+# SOUVERAIN_SANS_CACHE=oui : reconstruit tout (contrôle de reproductibilité, plus lent).
+sans_cache=()
+if [ "${SOUVERAIN_SANS_CACHE:-}" = "oui" ]; then sans_cache=(--no-cache); fi
+
+DOCKER_BUILDKIT=1 docker buildx build "${secret[@]}" "${mandataire[@]}" "${sans_cache[@]}" \
   --file "$dockerfile" \
   --build-arg "REVISION=$revision" --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" \
   --output "type=docker,name=$etiquette,rewrite-timestamp=true" \
