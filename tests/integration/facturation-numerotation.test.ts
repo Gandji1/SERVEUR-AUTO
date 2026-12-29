@@ -75,16 +75,21 @@ function lancerEnfant(
   let out = '';
   let err = '';
   let resolvePret: () => void = () => undefined;
-  const pret = new Promise<void>((ok) => (resolvePret = ok));
-  enfant.stdout?.on('data', (d: Buffer) => {
+  const pret = new Promise<void>((ok) => {
+    resolvePret = ok;
+  });
+  enfant.stdout.on('data', (d: Buffer) => {
     out += d.toString();
     if (out.includes('NUMERO_PRIS')) resolvePret();
   });
-  enfant.stderr?.on('data', (d: Buffer) => (err += d.toString()));
+  enfant.stderr.on('data', (d: Buffer) => {
+    err += d.toString();
+  });
   const sortie = new Promise<string>((ok, ko) => {
-    enfant.on('exit', (code, signal) =>
-      code === 0 || signal === 'SIGKILL' ? ok(out) : ko(new Error(`enfant ${String(code)} : ${err}`)),
-    );
+    enfant.on('exit', (code, signal) => {
+      if (code === 0 || signal === 'SIGKILL') ok(out);
+      else ko(new Error(`enfant ${String(code)} : ${err}`));
+    });
   });
   return { enfant, sortie, pret };
 }
@@ -107,7 +112,7 @@ beforeAll(async () => {
   writeFileSync(script, SCRIPT_ENFANT(join(arbre.dossier, 'apps/api/dist')));
 }, 300_000);
 afterAll(async () => {
-  arbre?.detruire();
+  arbre.detruire();
   await fermer();
 });
 
@@ -161,9 +166,29 @@ describe('FIN-02 — factures simultanées : numéros uniques et consécutifs', 
         ),
       ),
     );
-    const ok = essais.filter((e) => e.status === 'fulfilled').length;
+    let ok = essais.filter((e) => e.status === 'fulfilled').length;
+    expect(ok).toBeGreaterThanOrEqual(1);
+    expect(ok).toBeLessThanOrEqual(7);
+    // Un refus est soit métier (plafond atteint), soit un conflit de sérialisation (40001, rien n'est écrit, à rejouer).
+    for (const e of essais)
+      if (e.status === 'rejected')
+        expect(e.reason instanceof ErreurMetier || (e.reason as { code?: string }).code === '40001').toBe(true);
+    // Les refus de sérialisation sont rejoués un par un : au total exactement 7 avoirs, jamais un de plus, aucun trou.
+    for (let i = 0; i < 10 && ok < 7; i++) {
+      await transaction(pool, (c) =>
+        emettreAvoir(c, x, facture.id, {
+          motif: `reprise ${String(i)}`,
+          lignes: [{ libelle: 'partiel', montantHt: 1000 }],
+        }),
+      );
+      ok++;
+    }
     expect(ok).toBe(7);
-    for (const e of essais) if (e.status === 'rejected') expect(e.reason).toBeInstanceOf(ErreurMetier);
+    expect(
+      await transaction(pool, (c) =>
+        emettreAvoir(c, x, facture.id, { motif: 'au-delà', lignes: [{ libelle: 'x', montantHt: 1000 }] }),
+      ).catch((e: unknown) => (e as ErreurMetier).code),
+    ).toBe('CREDIT_EXCEEDS_INVOICE');
     const v = await verifierSerie(pool, 'a-mere');
     expect(v).toMatchObject({ doublons: 0, trous: [], sansTrou: true });
     const { rows } = await pool.query<{ ht: string }>(
@@ -184,7 +209,11 @@ describe('FIN-02 — arrêt brutal du processus en cours d’émission, puis rep
     const attente = emettreFacture(pool, x, b as string, MOIS);
     const trop = await Promise.race([
       attente.then(() => 'terminee'),
-      new Promise((ok) => setTimeout(() => ok('en attente'), 800)),
+      new Promise((ok) => {
+        setTimeout(() => {
+          ok('en attente');
+        }, 800);
+      }),
     ]);
     expect(trop).toBe('en attente');
     expect((await verifierSerie(pool, 'f-mere')).dernier).toBe(base);

@@ -547,8 +547,11 @@ describe('FIN-03 — impayés : rappel, préavis, limitation, suspension SANS de
       ),
     ).toMatchObject({ rows: [avant.rows[0]] });
     expect(
-      (await pool.query('SELECT motif FROM suspensions_locataire WHERE organisation_id = $1', [l.organisationId]))
-        .rows[0]?.motif,
+      (
+        await pool.query<{ motif: string }>('SELECT motif FROM suspensions_locataire WHERE organisation_id = $1', [
+          l.organisationId,
+        ])
+      ).rows[0]?.motif,
     ).toContain(f.numero);
     // Rejouable : plus rien à faire ; l'ordre des étapes est conservé.
     expect(await run(200)).toEqual([]);
