@@ -5,9 +5,11 @@
 #
 # Usage : installer.sh --inventaire inventaire.yaml --role <rôle>[,<rôle>…|tout> [--machine nom] [--simuler]
 #                      [--forcer] [--sans-preflight] [--laboratoire]
-# Rôles : socle, dhcp, registre-images, serveur-controle, noeud-travail, dns, passerelle, identite, stockage-blocs,
-#         stockage-objets, bases-postgres, bases-mariadb, admission, plateforme (ordre d'installation fixe). Les six derniers
-#         sont posés UNE fois par région, depuis un serveur de contrôle (docs/exploitation/installation-multi-postes.md).
+# Rôles : socle, dhcp, registre-images, pki, site-sauvegarde, serveur-controle, noeud-travail, gvisor, falco, dns, passerelle,
+#         identite, stockage-blocs, stockage-objets, bases-postgres, bases-mariadb, admission, antivirus, plateforme, proxy-sortie,
+#         supervision (ordre d'installation fixe). Les rôles de grappe (stockage-*, bases-*, admission, plateforme, proxy-sortie) sont
+#         posés UNE fois par région, depuis un serveur de contrôle (docs/exploitation/installation-multi-postes.md). gvisor et
+#         proxy-sortie REFUSENT (code 4, « version à figer par le MOA ») tant que versions.lock n'a pas de section [gvisor] / [squid].
 # --simuler : affiche ce qui serait fait, ne change rien, sortie stable (aucune heure, aucun hasard, aucun réseau).
 # Codes de sortie : 0 ok · 2 usage · 3 inventaire invalide · 4 version non figée · 5 somme de contrôle fausse ·
 #                   6 machine refusée par preflight.sh · 7 source non autorisée · 8 prérequis manquant · 1 autre.
@@ -25,6 +27,8 @@ export INSTALL_DIR
 . "$INSTALL_DIR/lib/donnees.sh"
 # shellcheck source=lib/garage.sh
 . "$INSTALL_DIR/lib/garage.sh"
+# shellcheck source=lib/complements.sh
+. "$INSTALL_DIR/lib/complements.sh"
 
 INVENTAIRE=""
 ROLES_DEMANDES=""
@@ -53,7 +57,7 @@ command -v python3 >/dev/null || die "$E_PREREQUIS" "python3 absent"
 
 charger_inventaire "$INVENTAIRE" "$MACHINE"
 
-ORDRE="socle dhcp registre-images serveur-controle noeud-travail dns passerelle identite stockage-blocs stockage-objets bases-postgres bases-mariadb admission plateforme"
+ORDRE="socle dhcp registre-images pki site-sauvegarde serveur-controle noeud-travail gvisor falco dns passerelle identite stockage-blocs stockage-objets bases-postgres bases-mariadb admission antivirus plateforme proxy-sortie supervision"
 ROLES_DEMANDES=${ROLES_DEMANDES//,/ }
 if [[ " $ROLES_DEMANDES " == *" tout "* ]]; then ROLES_DEMANDES=$INV_ROLES; fi
 A_INSTALLER=""
@@ -83,10 +87,17 @@ sections_du_role() {
     bases-postgres) echo "cloudnative-pg postgresql pgbouncer" ;;
     bases-mariadb) echo "mariadb-operator mariadb-11.8" ;;
     admission) echo "kyverno kyverno-pre kyverno-background kyverno-cleanup kyverno-reports" ;;
+    pki) echo "step-ca" ;;
+    site-sauvegarde) echo "garage" ;;
+    antivirus) echo "clamav" ;;
+    falco) echo "falco" ;;
+    supervision) echo "prometheus alertmanager loki grafana alloy" ;;
+    proxy-sortie) echo "squid" ;;
+    gvisor) echo "gvisor" ;;
   esac
 }
 for r in $A_INSTALLER; do
-  for s in $(sections_du_role "$r"); do version_figee "$s" >/dev/null; done
+  for s in $(sections_du_role "$r"); do controler_section "$s" >/dev/null; done
 done
 if [ -n "$INV_SOURCES_BINAIRES" ]; then url_autorisee "$INV_SOURCES_BINAIRES"; fi
 

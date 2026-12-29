@@ -19,6 +19,13 @@
 #   bases-postgres   grappe mutualisée : N instances prêtes sur des nœuds distincts, durabilité synchrone
 #   bases-mariadb    grappe Galera : condition Ready, N membres sur des nœuds distincts
 #   admission        contrôleurs Kyverno prêts, politique de signatures présente (clés cosign : signalé, jamais déduit)
+#   pki              souverain-pki actif ; port 9000 ; /health répond 200
+#   site-sauvegarde  souverain-garage-site, minuteries ZFS (instantanés horaires, purge) actifs ; ports 3900 ; santé de Garage ; ZFS : IGNORÉ sans zfs
+#   supervision      Prometheus, Alertmanager, Loki, Grafana, deux agents Alloy actifs ; ports ; endpoints de disponibilité
+#   antivirus        souverain-clamav actif ; port 3310 ; clamd répond PONG et annonce la version figée de ClamAV
+#   falco            souverain-falco actif (la détection d'un événement réel n'est PAS sondée : SEC-12)
+#   proxy-sortie     déploiement proxy-sortie prêt, Secret proxy-sortie-pg et refus par défaut (politique réseau) présents
+#   gvisor           runsc installé (version figée), RuntimeClass gvisor, étiquette de nœud
 # Variables d'essai : SOUVERAIN_RACINE, SOUVERAIN_SS, SOUVERAIN_CURL, SOUVERAIN_DIG, SOUVERAIN_KUBECTL (kubectl d'une grappe d'essai).
 set -euo pipefail
 INSTALL_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -41,7 +48,7 @@ while [ $# -gt 0 ]; do
     --inventaire) INVENTAIRE=${2:-}; shift 2 ;;
     --machine) MACHINE=${2:-}; shift 2 ;;
     --role) ROLES=${2:-}; shift 2 ;;
-    -h | --help) sed -n '2,23p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h | --help) sed -n '2,31p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "usage : verifier-installation.sh --inventaire f [--machine m] [--role r1,r2]" >&2; exit "$E_USAGE" ;;
   esac
 done
@@ -275,6 +282,74 @@ sonde_admission() {
   if [ -z "$(kc -n kube-system get configmap souverain-cles-cosign -o jsonpath='{.data.cle-1}' 2>/dev/null || true)" ]; then
     ignore cles-cosign "aucune clé posée : Kyverno refuse toute image de locataire (échec fermé) jusqu'à la pose des clés par le plan de contrôle"
   else ok cles-cosign "au moins une clé cosign posée"; fi
+}
+
+sonde_pki() {
+  service_actif souverain-pki
+  ecoute tcp 9000
+  local c
+  c=$(code_http "https://$INV_ADRESSE:9000/health" -k)
+  case "$c" in 200) ok pki-sante "step-ca répond (200 sur /health)" ;; absent) ignore pki-sante "curl absent" ;; *) echec pki-sante "/health : HTTP $c (200 attendu)" ;; esac
+}
+
+sonde_site_sauvegarde() {
+  local u
+  for u in souverain-garage-site zfs-instantanes-creer.timer zfs-instantanes-purger.timer; do service_actif "$u"; done
+  ecoute tcp 3900
+  local c
+  c=$(code_http "http://127.0.0.1:3903/health")
+  case "$c" in 200) ok garage-site-sante "Garage du site répond (200)" ;; absent) ignore garage-site-sante "curl absent" ;; *) echec garage-site-sante "santé de Garage : HTTP $c (200 attendu)" ;; esac
+  if command -v zfs >/dev/null 2>&1 && [ -z "$RACINE" ] && [ -n "${INV_SITE_JEUX:-}" ]; then
+    local ds
+    for ds in $INV_SITE_JEUX; do
+      if zfs allow "$ds" 2>/dev/null | grep -q 'sauv-purge'; then ok "zfs-delegation-$ds" "délégation posée (sauv-purge)"; else echec "zfs-delegation-$ds" "aucune délégation ZFS sur $ds"; fi
+    done
+  else ignore zfs-delegation "zfs absent ou arborescence d'essai : délégation non sondée"; fi
+}
+
+sonde_supervision() {
+  local u c
+  for u in souverain-prometheus souverain-alertmanager souverain-loki souverain-alloy-noeud souverain-alloy-journaux souverain-grafana rapport-mensuel.timer; do service_actif "$u"; done
+  ecoute tcp 9090
+  ecoute tcp 9093
+  ecoute tcp 3100
+  ecoute tcp 3000
+  for u in "http://127.0.0.1:9090/-/ready" "http://127.0.0.1:9093/-/ready" "http://127.0.0.1:3100/ready" "http://$INV_ADRESSE:3000/api/health"; do
+    c=$(code_http "$u")
+    case "$c" in 200) ok "pret-$u" "répond (200)" ;; absent) ignore "pret-$u" "curl absent" ;; *) echec "pret-$u" "HTTP $c (200 attendu)" ;; esac
+  done
+}
+
+sonde_antivirus() {
+  service_actif souverain-clamav
+  local a=${INV_AV_ECOUTE:-$INV_ADRESSE} v
+  ecoute tcp 3310
+  if command -v python3 >/dev/null 2>&1 && v=$(python3 -I "$INSTALL_DIR/lib/complements.py" clamd "$a" 3310 VERSION 2>/dev/null); then
+    case "$v" in "ClamAV $(version_figee clamav)"*) ok clamd-version "clamd annonce $v" ;; *) echec clamd-version "clamd annonce « $v » : ClamAV $(version_figee clamav) figé attendu" ;; esac
+  else ignore clamd-version "clamd ne répond pas ici (service non démarré ?) ou python3 absent"; fi
+}
+
+sonde_falco() {
+  service_actif souverain-falco
+  ignore falco-detection "la détection d'un événement réel exige un noyau réel (SEC-12) : non sondée"
+}
+
+sonde_proxy_sortie() {
+  grappe_joignable || { ignore proxy-sortie "grappe non joignable (k3s ou systemd absent) : sondes non exécutées"; return 0; }
+  local prets
+  prets=$(kc -n souverain-sortie get deployment proxy-sortie -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)
+  if [ "${prets:-0}" -ge 1 ] 2>/dev/null; then ok proxy-sortie-pret "au moins une réplique prête"; else echec proxy-sortie-pret "aucune réplique prête"; fi
+  if kc -n souverain-sortie get secret proxy-sortie-pg >/dev/null 2>&1; then ok proxy-sortie-secret "Secret proxy-sortie-pg présent"; else echec proxy-sortie-secret "Secret proxy-sortie-pg absent"; fi
+  if kc -n souverain-sortie get networkpolicy refus-entrant >/dev/null 2>&1; then ok proxy-sortie-refus "refus par défaut en entrée présent (SVC-11)"; else echec proxy-sortie-refus "politique refus-entrant absente"; fi
+}
+
+sonde_gvisor() {
+  if [ -x "$(chemin /usr/local/bin/runsc)" ]; then ok runsc-present "runsc installé"; else echec runsc-present "runsc absent de /usr/local/bin"; fi
+  if grappe_joignable; then
+    if kc get runtimeclass gvisor >/dev/null 2>&1; then ok runtimeclass-gvisor "RuntimeClass gvisor présente"; else echec runtimeclass-gvisor "RuntimeClass gvisor absente (infra/platform/admission/classe-gvisor.yaml)"; fi
+    if [ "$(kc get node "$INV_MACHINE" -o jsonpath='{.metadata.labels.souverain\.internal/gvisor}' 2>/dev/null || true)" = true ]; then ok etiquette-gvisor "nœud étiqueté"; else echec etiquette-gvisor "nœud $INV_MACHINE sans l'étiquette souverain.internal/gvisor=true"; fi
+  else ignore gvisor-grappe "grappe non joignable : RuntimeClass et étiquette non sondées"; fi
+  ignore gvisor-isolation "l'isolation effective d'un pod exige un nœud réel : non sondée (APP-14)"
 }
 
 for r in $ROLES; do

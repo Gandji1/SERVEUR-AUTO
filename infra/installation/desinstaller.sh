@@ -12,7 +12,11 @@
 #              Le rôle plateforme ne retire que les déploiements sans état (API, panneau, Valkey) : la base reste.
 #              Les rôles de données de la grappe (stockage-blocs, stockage-objets, bases-postgres, bases-mariadb, admission) ne
 #              retirent RIEN sans --purger-donnees --confirmer-destruction : leurs données et la grappe sont conservées.
-# --purger-donnees --confirmer-destruction : supprime en plus les données locales du rôle (dns, passerelle).
+#              Les rôles complémentaires retirent unités et configuration et GARDENT leurs données (métriques, journaux, base de
+#              l'autorité, signatures, Garage et instantanés du site de sauvegarde) ; proxy-sortie ne retire rien de la grappe sans
+#              --purger-donnees --confirmer-destruction.
+# --purger-donnees --confirmer-destruction : supprime en plus les données locales du rôle (dns, passerelle, registre-images, supervision,
+#              pki, antivirus). JAMAIS les instantanés ZFS ni les jeux de données du site de sauvegarde (BAK-05) : hors de portée de l'installateur.
 # --revenir  : restaure les fichiers remplacés par une exécution de l'installateur (version d'avant) et supprime ceux
 #              qu'elle a créés, en ordre inverse. Les migrations de base ne sont JAMAIS défaites (ENG-09).
 # shellcheck disable=SC2153
@@ -25,6 +29,8 @@ export INSTALL_DIR
 . "$INSTALL_DIR/lib/donnees.sh"
 # shellcheck source=lib/garage.sh
 . "$INSTALL_DIR/lib/garage.sh"
+# shellcheck source=lib/complements.sh
+. "$INSTALL_DIR/lib/complements.sh"
 for f in "$INSTALL_DIR"/roles/*.sh; do
   # shellcheck source=/dev/null
   . "$f"
@@ -101,7 +107,13 @@ desinstaller_role() {
       dns) d=/var/lib/souverain/pdns ;;
       passerelle) d=/var/lib/souverain/passerelle ;;
       registre-images) d=/var/lib/souverain/registre ;;
-      stockage-blocs | stockage-objets | bases-postgres | bases-mariadb | admission)
+      supervision) d=/var/lib/souverain/supervision ;;
+      pki) d=/var/lib/souverain/pki ;;
+      antivirus)
+        if [ "$SIMULER" = 1 ]; then journal SIMULER "supprimerait le volume souverain-clamav (signatures)"; else "$(moteur_conteneurs)" volume rm souverain-clamav >/dev/null 2>&1 || true; fi
+        d=""
+        ;;
+      stockage-blocs | stockage-objets | bases-postgres | bases-mariadb | admission | proxy-sortie)
         "purge_${r//-/_}"
         d=grappe
         ;;
@@ -112,7 +124,7 @@ desinstaller_role() {
     else rm -rf "$(chemin "$d")"; journal INFO "données $d purgées"; conserve="secrets et paquets conservés, données purgées"; fi
   fi
   case "$r" in
-    stockage-blocs | stockage-objets | bases-postgres | bases-mariadb | admission)
+    stockage-blocs | stockage-objets | bases-postgres | bases-mariadb | admission | proxy-sortie)
       [ "$PURGER" = 1 ] || donnees_refuser_sans_purge "$r"
       ;;
   esac
