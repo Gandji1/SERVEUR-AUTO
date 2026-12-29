@@ -13,6 +13,7 @@
  *   ilot_local                 niveau N : îlot local (T4-08, NON LIVRÉ : refus clair)
  */
 import {
+  cheminSur,
   motifValide,
   QUOTA_MAX_MO,
   SDK_SYNCHRONISATION,
@@ -86,7 +87,7 @@ export function validerChoix(brut: unknown): ResultatChoix<ChoixHorsConnexion> {
       !Array.isArray(r) ||
       r.length === 0 ||
       r.length > MAX_ROUTES ||
-      !r.every((m) => typeof m === 'string' && motifValide(m))
+      !r.every((m) => typeof m === 'string' && motifValide(m) && cheminSur(m.replace(/\*$/, '')))
     )
       return refus(
         'OFFLINE_CHOICE_INVALID',

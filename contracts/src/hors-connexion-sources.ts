@@ -18,7 +18,7 @@ const SERVICE_WORKER = String.raw`'use strict';
 var P = __POLITIQUE__;
 var NOM = 'souverain-hc-' + P.version;
 var DUREE = __DUREE__;
-var ROUTES = P.routes.concat(['/_souverain/hors-connexion.js', '/_souverain/hors-connexion-auto.js']);
+var ROUTES = P.routes.concat(['/_souverain/hors-connexion.js']);
 var MOTIF = /^\/[A-Za-z0-9._~%!$&'()+,;=:@\/-]*\*?$/;
 var SUSPECT = /%2e|%2f|%5c|%00|\\|\/\.\.?(\/|$)|\/\//i;
 function cheminSur(c) { return c.charAt(0) === '/' && !SUSPECT.test(c); }
@@ -485,7 +485,16 @@ var api = {
   peutChangerDeNiveau: function () { return tout('file').then(function (fs) { return fs.length === 0; }); },
   messages: MSG
 };
-if (typeof window !== 'undefined') window.SouverainHorsConnexion = api;
+if (typeof window !== 'undefined') {
+  window.SouverainHorsConnexion = api;
+  // Enregistrement AUTOMATIQUE : la plateforme ajoute elle-même cette balise (data-souverain-hc="auto") aux pages d'un site
+  // dont le locataire a activé le hors connexion. Le site n'a aucun code à écrire ; s'il a déjà appelé init, rien n'est refait.
+  var balise = document.currentScript;
+  if (balise && balise.getAttribute('data-souverain-hc') === 'auto') {
+    var demarrer = function () { setTimeout(function () { if (!window.__souverainHcInit) api.init({}); }, 0); };
+    if (document.readyState === 'complete') demarrer(); else window.addEventListener('load', demarrer);
+  }
+}
 })();
 `;
 
@@ -501,30 +510,4 @@ export function genererClientHorsConnexion(): string {
   return CLIENT.replace('__MESSAGES__', () => JSON.stringify(MESSAGES_HORS_CONNEXION)).replace('__TYPES__', () =>
     JSON.stringify(TYPES_ACTION),
   );
-}
-
-const AUTO = String.raw`(function () {
-'use strict';
-var base = '/_souverain';
-function demarrer() {
-  if (window.__souverainHcInit || !window.SouverainHorsConnexion) return;
-  window.SouverainHorsConnexion.init({});
-}
-function apres() {
-  if (document.readyState === 'complete') setTimeout(demarrer, 0);
-  else window.addEventListener('load', function () { setTimeout(demarrer, 0); });
-}
-if (window.SouverainHorsConnexion) apres();
-else {
-  var s = document.createElement('script');
-  s.src = base + '/hors-connexion.js';
-  s.onload = apres;
-  document.head.appendChild(s);
-}
-})();
-`;
-
-/** Script d'enregistrement automatique : charge la bibliothèque et l'initialise, sauf si le site l'a déjà fait lui-même. */
-export function genererEnregistrementAuto(): string {
-  return AUTO;
 }

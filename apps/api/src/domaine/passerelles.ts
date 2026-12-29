@@ -452,7 +452,6 @@ export function interieurRoute(
 export const RELAIS_HORS_CONNEXION: readonly { readonly chemin: string; readonly api: (nom: string) => string }[] = [
   { chemin: '/_souverain/sw.js', api: (n) => `/api/v1/hors-connexion/sites/${n}/sw.js` },
   { chemin: '/_souverain/hors-connexion.js', api: () => '/api/v1/hors-connexion/client.js' },
-  { chemin: '/_souverain/hors-connexion-auto.js', api: () => '/api/v1/hors-connexion/auto.js' },
   { chemin: '/_souverain/politique', api: (n) => `/api/v1/hors-connexion/sites/${n}/politique` },
   { chemin: '/_souverain/actions', api: (n) => `/api/v1/hors-connexion/sites/${n}/actions` },
 ];
