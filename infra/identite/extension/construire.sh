@@ -3,7 +3,8 @@
 # (versions.lock) : aucune dépendance téléchargée. Sortie : build/keycloak/souverainnet-keycloak.jar.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
-IMAGE=$(awk '/^\[keycloak\]/{f=1;next} /^\[/{f=0} f&&$1=="image"{i=$3} f&&$1=="empreinte"{e=$3} END{print i"@"e}' versions.lock)
+# Réseau sans accès à quay.io : SOUVERAIN_KEYCLOAK_IMAGE désigne l'image locale de infra/dev/keycloak-local.sh (même version).
+IMAGE=${SOUVERAIN_KEYCLOAK_IMAGE:-$(awk '/^\[keycloak\]/{f=1;next} /^\[/{f=0} f&&$1=="image"{i=$3} f&&$1=="empreinte"{e=$3} END{print i"@"e}' versions.lock)}
 T=$(mktemp -d)
 trap 'rm -rf "$T"; docker rm -f "souverain-kc-lib-$$" >/dev/null 2>&1 || true' EXIT
 docker create --name "souverain-kc-lib-$$" "$IMAGE" >/dev/null

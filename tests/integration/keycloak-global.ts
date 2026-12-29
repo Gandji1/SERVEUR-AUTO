@@ -60,7 +60,9 @@ export default async function setup(projet: TestProject): Promise<void> {
   const verrou = readFileSync(new URL('../../versions.lock', import.meta.url), 'utf8');
   const section = /\[keycloak\][^[]*?image = (\S+)\s+empreinte = (\S+)/.exec(verrou);
   if (!section?.[1] || !section[2]) throw new Error('versions.lock : section keycloak introuvable');
-  const image = `${section[1]}@${section[2]}`;
+  // Réseau sans accès à quay.io : image locale construite par infra/dev/keycloak-local.sh (même version, archive officielle
+  // contrôlée par somme). Sans cette variable, l'image figée par empreinte de versions.lock est seule utilisée.
+  const image = process.env['SOUVERAIN_KEYCLOAK_IMAGE'] ?? `${section[1]}@${section[2]}`;
   let mdp = '';
   try {
     const etat = docker(
