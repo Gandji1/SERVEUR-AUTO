@@ -12,10 +12,12 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
+	"souverainnet/clients/agent/internal/administre"
 	"souverainnet/clients/agent/internal/config"
 	"souverainnet/clients/agent/internal/magasin"
 	"souverainnet/clients/agent/internal/maj"
@@ -90,10 +92,55 @@ func exigerAdministrateur(c *chemins) error {
 	return nil
 }
 
+// errSilencieuxRefuse : CLI-19. Une activation sans question n'existe que pour l'organisation qui administre l'appareil.
+var errSilencieuxRefuse = errors.New("activation silencieuse refusée (CLI-19) : sans confirmation visible, elle n'est permise " +
+	"qu'à une organisation qui administre cet appareil (paquet N3, décision signée). Lancez « souverain-agent activer » et répondez à la question")
+
+// decisionN3 rend la décision signée de l'organisation (nil sur un appareil ordinaire). Un fichier présent mais qui ne
+// s'authentifie pas rend ErrInvalide : il n'ouvre rien.
+func decisionN3(c *chemins) (*administre.Decision, error) {
+	m := &magasin.Magasin{Conf: c.Conf, Donnees: c.Donnees}
+	cles, err := m.ClesAmorcage()
+	if err != nil {
+		cles = nil
+	}
+	if cfg, _, err := m.Charger(); err == nil {
+		if k, err := cfg.Cles(); err == nil {
+			cles = append(cles, k...)
+		}
+	}
+	d, err := administre.Lire(c.Conf, cles)
+	if errors.Is(err, administre.ErrAbsente) {
+		return nil, nil
+	}
+	return d, err
+}
+
+// journalN3 écrit dans le journal local d'un appareil administré ; sans décision, il ne fait rien (CLI-13).
+func journalN3(c *chemins, d *administre.Decision) func(evenement, resultat string) {
+	if d == nil {
+		return func(string, string) {}
+	}
+	j := administre.Journal{Chemin: filepath.Join(c.Donnees, "journal-local.log")}
+	return func(evenement, resultat string) {
+		if err := j.Ajouter(evenement, d.Organisation, resultat); err != nil {
+			fmt.Fprintln(os.Stderr, "note : journal local :", err)
+		}
+	}
+}
+
+func resultat(err error) string {
+	if err != nil {
+		return "echec"
+	}
+	return "ok"
+}
+
 func cmdActiver(args []string) error {
 	fs := flag.NewFlagSet("activer", flag.ContinueOnError)
 	c := options(fs)
 	oui := fs.Bool("oui", false, "accord explicite, sans question")
+	silencieux := fs.Bool("silencieux", false, "sans question : réservé à un appareil administré (paquet N3, CLI-19, CLI-26)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -104,8 +151,17 @@ func cmdActiver(args []string) error {
 	if err != nil {
 		return err
 	}
+	dec, errDec := decisionN3(c)
+	trace := journalN3(c, dec)
+	if *silencieux && (dec == nil || errDec != nil) {
+		return errSilencieuxRefuse // rien n'est modifié, rien n'est écrit
+	}
 	fmt.Fprintln(os.Stderr, texteInstallation(cfg, am))
-	if !consentement("Activer SouverainNet sur cet appareil ?", *oui, os.Stdin) {
+	if *silencieux {
+		fmt.Fprintf(os.Stderr, "Activation décidée par l'organisation « %s », propriétaire de cet appareil (journal local : %s).\n",
+			dec.Organisation, filepath.Join(c.Donnees, "journal-local.log"))
+	} else if !consentement("Activer SouverainNet sur cet appareil ?", *oui, os.Stdin) {
+		trace("activation_refusee", "ok")
 		return errors.New("activation refusée : rien n'a été modifié")
 	}
 	pl, err := systeme.ParPlateforme(runtime.GOOS, systeme.Params{
@@ -120,6 +176,7 @@ func cmdActiver(args []string) error {
 	for _, n := range notes {
 		fmt.Fprintln(os.Stderr, "note :", n)
 	}
+	trace("activation", resultat(err))
 	if err != nil {
 		return fmt.Errorf("activation annulée, état antérieur rétabli : %w", err)
 	}
@@ -138,6 +195,8 @@ func cmdDesactiver(args []string) error {
 		return err
 	}
 	m := moteur(c)
+	dec, _ := decisionN3(c)
+	trace := journalN3(c, dec)
 	if !m.Actif() {
 		fmt.Println("SouverainNet n'est pas activé : rien à faire.")
 		return nil
@@ -150,6 +209,7 @@ func cmdDesactiver(args []string) error {
 	for _, n := range notes {
 		fmt.Fprintln(os.Stderr, "note :", n)
 	}
+	trace("desactivation", resultat(err))
 	if err != nil {
 		return err
 	}
@@ -171,15 +231,19 @@ func cmdDesinstaller(args []string) error {
 		return errors.New("désinstallation refusée")
 	}
 	m := moteur(c)
+	dec, _ := decisionN3(c)
+	trace := journalN3(c, dec)
 	if m.Actif() {
 		notes, err := m.Retirer(context.Background())
 		for _, n := range notes {
 			fmt.Fprintln(os.Stderr, "note :", n)
 		}
 		if err != nil {
+			trace("desinstallation", "echec")
 			return err // le journal reste : la désinstallation peut être rejouée
 		}
 	}
+	trace("desinstallation", "ok") // le journal local part avec les données : la désinstallation est complète (CLI-26)
 	for _, d := range []string{c.Donnees} {
 		if err := os.RemoveAll(d); err != nil {
 			return err
@@ -216,6 +280,14 @@ func cmdStatut(args []string) error {
 		st["version_revoquee"] = cfg.VersionRevoquee(version.MustCourante())
 	} else {
 		st["configuration"] = "indisponible : " + err.Error()
+	}
+	if d, err := decisionN3(c); err != nil {
+		st["administre"] = "décision d'organisation invalide : ignorée"
+	} else if d != nil {
+		st["administre"] = d.Organisation
+	}
+	if cfg, _, _, err := chargerTout(c); err == nil {
+		st["repli_configure"] = cfg.ExigerRepli() == nil
 	}
 	me := &maj.Magasin{Dir: c.maj(), Binaire: nomBinaire()}
 	if e, err := me.Etat(); err == nil {

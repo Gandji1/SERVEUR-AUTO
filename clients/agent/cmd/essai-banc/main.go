@@ -44,6 +44,10 @@ func main() {
 	switch os.Args[1] {
 	case "preparer":
 		preparer(args)
+	case "certifier-passerelle":
+		certifierPasserelle(args)
+	case "passerelle":
+		passerelle(args)
 	case "amont":
 		amont(args)
 	case "lan":
@@ -122,6 +126,7 @@ func amont(args []string) {
 	dir := fs.String("dossier", "", "dossier de préparation")
 	_ = fs.Parse(args)
 	noms, req := ouvrir(filepath.Join(*dir, "noms-doh.log")), ouvrir(filepath.Join(*dir, "requetes-https.log"))
+	evt := ouvrir(filepath.Join(*dir, "evenements.log")) // T4-06 : journal commun horodaté des serveurs d'essai
 	mux := http.NewServeMux()
 	mux.HandleFunc("/dns-query", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(io.LimitReader(r.Body, 65535))
@@ -130,6 +135,7 @@ func amont(args []string) {
 			return
 		}
 		noms.ecrire(essais.Nom(b))
+		evt.ecrire(fmt.Sprintf("%d doh %s", time.Now().UnixNano(), essais.Nom(b)))
 		w.Header().Set("Content-Type", "application/dns-message")
 		_, _ = w.Write(essais.Reponse(b, 1))
 	})
@@ -154,8 +160,25 @@ func lan(args []string) {
 	fs := flag.NewFlagSet("lan", flag.ExitOnError)
 	ecoute := fs.String("ecoute", ":53", "adresse")
 	dir := fs.String("dossier", "", "dossier")
+	refuser := fs.String("refuser-extensions", "", "extensions que ce résolveur REFUSE (blocage local des noms, CLI-28)")
+	journalNom := fs.String("journal", "noms-lan.log", "nom du journal des noms reçus")
 	_ = fs.Parse(args)
-	noms := ouvrir(filepath.Join(*dir, "noms-lan.log"))
+	noms := ouvrir(filepath.Join(*dir, *journalNom))
+	bloquees := map[string]bool{}
+	for _, e := range strings.Split(*refuser, ",") {
+		if e != "" {
+			bloquees[e] = true
+		}
+	}
+	reponse := func(q []byte) []byte {
+		n := essais.Nom(q)
+		if bloquees[n[strings.LastIndex(n, ".")+1:]] {
+			r := essais.Reponse(q, 0)
+			r[3] = r[3]&0xF0 | 5 // REFUSED : le résolveur local refuse les noms hors de la racine de l'ICANN
+			return r
+		}
+		return essais.Reponse(q, 1)
+	}
 	pc, err := net.ListenPacket("udp", *ecoute)
 	if err != nil {
 		log.Fatal(err)
@@ -181,7 +204,7 @@ func lan(args []string) {
 					return
 				}
 				noms.ecrire(essais.Nom(q))
-				r := essais.Reponse(q, 1)
+				r := reponse(q)
 				_, _ = c.Write(append([]byte{byte(len(r) >> 8), byte(len(r))}, r...))
 			}()
 		}
@@ -196,7 +219,7 @@ func lan(args []string) {
 			continue
 		}
 		noms.ecrire(essais.Nom(b[:n]))
-		_, _ = pc.WriteTo(essais.Reponse(b[:n], 1), de)
+		_, _ = pc.WriteTo(reponse(b[:n]), de)
 	}
 }
 
@@ -223,4 +246,68 @@ func requete(args []string) {
 		}
 		fmt.Printf("%s %d %d\n", nom, b[3]&0x0F, int(b[6])<<8|int(b[7]))
 	}
+}
+
+// certifierPasserelle fabrique l'autorité et le certificat d'une passerelle d'essai pour les noms donnés.
+func certifierPasserelle(args []string) {
+	fs := flag.NewFlagSet("certifier-passerelle", flag.ExitOnError)
+	dir := fs.String("sortie", "", "dossier")
+	noms := fs.String("noms", "", "noms de serveur, séparés par des virgules")
+	_ = fs.Parse(args)
+	ca, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tplCA := &x509.Certificate{SerialNumber: big.NewInt(11), Subject: pkix.Name{CommonName: "Autorité des passerelles d'essai"}, NotBefore: time.Now().Add(-time.Hour),
+		NotAfter: time.Now().Add(24 * time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	caDER, _ := x509.CreateCertificate(rand.Reader, tplCA, tplCA, &ca.PublicKey, ca)
+	caCert, _ := x509.ParseCertificate(caDER)
+	srv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(12), Subject: pkix.Name{CommonName: "passerelle d'essai"}, NotBefore: time.Now().Add(-time.Hour),
+		NotAfter: time.Now().Add(24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames: strings.Split(*noms, ",")}
+	der, _ := x509.CreateCertificate(rand.Reader, tpl, caCert, &srv.PublicKey, ca)
+	ecrire(*dir, "ca-passerelle.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}))
+	ecrire(*dir, "passerelle.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	kd, _ := x509.MarshalPKCS8PrivateKey(srv)
+	ecrire(*dir, "passerelle.key", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kd}))
+}
+
+// passerelle joue une passerelle d'accès : elle sert `acces.<domaine>/amorcage.json.sha256` et `sonde.c.<domaine>` (204).
+// Les noms listés dans <dossier>/bloques.txt (relu à chaque connexion) sont REFUSÉS au nom de serveur (SNI) : filtrage
+// par nom. Chaque connexion est consignée dans evenements.log avec l'heure, pour prouver l'ordre des étapes.
+func passerelle(args []string) {
+	fs := flag.NewFlagSet("passerelle", flag.ExitOnError)
+	ecoute := fs.String("ecoute", ":443", "adresse")
+	dir := fs.String("dossier", "", "dossier")
+	etiquette := fs.String("etiquette", "p", "étiquette de cette passerelle dans le journal")
+	_ = fs.Parse(args)
+	evt := ouvrir(filepath.Join(*dir, "evenements.log"))
+	cert, err := tls.LoadX509KeyPair(filepath.Join(*dir, "passerelle.pem"), filepath.Join(*dir, "passerelle.key"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	cfg := &tls.Config{
+		Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12,
+		GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+			b, _ := os.ReadFile(filepath.Join(*dir, "bloques.txt"))
+			for _, l := range strings.Fields(string(b)) {
+				if l == h.ServerName {
+					evt.ecrire(fmt.Sprintf("%d passerelle %s sni=%s refuse", time.Now().UnixNano(), *etiquette, h.ServerName))
+					return nil, fmt.Errorf("nom bloqué")
+				}
+			}
+			evt.ecrire(fmt.Sprintf("%d passerelle %s sni=%s accepte", time.Now().UnixNano(), *etiquette, h.ServerName))
+			return nil, nil
+		},
+	}
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.Host, "acces.") && r.URL.Path == "/amorcage.json.sha256":
+			_, _ = w.Write([]byte("00  amorcage.json\n"))
+		case strings.HasPrefix(r.Host, "sonde.c."):
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	s := &http.Server{Addr: *ecoute, Handler: mux, TLSConfig: cfg}
+	log.Fatal(s.ListenAndServeTLS("", ""))
 }

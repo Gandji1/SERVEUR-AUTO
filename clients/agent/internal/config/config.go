@@ -35,6 +35,7 @@ type Configuration struct {
 	ClesMiseAJour     []string    `json:"cles_mise_a_jour"`
 	Revocations       Revocations `json:"revocations"`
 	Sonde             Sonde       `json:"sonde"`
+	Repli             *Repli      `json:"repli,omitempty"`
 }
 
 // Point est un point de résolution (CLI-12). Portee : « mondial » (joint par Internet) ou « local » (réseau local,
@@ -162,6 +163,11 @@ func (c *Configuration) Valider() error {
 	for _, s := range append(append([]string{}, c.Revocations.Intermediaires...), c.Revocations.ClesNoeuds...) {
 		if !reSerie.MatchString(s) {
 			return fmt.Errorf("configuration : identifiant de révocation invalide : %q", s)
+		}
+	}
+	if c.Repli != nil {
+		if err := c.Repli.valider(c); err != nil {
+			return err
 		}
 	}
 	return c.Sonde.valider()

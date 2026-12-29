@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="nom">SouverainNet</string>
+  <string name="consentement_titre">Activer SouverainNet ?</string>
+  <string name="consentement_corps">Cette application ouvre les sites de l’écosystème SouverainNet. Elle ne change aucun réglage de votre appareil et ne s’active qu’avec votre accord. Vous pouvez la désinstaller à tout moment.</string>
+  <string name="accepter">Activer</string>
+  <string name="refuser">Pas maintenant</string>
+  <string name="administre">Appareil géré par %1$s</string>
+  <string name="bloque">Le réseau semble filtrer l’accès. Toutes les étapes de secours ont échoué : demandez le fichier d’amorçage hors ligne (N4).</string>
+</resources>

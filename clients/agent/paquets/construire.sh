@@ -5,7 +5,11 @@
 #   construire.sh --cible deb|rpm|msi|pkg|binaires|tous --version 1.0.0 --sortie DIR \
 #     --cles cles-configuration.pem --configuration configuration.json --signature configuration.json.sig \
 #     --url-configuration https://acces.example/configuration.json [--url-mise-a-jour https://acces.example/agent/manifeste.json] \
-#     [--sans-mise-a-jour-automatique] [--intervalle-heures 6]
+#     [--sans-mise-a-jour-automatique] [--intervalle-heures 6] [--exiger-repli]
+#
+#   Niveau N3 (parc administré, CLI-19, CLI-26) : --cible n3-msi | n3-pkg, JAMAIS dans « tous », jamais proposé à un visiteur ;
+#   exige --decision administre.json --decision-signature administre.json.sig (décision signée du MOA après l'accord écrit de
+#   l'organisation : souverain-signer decision-organisation) et la section « repli » de la configuration.
 #
 # Aucune clé privée n'entre ici : seules la clé PUBLIQUE de confiance et la configuration DÉJÀ signée (poste de signature
 # du MOA, souverain-signer). Sans l'outil du format (dpkg-deb, rpmbuild, wixl, pkgbuild) le paquet n'est pas construit
@@ -17,7 +21,7 @@ ICI="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODULE="$(cd "$ICI/.." && pwd)"
 RACINE="$(cd "$MODULE/../.." && pwd)"
 
-CIBLE=tous VERSION="" SORTIE="" CLES="" CONF="" SIG="" URL_CONF="" URL_MAJ="" AUTO=true HEURES=6
+CIBLE=tous VERSION="" SORTIE="" CLES="" CONF="" SIG="" URL_CONF="" URL_MAJ="" AUTO=true HEURES=6 EXIGER_REPLI=false DECISION="" DECISION_SIG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --cible) CIBLE="$2"; shift 2;;
@@ -30,6 +34,9 @@ while [ $# -gt 0 ]; do
     --url-mise-a-jour) URL_MAJ="$2"; shift 2;;
     --sans-mise-a-jour-automatique) AUTO=false; shift;;
     --intervalle-heures) HEURES="$2"; shift 2;;
+    --exiger-repli) EXIGER_REPLI=true; shift;;
+    --decision) DECISION="$2"; shift 2;;
+    --decision-signature) DECISION_SIG="$2"; shift 2;;
     *) echo "option inconnue : $1" >&2; exit 2;;
   esac
 done
@@ -52,7 +59,13 @@ fi
 
 # 1. Contrôles avant d'emballer : la configuration est valide, signée par la clé fournie, l'amorçage est valide.
 (cd "$MODULE" && go build -trimpath -o "$TRAV/signer" ./cmd/souverain-signer)
-"$TRAV/signer" valider-configuration -fichier "$CONF" >/dev/null
+case "$CIBLE" in n3-*) EXIGER_REPLI=true;; esac
+if [ "$EXIGER_REPLI" = true ]; then
+  "$TRAV/signer" valider-configuration -fichier "$CONF" -exiger-repli >/dev/null \
+    || { echo "la configuration n'a pas de repli valide (deux domaines d'amorçage, deux passerelles, DNS chiffré 443) : paquet refusé" >&2; exit 1; }
+else
+  "$TRAV/signer" valider-configuration -fichier "$CONF" >/dev/null
+fi
 cp "$CONF" "$TRAV/configuration-initiale.json"; cp "$SIG" "$TRAV/configuration-initiale.json.sig"
 "$TRAV/signer" verifier -fichier "$TRAV/configuration-initiale.json" -cles "$CLES" >/dev/null \
   || { echo "la configuration n'est pas signée par la clé fournie : paquet refusé" >&2; exit 1; }
@@ -65,6 +78,18 @@ cat > "$TRAV/amorcage.json" <<JSON
 }
 JSON
 "$TRAV/signer" valider-amorcage -fichier "$TRAV/amorcage.json" >/dev/null
+
+# N3 : la décision de l'organisation est vérifiée AVANT d'emballer (forme, signature par la clé de confiance du paquet).
+decision_n3() {
+  [ -n "$DECISION" ] && [ -n "$DECISION_SIG" ] || { echo "N3 : --decision et --decision-signature requis (souverain-signer decision-organisation)" >&2; exit 2; }
+  cp "$DECISION" "$TRAV/administre.json"; cp "$DECISION_SIG" "$TRAV/administre.json.sig"
+  "$TRAV/signer" valider-administre -fichier "$TRAV/administre.json" >/dev/null \
+    || { echo "N3 : décision d'organisation illisible : paquet refusé" >&2; exit 1; }
+  "$TRAV/signer" verifier -fichier "$TRAV/administre.json" -cles "$CLES" >/dev/null \
+    || { echo "N3 : la décision n'est pas signée par la clé fournie : paquet refusé" >&2; exit 1; }
+}
+# Empreinte à côté du paquet N3 (la signature de code réelle, Authenticode ou Developer ID, est faite sur le poste du MOA).
+empreinte() { (cd "$(dirname "$1")" && sha256sum "$(basename "$1")" > "$(basename "$1").sha256"); }
 
 compiler() { # GOOS GOARCH sortie
   (cd "$MODULE" && GOOS="$1" GOARCH="$2" go build -trimpath -buildvcs=false \
@@ -124,9 +149,32 @@ cible_msi() {
   cp "$TRAV/amorcage.json" "$S/"; cp "$CLES" "$S/cles-configuration.pem"
   cp "$TRAV/configuration-initiale.json" "$TRAV/configuration-initiale.json.sig" "$S/"
   compiler windows amd64 "$S/souverain-agent.exe"
-  sed -e "s/@VERSION@/$VERSION/" -e "s#@EXE@#$S/souverain-agent.exe#" -e "s#@STAGING@#$S#g" "$ICI/windows/souverain-agent.wxs.in" > "$S/souverain-agent.wxs"
+  sed -e "s/@VERSION@/$VERSION/" -e "s#@EXE@#$S/souverain-agent.exe#" -e "s#@STAGING@#$S#g" \
+    -e "s#@FICHIERS_N3@##" -e "s#@ACTION_N3@##" -e "s#@SEQUENCE_N3@##" "$ICI/windows/souverain-agent.wxs.in" > "$S/souverain-agent.wxs"
   wixl -o "$SORTIE/souverain-agent-$VERSION.msi" "$S/souverain-agent.wxs"
   echo "msi : $SORTIE/souverain-agent-$VERSION.msi"
+}
+
+cible_n3_msi() {
+  command -v wixl >/dev/null || { absent n3-msi wixl; return 0; }
+  decision_n3
+  local S="$TRAV/windows-n3"; install -d "$S"
+  cp "$TRAV/amorcage.json" "$S/"; cp "$CLES" "$S/cles-configuration.pem"
+  cp "$TRAV/configuration-initiale.json" "$TRAV/configuration-initiale.json.sig" "$S/"
+  cp "$TRAV/administre.json" "$TRAV/administre.json.sig" "$S/"
+  compiler windows amd64 "$S/souverain-agent.exe"
+  local FICHIERS ACTION SEQUENCE
+  FICHIERS='\n              <File Id="Decision" Name="administre.json" Source="@STAGING@/administre.json"/>\n              <File Id="DecisionSig" Name="administre.json.sig" Source="@STAGING@/administre.json.sig"/>'
+  ACTION='    <!-- N3 : activation décidée par l'"'"'organisation (décision signée vérifiée par l'"'"'agent) ; journal local ; refusée sans décision (CLI-19). -->\n    <CustomAction Id="Activer" FileKey="AgentExe" ExeCommand="activer -silencieux" Execute="deferred" Impersonate="no" Return="check"/>'
+  SEQUENCE='\n      <Custom Action="Activer" Sequence="4500">NOT Installed AND NOT REMOVE</Custom>'
+  sed -e "s/@VERSION@/$VERSION/" -e "s#@EXE@#$S/souverain-agent.exe#" -e "s#@STAGING@#$S#g" \
+    -e "s#@FICHIERS_N3@#$FICHIERS#" -e "s#@ACTION_N3@#$ACTION#" -e "s#@SEQUENCE_N3@#$SEQUENCE#" \
+    -e "s#@STAGING@#$S#g" "$ICI/windows/souverain-agent.wxs.in" > "$S/souverain-agent.wxs"
+  sed -i -e "s#@STAGING@#$S#g" "$S/souverain-agent.wxs"
+  sed -i -e 's#Name="SouverainNet" Language#Name="SouverainNet (parc administre)" Language#' "$S/souverain-agent.wxs"
+  wixl -o "$SORTIE/souverain-agent-n3-$VERSION.msi" "$S/souverain-agent.wxs"
+  empreinte "$SORTIE/souverain-agent-n3-$VERSION.msi"
+  echo "n3-msi : $SORTIE/souverain-agent-n3-$VERSION.msi (signature de code Authenticode : poste du MOA, NON VÉRIFIÉE ici)"
 }
 
 cible_pkg() {
@@ -152,7 +200,35 @@ cible_pkg() {
   done
 }
 
+cible_n3_pkg() {
+  decision_n3
+  for arch in amd64 arm64; do
+    local R="$SORTIE/pkg-n3-$arch" S="$SORTIE/pkg-n3-$arch/racine" SC="$SORTIE/pkg-n3-$arch/scripts"
+    rm -rf "$R"; install -d -m 0755 "$S/usr/local/lib/souverain-agent" "$S/usr/local/etc/souverain-agent" "$S/Library/LaunchDaemons" "$SC"
+    compiler darwin "$arch" "$S/usr/local/lib/souverain-agent/souverain-agent"; chmod 0755 "$S/usr/local/lib/souverain-agent/souverain-agent"
+    install -m 0755 "$ICI/macos/desinstaller.sh" "$S/usr/local/lib/souverain-agent/"
+    install -m 0644 "$ICI/macos/net.souverain.agent.plist" "$ICI/macos/net.souverain.agent.lo.plist" "$S/Library/LaunchDaemons/"
+    sed 's/"mise_a_jour_automatique"/"port": 5453,\n "mise_a_jour_automatique"/' "$TRAV/amorcage.json" > "$S/usr/local/etc/souverain-agent/amorcage.json"
+    install -m 0644 "$CLES" "$S/usr/local/etc/souverain-agent/cles-configuration.pem"
+    install -m 0644 "$TRAV/configuration-initiale.json" "$TRAV/configuration-initiale.json.sig" "$S/usr/local/etc/souverain-agent/"
+    install -m 0644 "$TRAV/administre.json" "$TRAV/administre.json.sig" "$S/usr/local/etc/souverain-agent/"
+    install -m 0755 "$ICI/macos/postinstall-n3" "$SC/postinstall"
+    figer "$R"
+    if command -v pkgbuild >/dev/null; then
+      pkgbuild --root "$S" --scripts "$SC" --identifier net.souverain.agent.n3 --version "$VERSION" --install-location / \
+        "$SORTIE/souverain-agent-n3-$VERSION-darwin-$arch.pkg" >/dev/null
+      empreinte "$SORTIE/souverain-agent-n3-$VERSION-darwin-$arch.pkg"
+      echo "n3-pkg : $SORTIE/souverain-agent-n3-$VERSION-darwin-$arch.pkg (productsign / Developer ID, notarisation : poste du MOA, NON VÉRIFIÉES)"
+    else
+      absent "n3-pkg $arch" pkgbuild
+      echo "contenu du paquet N3 préparé (non empaqueté) : $S" >&2
+    fi
+  done
+}
+
 case "$CIBLE" in
+  n3-msi) cible_n3_msi;;
+  n3-pkg) cible_n3_pkg;;
   binaires) cible_binaires;;
   deb) cible_deb;;
   rpm) cible_rpm;;

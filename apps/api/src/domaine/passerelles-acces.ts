@@ -16,14 +16,18 @@
  */
 import {
   analyserNomAcces,
+  assetLinks,
+  CHEMIN_ASSETLINKS,
   domainesActifs,
   estNomAcces,
   hoteAcces,
   hoteOrigineN0,
   hoteSonde,
+  lireLiensAndroid,
   rolesContenusPour,
   ETIQUETTE_ORIGINES,
   type ConfigurationDomaines,
+  type LiensAndroid,
   type DomainePublic,
 } from '@souverainnet/contracts';
 import {
@@ -49,18 +53,28 @@ export interface OptionsAcces {
   /** Génération du nom enregistré (« boutique.bni » → 1), lue au registre. */
   readonly generations?: ReadonlyMap<string, number>;
   readonly extensionsDeclarees?: ReadonlySet<string>;
+  /** CLI-27 : paquet et empreintes de signature de l'application Android, pour les liens d'application vérifiés (T4-05). */
+  readonly androidLiens?: LiensAndroid;
 }
 
 /** Valide la part statique (fichier de configuration des régions) : refus au démarrage plutôt qu'une configuration muette. */
 export function controlerOptionsAcces(x: unknown): OptionsAcces {
-  const a = x as { amontApi?: unknown; urlPowerDns?: unknown } | null;
-  if (a === null || typeof a !== 'object' || Object.keys(a).some((k) => k !== 'amontApi' && k !== 'urlPowerDns'))
-    throw new Error('« acces » : objet { amontApi, urlPowerDns? } attendu');
+  const a = x as { amontApi?: unknown; urlPowerDns?: unknown; androidLiens?: unknown } | null;
+  if (
+    a === null ||
+    typeof a !== 'object' ||
+    Object.keys(a).some((k) => k !== 'amontApi' && k !== 'urlPowerDns' && k !== 'androidLiens')
+  )
+    throw new Error('« acces » : objet { amontApi, urlPowerDns?, androidLiens? } attendu');
   if (typeof a.amontApi !== 'string' || !AMONT.test(a.amontApi))
     throw new Error('« acces.amontApi » : adresse IP littérale et port exigés (aucune résolution de nom)');
   if (a.urlPowerDns !== undefined && (typeof a.urlPowerDns !== 'string' || !URL_API.test(a.urlPowerDns)))
     throw new Error('« acces.urlPowerDns » : URL invalide');
-  return { amontApi: a.amontApi, ...(a.urlPowerDns !== undefined ? { urlPowerDns: a.urlPowerDns } : {}) };
+  return {
+    amontApi: a.amontApi,
+    ...(a.urlPowerDns !== undefined ? { urlPowerDns: a.urlPowerDns } : {}),
+    ...(a.androidLiens !== undefined ? { androidLiens: lireLiensAndroid(a.androidLiens) } : {}),
+  };
 }
 
 /** Jeton d'accès à l'API PowerDNS : variable d'environnement de la passerelle (jamais dans le registre ni la configuration). */
@@ -143,6 +157,17 @@ export function blocAmorcage(domaine: DomainePublic, amontApi: string, o: Option
     `${T}handle @ecriture {`,
     `${T}${T}respond "Lecture seule" 405`,
     `${T}}`,
+    // CLI-27 : fichier de liens d'application vérifiés (Android 12+), généré, jamais écrit à la main ; chemin exact.
+    ...(o.acces?.androidLiens === undefined
+      ? []
+      : [
+          `${T}@assetlinks path ${CHEMIN_ASSETLINKS}`,
+          `${T}handle @assetlinks {`,
+          `${T}${T}header Content-Type application/json`,
+          `${T}${T}header Cache-Control "public, max-age=3600"`,
+          `${T}${T}respond \`${assetLinks(o.acces.androidLiens)}\` 200`,
+          `${T}}`,
+        ]),
     // Chemin BRUT : le matcher `path_regexp` voit le chemin nettoyé (« /a/../b » → « /b ») alors que l'amont reçoit le brut.
     `${T}@public expression "{http.request.uri.path}.matches('${CHEMINS_AMORCAGE}')"`,
     `${T}handle @public {`,

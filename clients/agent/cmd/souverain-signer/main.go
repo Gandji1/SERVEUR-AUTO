@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"souverainnet/clients/agent/internal/administre"
 	"souverainnet/clients/agent/internal/config"
 	"souverainnet/clients/agent/internal/maj"
 	"souverainnet/clients/agent/internal/signature"
@@ -21,7 +22,12 @@ import (
 
 const aide = `souverain-signer
   cle-essai -essai -sortie PREFIXE          paire de clés Ed25519 D'ESSAI (PREFIXE.pem privée, PREFIXE.pub.pem)
-  valider-configuration -fichier F          contrôle un document de configuration avant signature
+  valider-configuration -fichier F [-exiger-repli]
+                                            contrôle un document de configuration avant signature ; -exiger-repli : au moins
+                                            deux domaines d'amorçage, deux passerelles, DNS chiffré sur le port 443 (CLI-21)
+  valider-administre -fichier F             contrôle la forme d'une décision d'organisation
+  decision-organisation -organisation NOM -accord-ecrit-recu -cle K.pem -sortie administre.json
+                                            décision signée d'une organisation qui administre ses appareils (N3, CLI-26)
   valider-amorcage -fichier F               contrôle un amorcage.json (adresses https, bouclage, intervalle ≥ 1 h)
   signer -fichier F -cle K.pem [-cle K2.pem]   écrit F.sig (une ligne par clé : double signature pendant une rotation)
   verifier -fichier F -cles PUB.pem         vérifie F contre F.sig
@@ -45,6 +51,10 @@ func main() {
 		err = cleEssai(os.Args[2:])
 	case "valider-configuration":
 		err = validerConfiguration(os.Args[2:])
+	case "valider-administre":
+		err = validerAdministre(os.Args[2:])
+	case "decision-organisation":
+		err = decisionOrganisation(os.Args[2:])
 	case "valider-amorcage":
 		err = validerAmorcage(os.Args[2:])
 	case "signer":
@@ -90,6 +100,7 @@ func cleEssai(args []string) error {
 func validerConfiguration(args []string) error {
 	fs := flag.NewFlagSet("valider-configuration", flag.ContinueOnError)
 	f := fs.String("fichier", "", "document")
+	exiger := fs.Bool("exiger-repli", false, "exige la section repli (CLI-21, CLI-28)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -101,7 +112,60 @@ func validerConfiguration(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *exiger {
+		if err := c.ExigerRepli(); err != nil {
+			return err
+		}
+	}
 	fmt.Printf("configuration valide : série %d, %d extensions, %d points, %d racines\n", c.Serie, len(c.Extensions), len(c.Resolveurs), len(c.Racines))
+	return nil
+}
+
+// decisionOrganisation écrit et signe la décision d'une organisation (N3). Le MOA ne la signe qu'après avoir reçu
+// l'accord écrit de l'organisation propriétaire des appareils : l'indicateur le rappelle et ne se devine pas.
+func decisionOrganisation(args []string) error {
+	fs := flag.NewFlagSet("decision-organisation", flag.ContinueOnError)
+	org := fs.String("organisation", "", "nom de l'organisation qui administre ses appareils")
+	accord := fs.Bool("accord-ecrit-recu", false, "confirme que l'accord écrit de l'organisation a été reçu")
+	cle := fs.String("cle", "", "clé privée du MOA (PEM)")
+	sortie := fs.String("sortie", "", "fichier administre.json à écrire (la signature va dans .sig)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if !*accord {
+		return errors.New("-accord-ecrit-recu requis : la décision d'une organisation ne se signe qu'avec son accord écrit (CLI-19, CLI-26)")
+	}
+	if *org == "" || *cle == "" || *sortie == "" {
+		return errors.New("-organisation, -cle et -sortie requis")
+	}
+	doc, err := json.Marshal(administre.Decision{Version: 1, Organisation: *org, Emis: time.Now().UTC().Format(time.RFC3339), ConsentementOrganisation: true})
+	if err != nil {
+		return err
+	}
+	if _, err := administre.Decoder(doc); err != nil {
+		return fmt.Errorf("organisation refusée : %w", err)
+	}
+	if err := os.WriteFile(*sortie, doc, 0o644); err != nil {
+		return err
+	}
+	return signer([]string{"-fichier", *sortie, "-cle", *cle})
+}
+
+func validerAdministre(args []string) error {
+	fs := flag.NewFlagSet("valider-administre", flag.ContinueOnError)
+	f := fs.String("fichier", "", "administre.json")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	b, err := os.ReadFile(*f)
+	if err != nil {
+		return err
+	}
+	d, err := administre.Decoder(b)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("décision valide : organisation %q\n", d.Organisation)
 	return nil
 }
 

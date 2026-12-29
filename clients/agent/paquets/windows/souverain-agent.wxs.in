@@ -24,7 +24,7 @@
               <File Id="Cles" Name="cles-configuration.pem" Source="@STAGING@/cles-configuration.pem"/>
               <File Id="ConfInit" Name="configuration-initiale.json" Source="@STAGING@/configuration-initiale.json"/>
               <File Id="ConfInitSig" Name="configuration-initiale.json.sig" Source="@STAGING@/configuration-initiale.json.sig"/>
-              <RegistryValue Root="HKLM" Key="Software\SouverainNet" Name="installe" Type="integer" Value="1" KeyPath="yes"/>
+              <RegistryValue Root="HKLM" Key="Software\SouverainNet" Name="installe" Type="integer" Value="1" KeyPath="yes"/>@FICHIERS_N3@
             </Component>
           </Directory>
         </Directory>
@@ -49,8 +49,9 @@
     </Feature>
     <!-- Désinstallation : l'état antérieur est rétabli AVANT le retrait des fichiers (CLI-10, CLI-16). -->
     <CustomAction Id="Retablir" FileKey="AgentExe" ExeCommand="desinstaller -oui" Execute="deferred" Impersonate="no" Return="check"/>
+@ACTION_N3@
     <InstallExecuteSequence>
-      <Custom Action="Retablir" Sequence="3400">REMOVE="ALL"</Custom>
+      <Custom Action="Retablir" Sequence="3400">REMOVE="ALL"</Custom>@SEQUENCE_N3@
     </InstallExecuteSequence>
   </Product>
 </Wix>

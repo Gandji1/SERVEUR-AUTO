@@ -101,6 +101,7 @@ type Options struct {
 	Origines   []string
 	Revoquees  []string
 	VersionMin string
+	Repli      *config.Repli
 }
 
 // Config fabrique les octets d'une configuration valide.
@@ -127,6 +128,7 @@ func Config(t TB, o Options) []byte {
 		Racines: o.Racines, ClesConfiguration: pems(o.ClesConfig), ClesMiseAJour: pems(o.ClesMAJ),
 		Revocations: config.Revocations{Versions: o.Revoquees, VersionMinimale: o.VersionMin},
 		Sonde:       config.Sonde{Origines: o.Origines},
+		Repli:       o.Repli,
 	}
 	b, err := json.Marshal(c)
 	if err != nil {

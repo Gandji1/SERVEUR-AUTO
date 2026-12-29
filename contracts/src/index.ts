@@ -18,3 +18,4 @@ export * from './acces.js';
 export * from './qr.js';
 export * from './hors-connexion.js';
 export * from './hors-connexion-sources.js';
+export * from './android.js';

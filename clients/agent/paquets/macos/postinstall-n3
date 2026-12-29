@@ -1,0 +1,11 @@
+#!/bin/sh
+# Paquet N3 (parc administré, CLI-26) : l'organisation propriétaire de l'appareil a consenti (décision signée par le MOA,
+# vérifiée par l'agent). L'activation se fait SANS question, mais seulement si l'agent authentifie cette décision ; sans
+# elle, il refuse (CLI-19). Un journal local consigne l'activation ; la désinstallation est complète.
+B=/usr/local/lib/souverain-agent/souverain-agent
+if "$B" activer -silencieux; then
+  echo "SouverainNet (parc administré) : activé sur décision de l'organisation." >&2
+else
+  echo "SouverainNet est installé mais pas activé : la décision de l'organisation n'a pas été authentifiée (CLI-19)." >&2
+fi
+exit 0
