@@ -118,6 +118,7 @@ import { PLATEFORME as FLUX_PLATEFORME, RelaisTempsReel } from './temps-reel.js'
 import { validerCorps } from './validation.js';
 import { creerControleurDerogations } from './derogations-routes.js';
 import { creerControleurSitesStatiques } from './sites-statiques.js';
+import { creerControleurAcces } from './acces.js';
 import { creerControleurDomaines } from './domaines.js';
 import { entetesVersion } from './versions.js';
 
@@ -2545,6 +2546,7 @@ const CONTROLEURS = [
   ControleurApplications,
   ControleurMedias,
   ControleurSitesStatiques,
+  creerControleurAcces({ CONFIG }),
   ControleurSauvegardes,
   ControleurDerogations,
   ControleurDomaines,
