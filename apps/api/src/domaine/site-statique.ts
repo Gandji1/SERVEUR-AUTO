@@ -9,6 +9,7 @@
  * Aucun fichier n'est écrit dans le compartiment servi tant que TOUS les fichiers n'ont pas passé l'antivirus.
  */
 import { createHash } from 'node:crypto';
+import { injecterEnregistrement } from '@souverainnet/contracts';
 import { analyserOuRefuser, type AnalyseurAntivirus } from './antivirus.js';
 import { construireArchive } from './archive-zip.js';
 import type { DepotObjets } from './depot-medias.js';
@@ -183,6 +184,44 @@ export async function publierSite(
   for (const [chemin, taille] of voulus)
     if (presents.get(chemin) !== taille) throw new Error(`publication incomplète : ${chemin}`);
   if (presents.size !== voulus.size) throw new Error('publication incomplète : fichiers en trop');
+}
+
+/**
+ * Hors connexion au déploiement : avec l'option active, la plateforme ajoute elle-même l'enregistrement du service worker
+ * dans chaque page HTML publiée (le site n'a aucun code à écrire) ; sans l'option, les pages sont publiées telles quelles.
+ * L'inventaire (SBOM) reste celui des fichiers déposés.
+ */
+export function preparerFichiersSite(fichiers: readonly FichierSite[], horsConnexionActif: boolean): FichierSite[] {
+  if (!horsConnexionActif) return [...fichiers];
+  return fichiers.map((f) => {
+    if (extensionDe(f.chemin) !== 'html') return f;
+    const avant = f.octets.toString('utf8');
+    const apres = injecterEnregistrement(avant, true);
+    return apres === avant ? f : { ...f, octets: Buffer.from(apres, 'utf8') };
+  });
+}
+
+/**
+ * Change l'option d'un site DÉJÀ publié : réécrit seulement les pages HTML dont le contenu change (ajout ou retrait de la
+ * balise, idempotent). Rend le nombre de pages réécrites.
+ */
+export async function appliquerEnregistrementSite(
+  sites: PorteSites,
+  site: string,
+  actif: boolean,
+): Promise<{ pages: number }> {
+  let pages = 0;
+  for (const o of await sites.lister(site)) {
+    if (extensionDe(o.chemin) !== 'html') continue;
+    const lu = await sites.lire(site, o.chemin);
+    if (lu === null) continue;
+    const avant = Buffer.from(lu).toString('utf8');
+    const apres = injecterEnregistrement(avant, actif);
+    if (apres === avant) continue;
+    await sites.deposer(site, o.chemin, Buffer.from(apres, 'utf8'), TYPES_SITE['html'] ?? 'text/html; charset=utf-8');
+    pages++;
+  }
+  return { pages };
 }
 
 /** Sauvegarde d'un site (APP-10) : archive déterministe du contenu servi, adressée par son empreinte. */

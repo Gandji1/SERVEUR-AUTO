@@ -344,6 +344,7 @@ paths:
                 manifeste:
                   description: Document conforme à `contracts/souverain.schema.json`.
                   type: object
+                horsConnexion: { $ref: '#/components/schemas/HorsConnexionChoix' }
       responses:
         '202': { $ref: '#/components/responses/TacheAcceptee' }
         '409': { $ref: '#/components/responses/Probleme' }
@@ -414,6 +415,7 @@ paths:
                   properties:
                     id: { type: string, maxLength: 200 }
                     compatiblePrecedente: { type: boolean }
+                horsConnexion: { $ref: '#/components/schemas/HorsConnexionChoix' }
       responses:
         '202': { $ref: '#/components/responses/TacheAcceptee' }
         '409': { $ref: '#/components/responses/Probleme' }
@@ -814,6 +816,7 @@ paths:
                     id: { type: string, maxLength: 200 }
                     compatiblePrecedente: { type: boolean }
                 retourBase: { const: restauration }
+                horsConnexion: { $ref: '#/components/schemas/HorsConnexionChoix' }
       responses:
         '202': { $ref: '#/components/responses/TacheAcceptee' }
         '404': { $ref: '#/components/responses/Probleme' }
@@ -857,6 +860,47 @@ paths:
                   paire: { type: integer }
                   dejaAppliquee: { type: boolean }
         '409': { $ref: '#/components/responses/Probleme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        '501': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /applications/{applicationId}/hors-connexion:
+    parameters: [{ $ref: '#/components/parameters/ApplicationId' }]
+    get:
+      tags: [applications]
+      operationId: lireHorsConnexionApplication
+      description: >-
+        APP-17, CLI-30 — le choix « hors connexion » de l'application, tel que son manifeste le dit
+        (`desactive` si le bloc `spec.offline` est absent).
+      responses:
+        '200':
+          description: Choix courant
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HorsConnexionChoix' }
+        '404': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+    put:
+      tags: [applications]
+      operationId: modifierHorsConnexionApplication
+      description: >-
+        APP-17, CLI-30 — change le choix « hors connexion » d'une application existante. Le choix est traduit en
+        `spec.offline` du manifeste (une seule table de correspondance), validé par le schéma, journalisé (avant et après).
+        Pour un site statique, l'enregistrement du service worker est ajouté ou retiré dans les pages publiées. Refus :
+        400 `OFFLINE_CHOICE_INVALID`, 422 `OFFLINE_ROUTES_REQUIRED` ou `OFFLINE_CHOICE_INCOHERENT`, 501
+        `OFFLINE_ISLAND_NOT_DELIVERED` (îlot local, T4-08 non livré).
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/HorsConnexionChoix' }
+      responses:
+        '200':
+          description: Choix appliqué
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HorsConnexionChoix' }
+        '404': { $ref: '#/components/responses/Probleme' }
         '422': { $ref: '#/components/responses/Probleme' }
         '501': { $ref: '#/components/responses/Probleme' }
         default: { $ref: '#/components/responses/Probleme' }
@@ -3550,6 +3594,22 @@ components:
             sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
             fichiers: { type: integer }
             octets: { type: integer }
+    HorsConnexionChoix:
+      description: >-
+        Choix du locataire « le site s'ouvre-t-il sans Internet ? » (APP-17, CLI-30). Traduit en `spec.offline` par une
+        table unique : desactive = aucun (défaut), lecture = L, lecture_ecriture_differee = A, ilot_local = N (T4-08 non livré).
+      type: object
+      additionalProperties: false
+      required: [mode]
+      properties:
+        mode: { enum: [desactive, lecture, lecture_ecriture_differee, ilot_local] }
+        routes:
+          description: Pages disponibles hors connexion (`/page`, `/dossier/*`) ; absent = tout le site pour un site statique.
+          type: array
+          minItems: 1
+          maxItems: 200
+          items: { type: string, maxLength: 256 }
+        quotaMb: { type: integer, minimum: 1, maximum: 1024 }
     Application:
       type: object
       required: [id, organisationId, nom, classe, etat, region]

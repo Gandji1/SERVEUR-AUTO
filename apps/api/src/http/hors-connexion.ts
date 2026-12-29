@@ -15,7 +15,7 @@
  */
 import { Controller, Get, HttpCode, Inject, Param, Post, Query, Req, Res, SetMetadata, Body } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
-import { genererClientHorsConnexion, genererServiceWorker } from '@souverainnet/contracts';
+import { genererClientHorsConnexion, genererEnregistrementAuto, genererServiceWorker } from '@souverainnet/contracts';
 import { ErreurMetier } from '../domaine/erreurs.js';
 import { lireDocumentSite, lireSite, recevoirAction, type SiteHorsConnexion } from '../domaine/hors-connexion.js';
 import type { Portee, PrincipalJeton } from '../domaine/jetons-api.js';
@@ -91,6 +91,17 @@ export function creerControleurHorsConnexion(o: OutilsHorsConnexion): new (confi
         .header('cache-control', 'public, max-age=300')
         .header('x-content-type-options', 'nosniff');
       return genererClientHorsConnexion();
+    }
+
+    /** Enregistrement automatique : balise ajoutée par la plateforme aux pages du site (hors-connexion-injection.ts). */
+    @Get('auto.js')
+    @Publique(POLITIQUE_HORS_CONNEXION)
+    auto(@Res({ passthrough: true }) rep: FastifyReply): string {
+      void rep
+        .header('content-type', 'text/javascript; charset=utf-8')
+        .header('cache-control', 'public, max-age=300')
+        .header('x-content-type-options', 'nosniff');
+      return genererEnregistrementAuto();
     }
 
     @Post('sites/:nom/actions')

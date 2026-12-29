@@ -18,7 +18,7 @@ const SERVICE_WORKER = String.raw`'use strict';
 var P = __POLITIQUE__;
 var NOM = 'souverain-hc-' + P.version;
 var DUREE = __DUREE__;
-var ROUTES = P.routes.concat(['/_souverain/hors-connexion.js']);
+var ROUTES = P.routes.concat(['/_souverain/hors-connexion.js', '/_souverain/hors-connexion-auto.js']);
 var MOTIF = /^\/[A-Za-z0-9._~%!$&'()+,;=:@\/-]*\*?$/;
 var SUSPECT = /%2e|%2f|%5c|%00|\\|\/\.\.?(\/|$)|\/\//i;
 function cheminSur(c) { return c.charAt(0) === '/' && !SUSPECT.test(c); }
@@ -183,14 +183,38 @@ self.addEventListener('fetch', function (e) {
   if (!correspond(ROUTES, u.pathname)) return;
   e.respondWith(servir(e, r));
 });
+var MAX_PRECHARGE = 200;
+function decouvrir(texte, base, type, vus, file) {
+  var re = /css/i.test(type) ? /url\(\s*["']?([^"')#\s]+)/gi : /(?:href|src)\s*=\s*["']([^"'#]+)["']/gi, m;
+  while ((m = re.exec(texte)) !== null) {
+    var u;
+    try { u = new URL(m[1], base); } catch (e) { continue; }
+    if (u.origin !== self.location.origin || u.search !== '' || !cheminSur(u.pathname)) continue;
+    if (!correspond(ROUTES, u.pathname) || vus[u.pathname]) continue;
+    vus[u.pathname] = true;
+    file.push(u.pathname);
+  }
+}
 function precharger() {
-  var exactes = ROUTES.filter(function (m) { return m.charAt(m.length - 1) !== '*' && cheminSur(m); });
-  return exactes.reduce(function (p, m) {
-    return p.then(function () {
-      var r = new Request(new URL(m, self.location.origin).href);
-      return fetch(r, { cache: 'no-cache' }).then(function (res) { return conserver(r, res); }, function () {});
-    });
-  }, Promise.resolve());
+  var file = ROUTES.filter(function (m) { return m.charAt(m.length - 1) !== '*' && cheminSur(m); });
+  var jokers = ROUTES.some(function (m) { return m.charAt(m.length - 1) === '*'; });
+  var vus = {}, n = 0;
+  if (jokers && correspond(ROUTES, '/') && file.indexOf('/') < 0) file.push('/');
+  file.forEach(function (m) { vus[m] = true; });
+  function suivant() {
+    if (file.length === 0 || n >= MAX_PRECHARGE) return Promise.resolve();
+    var m = file.shift();
+    n++;
+    var r = new Request(new URL(m, self.location.origin).href);
+    return fetch(r, { cache: 'no-cache' }).then(function (res) {
+      var type = res.headers.get('content-type') || '';
+      var copie = jokers && res.status === 200 && /(html|css)/i.test(type) ? res.clone() : null;
+      return conserver(r, res).then(function () {
+        return copie === null ? null : copie.text().then(function (t) { decouvrir(t, r.url, type, vus, file); });
+      });
+    }, function () {}).then(suivant, suivant);
+  }
+  return suivant();
 }
 function etat() {
   return Promise.all([lireTout('entrees'), quota(), reglage('session')]).then(function (v) {
@@ -429,6 +453,7 @@ function desenregistrer() {
 }
 function init(o) {
   o = o || {};
+  window.__souverainHcInit = true;
   cfg = { base: o.base || '/_souverain', jeton: o.jeton || null, afficher: o.afficher !== false, delais: o.delaisMs || [2000, 5000, 15000, 60000] };
   if (typeof window !== 'undefined') {
     window.addEventListener('offline', function () { horsLigne = true; rafraichir(); });
@@ -476,4 +501,30 @@ export function genererClientHorsConnexion(): string {
   return CLIENT.replace('__MESSAGES__', () => JSON.stringify(MESSAGES_HORS_CONNEXION)).replace('__TYPES__', () =>
     JSON.stringify(TYPES_ACTION),
   );
+}
+
+const AUTO = String.raw`(function () {
+'use strict';
+var base = '/_souverain';
+function demarrer() {
+  if (window.__souverainHcInit || !window.SouverainHorsConnexion) return;
+  window.SouverainHorsConnexion.init({});
+}
+function apres() {
+  if (document.readyState === 'complete') setTimeout(demarrer, 0);
+  else window.addEventListener('load', function () { setTimeout(demarrer, 0); });
+}
+if (window.SouverainHorsConnexion) apres();
+else {
+  var s = document.createElement('script');
+  s.src = base + '/hors-connexion.js';
+  s.onload = apres;
+  document.head.appendChild(s);
+}
+})();
+`;
+
+/** Script d'enregistrement automatique : charge la bibliothèque et l'initialise, sauf si le site l'a déjà fait lui-même. */
+export function genererEnregistrementAuto(): string {
+  return AUTO;
 }

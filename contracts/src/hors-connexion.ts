@@ -91,7 +91,8 @@ export function routeCorrespond(motifs: readonly string[], chemin: string): bool
  * Ressource de la plateforme elle-même, jamais du locataire : la bibliothèque du client, sans laquelle la file et l'état
  * ne démarrent pas hors connexion. C'est la SEULE route implicite ; elle ne porte aucune donnée d'un site.
  */
-export const ROUTES_PLATEFORME: readonly string[] = ['/_souverain/hors-connexion.js'];
+export const CHEMIN_AUTO = '/_souverain/hors-connexion-auto.js';
+export const ROUTES_PLATEFORME: readonly string[] = ['/_souverain/hors-connexion.js', CHEMIN_AUTO];
 export const routesCachables = (p: PolitiqueHorsConnexion): readonly string[] => [...p.routes, ...ROUTES_PLATEFORME];
 
 /** Routes exactes (sans `*`) : celles que le client peut précharger lors d'une première visite en ligne. */

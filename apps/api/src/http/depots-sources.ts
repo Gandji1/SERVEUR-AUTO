@@ -38,6 +38,7 @@ import {
   type VueDepotSources,
 } from '../domaine/depots-sources.js';
 import { ErreurMetier } from '../domaine/erreurs.js';
+import { appliquerChoixApplication } from '../domaine/hors-connexion-choix.js';
 import { appliquerBase } from '../domaine/import-base.js';
 import { LIMITES_ARCHIVE_DEFAUT } from '../domaine/source-deploiement.js';
 import { paireActive, pairesDe, type Paire } from '../domaine/paire-code-base.js';
@@ -309,6 +310,7 @@ export function creerControleurDepotsSources(o: OutilsSites): new (config: Confi
         applicationId: string;
         migration?: { id: string; compatiblePrecedente: boolean };
         retourBase?: 'restauration';
+        horsConnexion?: unknown;
       };
       if (this.config.moteur === undefined)
         throw new ErreurMetier('DEPLOYMENT_ENGINE_NOT_CONFIGURED', 503, 'moteur de déploiement non configuré');
@@ -333,6 +335,9 @@ export function creerControleurDepotsSources(o: OutilsSites): new (config: Confi
           ...(n.migration !== undefined ? { migration: n.migration } : {}),
           ...(n.retourBase !== undefined ? { retourBase: n.retourBase } : {}),
         };
+        // Choix « hors connexion » explicite : fusionné dans le manifeste, il prime sur souverain.yaml.
+        if (n.horsConnexion !== undefined)
+          await appliquerChoixApplication(c, x, m, org, n.applicationId, n.horsConnexion);
         const { tacheId } = await demanderMiseAJour(c, x, m, n.applicationId, d);
         await c.query(
           "UPDATE depots_sources SET etat = 'LIE', application_id = $3, lie_le = coalesce(lie_le, now()) WHERE id = $1 AND organisation_id = $2",
