@@ -286,7 +286,10 @@ describe('ENG-09 — règle machine de compatibilité, appliquée à toutes les 
     writeFileSync(join(copie.migrations, '0099_defaut_essai.sql'), 'ALTER TABLE jetons_api DROP COLUMN nom CASCADE;\n');
     const b = await baseN1();
     await expect(lancer(copie, b.env)).rejects.toThrow('incompatible avec une mise à jour progressive (ENG-09)');
-    const nb = await b.proprietaire.query("SELECT count(*)::int AS n FROM schema_migrations WHERE nom LIKE '0099%'");
+    // Nom exact : la migration réelle 0099_modele_couts.sql (facturation) porte aussi le préfixe 0099.
+    const nb = await b.proprietaire.query(
+      "SELECT count(*)::int AS n FROM schema_migrations WHERE nom = '0099_defaut_essai.sql'",
+    );
     expect((nb.rows[0] as { n: number }).n).toBe(0);
   }, 180_000);
 });

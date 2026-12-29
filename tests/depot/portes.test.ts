@@ -4,7 +4,7 @@
  */
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -231,13 +231,38 @@ describe('ENG-01 et ENG-05 — traçabilité et ADR', () => {
   it('ENG-05 : une exigence déclarée faite sans test qui la cite fait échouer la traçabilité', () => {
     const d = copieDuDepot(['tools', 'plan', 'docs/tdr', 'tests']);
     expect(lancer('python3', ['-B', join(d, 'tools/trace.py')]).status).toBe(0);
-    // Identifiant assemblé à l'exécution : écrit en clair, ce fichier le « citerait » lui-même.
-    const exigence = ['SVC', '13'].join('-');
-    const statut = readFileSync(join(d, 'plan/statut.csv'), 'utf8').replace(`${exigence},a_faire`, `${exigence},fait`);
+    // Identifiant choisi à l'exécution : une exigence encore « a_faire » qu'aucun test ne cite (une exigence
+    // livrée entre-temps ne peut plus servir d'exemple). Jamais écrit en clair : ce fichier la « citerait » lui-même.
+    const sources: string[] = [];
+    const parcourir = (dossier: string): void => {
+      for (const e of readdirSync(dossier, { withFileTypes: true })) {
+        const chemin = join(dossier, e.name);
+        if (e.isDirectory()) parcourir(chemin);
+        else if (e.name.endsWith('.ts')) sources.push(readFileSync(chemin, 'utf8'));
+      }
+    };
+    parcourir(join(d, 'tests'));
+    const tout = sources.join('\n');
+    const statutInitial = readFileSync(join(d, 'plan/statut.csv'), 'utf8');
+    // Méthode T seulement : les autres exigent une preuve signée, pas un test qui les cite.
+    const methodeT = new Set(
+      readFileSync(join(d, 'plan/exigences.csv'), 'utf8')
+        .split('\n')
+        .map((l) => l.split(','))
+        .filter((c) => c[3] === 'T')
+        .map((c) => c[0] ?? ''),
+    );
+    const exigence = statutInitial
+      .split('\n')
+      .filter((l) => l.endsWith(',a_faire'))
+      .map((l) => l.split(',')[0] ?? '')
+      .find((id) => methodeT.has(id) && !tout.includes(id));
+    expect(exigence, 'aucune exigence a_faire sans test : exemple de l’essai introuvable').toBeDefined();
+    const statut = statutInitial.replace(`${exigence ?? ''},a_faire`, `${exigence ?? ''},fait`);
     writeFileSync(join(d, 'plan/statut.csv'), statut);
     const r = lancer('python3', ['-B', join(d, 'tools/trace.py')]);
     expect(r.status).toBe(1);
-    expect(r.stdout).toContain(`${exigence} : déclarée faite sans test qui la cite`);
+    expect(r.stdout).toContain(`${exigence ?? ''} : déclarée faite sans test qui la cite`);
   });
 
   it('ENG-05 : un test ignoré ou exclusif fait échouer la traçabilité', () => {
