@@ -9,6 +9,8 @@ import { isIP } from 'node:net';
  *   SOUVERAIN_VALKEY        URL Valkey (obligatoire en prod)
  *   SOUVERAIN_CLE_CURSEURS, SOUVERAIN_CLE_CROCHETS  clés en base64 (≥ 32 octets) ; en dev, tirées au démarrage
  *   SOUVERAIN_PLAGES_INTERNES  plages CIDR du MOA, séparées par des virgules (obligatoire en prod)
+ *   SOUVERAIN_PLAGES_PUBLIQUES plages CIDR publiques du MOA où un A/AAAA de locataire peut pointer (facultatif ; absent :
+ *                              tout A/AAAA de locataire est refusé, DNS-09, E-14)
  *   SOUVERAIN_PROXY_SORTIE     hote:port du proxy de sortie (obligatoire en prod)
  *   SOUVERAIN_ECOUTE           adresse:port d'écoute (127.0.0.1:8080 par défaut)
  *   SOUVERAIN_APERCU_DEMO      « oui » : sème une organisation de démonstration (dev seulement)
@@ -393,6 +395,25 @@ export function chainePublieeDeLEnvironnement(env: Env): string[] | undefined {
   return [pem];
 }
 
+/**
+ * E-14 §2, DNS-09 : plages publiques du MOA (CIDR, séparées par des virgules) où un A/AAAA de locataire peut pointer
+ * (SOUVERAIN_PLAGES_PUBLIQUES). Absentes : tout A/AAAA de locataire est refusé (422), le reste des types est admis.
+ * Une plage mal formée refuse le démarrage.
+ */
+export function plagesPubliquesDeLEnvironnement(env: Env): string[] | undefined {
+  const plages = (env['SOUVERAIN_PLAGES_PUBLIQUES'] ?? '')
+    .split(',')
+    .map((p) => p.trim())
+    .filter((p) => p !== '');
+  for (const p of plages) {
+    const [base, taille, ...reste] = p.split('/');
+    const f = isIP(base ?? '');
+    if (f === 0 || reste.length > 0 || !/^\d{1,3}$/.test(taille ?? '') || Number(taille) > (f === 4 ? 32 : 128))
+      throw new Error(`SOUVERAIN_PLAGES_PUBLIQUES : plage invalide : ${p.slice(0, 64)}`);
+  }
+  return plages.length > 0 ? plages : undefined;
+}
+
 const exiger = (env: Env, nom: string): string => {
   const v = env[nom];
   if (v === undefined || v === '') throw new Error(`variable d'environnement requise : ${nom}`);
@@ -731,6 +752,7 @@ export async function demarrer(
   // ADM-09 : lue (et refusée si incomplète en prod) avant de démarrer quoi que ce soit.
   const consommation = consommationDeLEnvironnement(env, profil, pool, dossierServiceAccount);
   const chainePubliee = chainePublieeDeLEnvironnement(env);
+  const plagesPubliquesMoa = plagesPubliquesDeLEnvironnement(env);
   const config: ConfigApi = {
     profil,
     pool,
@@ -740,6 +762,7 @@ export async function demarrer(
     ...(sauvegardes !== undefined ? { sauvegardes } : {}),
     ...(clesConfiguration !== undefined ? { clesConfiguration } : {}),
     ...(chainePubliee !== undefined ? { chainePubliee } : {}),
+    ...(plagesPubliquesMoa !== undefined ? { plagesPubliquesMoa } : {}),
     ...(gardeHorloge !== undefined ? { gardeHorloge } : {}),
     ...(gardeQuorum ? { etatQuorum: () => lireEtatQuorum(pool) } : {}),
     ...configurationIdentite(env),

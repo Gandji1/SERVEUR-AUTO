@@ -2090,7 +2090,7 @@ components:
         extension: { $ref: '#/components/schemas/Etiquette' }
         organisationId: { $ref: '#/components/schemas/Uuid' }
         etat: { $ref: '#/components/schemas/EtatNom' }
-        generation: { type: integer, minimum: 1, description: 'E-15 : incrémentée à chaque changement de détenteur.' }
+        generation: { type: integer, minimum: 0, description: 'E-15 : changement de détenteur ; 0 si RESERVE.' }
         echeance: { $ref: '#/components/schemas/Horodatage' }
         origineN0: { type: string, description: 'E-01 : origine web du relais pour ce nom et cette génération.' }
         version: { type: string }
