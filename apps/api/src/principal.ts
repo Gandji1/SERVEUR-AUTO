@@ -99,6 +99,9 @@ import { clesDeConfiance } from './domaine/configuration-signee.js';
 import { sceller } from './donnees/audit.js';
 import { purgerIdempotence } from './donnees/idempotence.js';
 import { migrer } from './donnees/migrations.js';
+import { constructionsEnBase } from './domaine/construction-git.js';
+import { migrationParJob } from './domaine/migration-application.js';
+import { jobsKubernetes } from './infra/jobs-k8s.js';
 import { executerSuivante, reprendreOrphelines, type Executant } from './domaine/taches.js';
 import { livrerCrochets, planifierLivraisons, type ConfigCrochets } from './domaine/crochets.js';
 import { publier } from './donnees/evenements.js';
@@ -187,9 +190,14 @@ export function grappeDeLEnvironnement(
  * la sauvegarde FINALE avant toute suppression passent par le moteur de sauvegarde. La migration d'une application
  * n'a pas d'exécutant de production : elle est refusée (501), jamais simulée.
  */
-export function porteDonnees(sauvegardes: MoteurSauvegardes): PorteDonnees {
-  return porteSauvegardes(sauvegardes, () =>
-    Promise.reject(new ErreurMetier('MIGRATION_NOT_DELIVERED', 501, 'APP-06 : migration d’application non livrée')),
+export function porteDonnees(sauvegardes: MoteurSauvegardes, migrer?: PorteDonnees['migrer']): PorteDonnees {
+  return porteSauvegardes(
+    sauvegardes,
+    migrer ??
+      (() =>
+        Promise.reject(
+          new ErreurMetier('MIGRATION_NOT_DELIVERED', 501, 'APP-06 : migration d’application non livrée'),
+        )),
   );
 }
 
@@ -235,13 +243,14 @@ export function moteurDeLEnvironnement(
   const sansGvisor = env['SOUVERAIN_BANC_SANS_GVISOR'] === 'oui';
   if (sansGvisor && profil === 'prod') throw new Error('profil prod refusé : SOUVERAIN_BANC_SANS_GVISOR');
   const registre = new URL(urlRegistre);
+  const accesGrappe = {
+    serveur: `https://${hote.includes(':') ? `[${hote}]` : hote}:${env['KUBERNETES_SERVICE_PORT'] ?? '443'}`,
+    ca: readFileSync(`${dossierServiceAccount}/ca.crt`),
+    jeton: () => readFileSync(`${dossierServiceAccount}/token`, 'utf8').trim(),
+  };
   return {
     pool,
-    grappe: espacesKubernetes({
-      serveur: `https://${hote.includes(':') ? `[${hote}]` : hote}:${env['KUBERNETES_SERVICE_PORT'] ?? '443'}`,
-      ca: readFileSync(`${dossierServiceAccount}/ca.crt`),
-      jeton: () => readFileSync(`${dossierServiceAccount}/token`, 'utf8').trim(),
-    }),
+    grappe: espacesKubernetes(accesGrappe),
     chaine: {
       registre: registreHttp(urlRegistre, ca !== undefined && ca !== '' ? readFileSync(ca) : undefined),
       adresseRegistre: registre.host,
@@ -258,7 +267,21 @@ export function moteurDeLEnvironnement(
     modeleEspace: lireModeleEspace(exiger(env, 'SOUVERAIN_MODELE_ESPACE')),
     options: sansGvisor ? { bancSansGvisor: true } : {},
     ...(statique !== undefined ? { statique: statique.statique, archives: statique.archives } : {}),
-    ...(sauvegardes !== undefined ? { donnees: porteDonnees(sauvegardes) } : {}),
+    // APP-06 : la migration d'une application tourne en Job dans l'espace du locataire (migration-application.ts) ;
+    // APP-03 : les constructions depuis une source Git sont lues en base (construction-git.ts).
+    ...(sauvegardes !== undefined
+      ? {
+          donnees: porteDonnees(
+            sauvegardes,
+            migrationParJob({
+              pool,
+              jobs: jobsKubernetes(accesGrappe),
+              options: sansGvisor ? { bancSansGvisor: true } : {},
+            }),
+          ),
+        }
+      : {}),
+    constructions: constructionsEnBase(pool),
   };
 }
 
