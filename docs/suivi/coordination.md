@@ -140,6 +140,23 @@ migration 0056) à créer par le propriétaire de la base avec un mot de passe d
 (apps/api/src/outils/exporter-autonomie.ts) dans `principal.ts`, déploiement de Prometheus/Alloy avec `--storage.tsdb.retention.time=1y`. Tout ce qui est capteur, onduleur, batterie,
 groupe, liaison réelle : « non vérifié » (voir infra/supervision/autonomie/README.md).
 
+A3 / h39 (sites dynamiques : APP-03, APP-05, APP-06, APP-09, APP-10, APP-14 ; `docs/exploitation/sites-dynamiques.md`), à fixer ou valider par le MOA : (1) **gVisor/runsc (APP-14)** : aucun ADR
+ne fixe le composant, sa version ni sa source ; `runsc` n'est donc PAS dans `versions.lock` et AUCUN rôle d'installation n'est écrit (ENG-01) ; un ADR est à prendre (la classe `gvisor`, la règle d'admission et
+l'étiquette de nœud existent déjà). (2) **Constructeur d'images depuis Git (APP-03/05)** : aucun ADR ne choisit BuildKit, Kaniko ou Buildah ; le code livré fournit l'enveloppe d'isolation et prend l'image et la
+commande du constructeur en configuration (`SOUVERAIN_CONSTRUCTEUR`), sans défaut ; modalité de lecture du dépôt Forgejo (anonyme ou jeton de lecture) à décider. (3) **Valeurs posées sans source** : délai
+d'une migration 600 s (`DELAI_MIGRATION_S`), quota de l'espace `construction` (8 CPU, 16 Gi, 40 Gi), limites du Job de construction (fournies par la configuration, aucune par défaut). (4) **Clé de publication
+des images** (`SOUVERAIN_CLE_PUBLICATION`, ECDSA P-256) : clé du MOA, garde (serveur de contrôle ou module de signature) et rotation à décider ; sa partie publique doit rejoindre les clés de
+`SOUVERAIN_CLES_SIGNATURE_IMAGES` et la ConfigMap de Kyverno ; authentification de Zot par organisation non fixée. (5) **Pas de route HTTP** pour publier une image ni construire un commit (cela modifierait
+`contracts/openapi.yaml`) : seuls les outils `publier-image` et `construire-depuis-git` existent ; route locataire à proposer et à valider. (6) **Provisionnement des bases (D9)** : toujours non livré ; contrat
+transitoire = Secret `services` facultatif (`DATABASE_URL`, `CLE_DONNEES`) lu en `envFrom` par les pods ET par le Job de migration (`deploiement.ts`, `envFrom`) ; à confirmer. (7) **Câblage réservé au
+coordinateur** : `porteDonnees()` de `apps/api/src/principal.ts` répond encore 501 MIGRATION_NOT_DELIVERED pour `migrer` : remplacer par `porteSauvegardes(sauvegardes, migrationParJob({pool, jobs: jobsKubernetes(accès), options}))` ;
+brancher `constructionsEnBase(pool)` dans `moteurDeLEnvironnement` (champ `constructions`) ; `SourceMariadb` (`sauvegardes-mariadb.ts`) n'est pas branchée dans `sauvegardes-env.ts` ; FFmpeg n'est pas dans `versions.lock`
+(ADR-41 le fixe, la ligne reste à poser) ; le banc utilise `postgres:17` et non le 18.6 du verrou. Migrations 0105 à 0108 (images publiées, constructions, contrôle de secret), `donnees.test.ts` rejoué (70/70).
+NON VÉRIFIÉ : construction réelle (constructeur, Forgejo), exécution sous gVisor, PostgreSQL 18.6/CloudNativePG, Galera, TLS de la base, S3, Valkey, FFmpeg réel, diffusion WebSocket multi-instances, analyse osv réelle
+(injectée), et l'essai de grappe `tests/grappe/modeles-dynamiques.test.ts` / `tests/grappe/construction-git.test.ts` (grappe `souverain-grappe-essai` : 2 nœuds Ready sur 4 pendant les 20 minutes d'attente, contrôle toutes les 30 s ; aucun essai de grappe lancé, les deux fichiers sont écrits, compilés et lintés mais NON REJOUÉS). ROUGE : l'essai ENG-08 (`tests/infra/images-application.test.ts`) échoue encore pour des variables d'autres agents (`PASSERELLE_PDNS_JETON`, `SOUVERAIN_PROXY_*`, `SOUVERAIN_PLAGES_PUBLIQUES`), les miennes sont documentées dans `variables-api.md` ; et une image d'exemple ne démarrait pas (imports `../commun`) —
+découvert par l'exécution des images, corrigé (Dockerfile) et couvert par un essai ; aucun autre. 11 mutations toutes détectées (secret `services` retiré, jeton monté dans le Job de migration et de
+construction, reprises automatiques, échec de migration ignoré, publication sans analyse, sans contrôle d'organisation, commit non strict, source Git non résolue, HTML non échappé, étiquette GCM non vérifiée).
+
 ## Procédure d'intégration
 EDMOND pousse `edmond/<ticket>` avec rapport en tête du dernier message de commit. Le PRINCIPAL fusionne, rejoue portes
 et tests, lance le vérificateur indépendant, met à jour `plan/statut.csv`, pousse sur les trois branches.
