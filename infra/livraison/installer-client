@@ -43,7 +43,7 @@ case "$cmd" in
   paquets)
     echo "Paquets présents dans cette archive (essai) :"
     (cd "$ICI" && find paquets-essai -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.msi' -o -name '*.pkg' \) | sort)
-    [ -r "$ICI/paquets-essai/NON-CONSTRUIT.txt" ] && { echo "Non construits ici :"; cat "$ICI/paquets-essai/NON-CONSTRUIT.txt"; }
+    [ -r "$ICI/paquets-essai/NON-CONSTRUIT.txt" ] && cat "$ICI/paquets-essai/NON-CONSTRUIT.txt"
     p=$(paquet_pour_cette_machine || true)
     if [ -n "$p" ]; then echo "Pour cette machine : $p"; else echo "Aucun paquet de cette archive ne convient à cette machine (ni dpkg ni rpm)."; fi
     echo "Exécutables seuls : bin/ (Windows et macOS : installation NON VÉRIFIÉE, appareil réel requis)." ;;
