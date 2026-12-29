@@ -61,7 +61,7 @@ describe('A4 — écran Sauvegardes sur l’API réelle', () => {
       page.waitForEvent('download'),
       page.click('button:text("Télécharger base_a (chiffré)")'),
     ]);
-    const brut = readFileSync((await telechargement.path()) ?? '');
+    const brut = readFileSync(await telechargement.path());
     expect(brut.subarray(0, 21).toString()).toBe('age-encryption.org/v1');
     expect(brut.includes(Buffer.from(TEXTE))).toBe(false);
     // Restauration d'un élément vers un espace isolé : la source reçoit les octets d'origine.

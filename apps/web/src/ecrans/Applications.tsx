@@ -3,7 +3,7 @@ import { MACHINES } from '../../../../contracts/src/machines.js';
 import { Actions } from '../composants/Actions.js';
 import { Etat } from '../composants/Etat.js';
 import { Alerte, Note, TableDonnees, useLecture } from '../composants/Lecture.js';
-import { messageErreur, type ClientApi, type TacheAcceptee } from '../donnees/api.js';
+import { ErreurLocale, messageErreur, type ClientApi, type TacheAcceptee } from '../donnees/api.js';
 import { DROIT_APPLICATION, filtreActions, type Peut } from '../donnees/droits-ecrans.js';
 import type { Application, DepotArchive, Organisation } from '../donnees/types-api.js';
 import { t, tSi } from '../messages.js';
@@ -160,10 +160,10 @@ export function PublicationArchive(props: {
         sha256,
         taille: fichier.size,
       });
-      if (d.url === undefined) throw new Error(t('applications.url_absente'));
+      if (d.url === undefined) throw new ErreurLocale(t('applications.url_absente'));
       // Dépôt direct sur le stockage de la plateforme (URL présignée, quarantaine) : la taille et le type sont signés.
       const r = await fetch(d.url, { method: 'PUT', headers: { 'content-type': 'application/zip' }, body: fichier });
-      if (!r.ok) throw new Error(t('applications.depot_refuse', { statut: String(r.status) }));
+      if (!r.ok) throw new ErreurLocale(t('applications.depot_refuse', { statut: String(r.status) }));
       setDepot(d);
       setEtape('depose');
     });

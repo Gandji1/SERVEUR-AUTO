@@ -78,7 +78,7 @@ export async function demarrerConsole(
   const oidc = new VerificateurOidc([{ issuer: ISS, realm: 'plateforme', audience: 'souverain-api' }], Date.now, () =>
     Promise.resolve({ keys: [{ ...ec.publicKey.export({ format: 'jwk' }), kid: 'e1', use: 'sig' }] }),
   );
-  const b = await banc({ config: { oidc, ...(options.config ?? {}) } as never });
+  const b = await banc({ config: { oidc, ...(options.config ?? {}) } });
   const sfx = randomBytes(3).toString('hex');
   const sujets: Record<RoleEssai, string> = {
     super_administrateur: `sa-${sfx}`,
@@ -144,12 +144,21 @@ export async function demarrerConsole(
         const json = (statut: number, c: unknown): void => {
           res.writeHead(statut, { 'content-type': 'application/json' }).end(JSON.stringify(c));
         };
-        if (pannes.expiree && !url.startsWith('/api/v1/connexion'))
-          return json(401, { type: 'about:blank', title: 'Session expirée', status: 401, code: 'UNAUTHENTICATED' });
-        if (pannes.erreur500?.test(url) === true)
-          return json(500, { type: 'about:blank', title: 'Erreur interne', status: 500, code: 'INTERNAL' });
+        if (pannes.expiree && !url.startsWith('/api/v1/connexion')) {
+          json(401, { type: 'about:blank', title: 'Session expirée', status: 401, code: 'UNAUTHENTICATED' });
+          return;
+        }
+        if (pannes.erreur500?.test(url) === true) {
+          json(500, { type: 'about:blank', title: 'Erreur interne', status: 500, code: 'INTERNAL' });
+          return;
+        }
         const double = etat.double?.(methode, url, corps.toString('utf8'));
-        if (double !== undefined) return json(double.statut, double.corps);
+        if (double !== undefined) {
+          if (typeof double.corps === 'string')
+            return void res.writeHead(double.statut, { 'content-type': 'text/csv' }).end(double.corps);
+          json(double.statut, double.corps);
+          return;
+        }
         const entetes: Record<string, string> = {};
         for (const [k, v] of Object.entries(req.headers))
           if (typeof v === 'string' && !['host', 'connection', 'content-length', 'cookie'].includes(k)) entetes[k] = v;

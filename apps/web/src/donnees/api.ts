@@ -160,4 +160,9 @@ export class ClientApi {
 }
 
 /** Message d'une erreur quelconque, sinon le message générique donné. */
-export const messageErreur = (e: unknown, defaut: string): string => (e instanceof Error ? e.message : defaut);
+/** Erreur dont le message est déjà du catalogue français (jamais une trace technique du navigateur). */
+export class ErreurLocale extends Error {}
+
+/** Message affichable : celui du serveur (français, via le catalogue) ou de l'écran ; tout autre échec (réseau…) : `defaut`. */
+export const messageErreur = (e: unknown, defaut: string): string =>
+  e instanceof ErreurApi || e instanceof ErreurLocale ? e.message : defaut;

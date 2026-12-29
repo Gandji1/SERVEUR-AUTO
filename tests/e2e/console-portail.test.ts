@@ -48,7 +48,7 @@ const quarantaine: DepotQuarantaine = {
 };
 const sites: PorteSites = {
   preparer: (s) => {
-    publie.set(s, publie.get(s) ?? new Map());
+    publie.set(s, publie.get(s) ?? new Map<string, Uint8Array>());
     return Promise.resolve();
   },
   deposer: (s, chemin, octets) => {
@@ -274,7 +274,7 @@ describe('A4 — console : Applications et Données par jeton', () => {
     await page.locator('th', { hasText: 'site-a4' }).waitFor({ timeout: 15_000 });
     expect(await page.locator('main').innerText()).toMatch(/4[\s\u202f\u00a0]?242 octets/);
     const [csv] = await Promise.all([page.waitForEvent('download'), page.click('button:text("Exporter en CSV")')]);
-    expect(readFileSync((await csv.path()) ?? '', 'utf8')).toContain('site-a4');
+    expect(readFileSync(await csv.path(), 'utf8')).toContain('site-a4');
     await page.fill('#don-depuis', '2030-01-01');
     await page.fill('#don-jusqua', '2030-01-02');
     await page.click('button:text("Afficher le relevé")');
