@@ -26,7 +26,12 @@ export interface Manifeste {
       readonly volumes?: readonly { readonly name: string; readonly size: string; readonly mountPath: string }[];
     };
     readonly health?: { readonly readiness: string; readonly liveness: string };
-    readonly offline?: { readonly level: 'aucun' | 'L' | 'A' | 'N'; readonly syncSdk?: string };
+    readonly offline?: {
+      readonly level: 'aucun' | 'L' | 'A' | 'N';
+      readonly routes?: readonly string[];
+      readonly quotaMb?: number;
+      readonly syncSdk?: string;
+    };
     readonly [cle: string]: unknown;
   };
 }
