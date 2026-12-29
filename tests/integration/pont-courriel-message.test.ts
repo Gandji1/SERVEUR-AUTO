@@ -44,7 +44,10 @@ describe('E-36 n° 2 — réécriture des en-têtes (SVC-07)', () => {
 
   it('SVC-07 : aucune adresse ni domaine interne dans le message produit, ni dans aucun en-tête', () => {
     const { entetes } = separer(Buffer.from(sortie, 'latin1'));
-    const tout = entetes.map((e) => `${e.nom}:${e.valeur}`).join('\n').toLowerCase();
+    const tout = entetes
+      .map((e) => `${e.nom}:${e.valeur}`)
+      .join('\n')
+      .toLowerCase();
     expect(tout).not.toContain(BOITE);
     expect(tout).not.toContain('societe.interne');
     expect(tout).not.toContain('interne.local');
@@ -53,15 +56,37 @@ describe('E-36 n° 2 — réécriture des en-têtes (SVC-07)', () => {
 
   it('SVC-07 : liste blanche — Received, X-Originating-IP, X-Mailer, User-Agent, Return-Path, Sender, Bcc et DKIM-Signature d’origine disparaissent', () => {
     const noms = separer(Buffer.from(sortie, 'latin1')).entetes.map((e) => e.nom.toLowerCase());
-    for (const interdit of ['received', 'x-originating-ip', 'x-mailer', 'user-agent', 'return-path', 'sender', 'bcc', 'dkim-signature'])
+    for (const interdit of [
+      'received',
+      'x-originating-ip',
+      'x-mailer',
+      'user-agent',
+      'return-path',
+      'sender',
+      'bcc',
+      'dkim-signature',
+    ])
       expect(noms, interdit).not.toContain(interdit);
-    expect(noms).toEqual(expect.arrayContaining(['from', 'to', 'subject', 'date', 'mime-version', 'content-type', 'message-id', 'x-souverain-origin']));
+    expect(noms).toEqual(
+      expect.arrayContaining([
+        'from',
+        'to',
+        'subject',
+        'date',
+        'mime-version',
+        'content-type',
+        'message-id',
+        'x-souverain-origin',
+      ]),
+    );
   });
 
   it('SVC-07 : From devient l’alias (nom d’affichage conservé), nouveau Message-ID, origine souveraine unique dans X-Souverain-Origin', () => {
     const e = separer(Buffer.from(sortie, 'latin1')).entetes;
     expect(e.find((x) => x.nom === 'From')?.valeur).toBe('"Awa Diop" <awa.societe@relais.moa.test>');
-    expect(e.filter((x) => x.nom.toLowerCase() === 'message-id').map((x) => x.valeur)).toEqual(['<id-1@relais.moa.test>']);
+    expect(e.filter((x) => x.nom.toLowerCase() === 'message-id').map((x) => x.valeur)).toEqual([
+      '<id-1@relais.moa.test>',
+    ]);
     const origine = e.filter((x) => x.nom.toLowerCase() === 'x-souverain-origin');
     expect(origine.map((x) => x.valeur)).toEqual(['region=mere; alias=awa.societe']);
   });
@@ -71,7 +96,10 @@ describe('E-36 n° 2 — réécriture des en-têtes (SVC-07)', () => {
   });
 
   it('SVC-07 : un nom d’affichage qui porte une adresse est supprimé (fuite par le nom)', () => {
-    const m = Buffer.from(texte(messageInterne({ de: BOITE, a: ['bob@exemple.test'] })).replace('"Awa Diop"', `"${BOITE}"`), 'latin1');
+    const m = Buffer.from(
+      texte(messageInterne({ de: BOITE, a: ['bob@exemple.test'] })).replace('"Awa Diop"', `"${BOITE}"`),
+      'latin1',
+    );
     const e = separer(reecrireSortant(m, P)).entetes;
     expect(e.find((x) => x.nom === 'From')?.valeur).toBe('<awa.societe@relais.moa.test>');
   });
@@ -80,7 +108,11 @@ describe('E-36 n° 2 — réécriture des en-têtes (SVC-07)', () => {
     const m = messageInterne({
       de: BOITE,
       a: ['bob@exemple.test'],
-      extra: [`Reply-To: ${BOITE}`, 'In-Reply-To: <x@mx.societe.interne>', 'References: <ext1@exemple.test> <x@mx.societe.interne>'],
+      extra: [
+        `Reply-To: ${BOITE}`,
+        'In-Reply-To: <x@mx.societe.interne>',
+        'References: <ext1@exemple.test> <x@mx.societe.interne>',
+      ],
     });
     const e = separer(reecrireSortant(m, P)).entetes;
     expect(e.find((x) => x.nom === 'Reply-To')?.valeur).toBe('awa.societe@relais.moa.test');
@@ -109,7 +141,15 @@ describe('E-36 n° 2 — réécriture des en-têtes (SVC-07)', () => {
 describe('E-36 n° 3 — réponses externes vers la boîte interne', () => {
   it('SVC-07 : l’alias redevient la boîte interne dans To ; X-Souverain-* reçu de l’extérieur est supprimé ; marque « entrant »', () => {
     const brut = Buffer.from(
-      ['From: bob@exemple.test', 'To: awa.societe@relais.moa.test', 'X-Souverain-Origin: usurpé', 'Subject: Re: Bonjour', '', 'ok', ''].join('\r\n'),
+      [
+        'From: bob@exemple.test',
+        'To: awa.societe@relais.moa.test',
+        'X-Souverain-Origin: usurpé',
+        'Subject: Re: Bonjour',
+        '',
+        'ok',
+        '',
+      ].join('\r\n'),
     );
     const e = separer(reecrireEntrant(brut, 'awa.societe@relais.moa.test', BOITE)).entetes;
     expect(e.find((x) => x.nom === 'To')?.valeur).toBe(BOITE);
@@ -125,12 +165,16 @@ function verifierDkim(msg: Buffer, publique: KeyObject): boolean {
   const corps = reste.join('\r\n\r\n');
   const lignes: string[] = [];
   for (const l of (tete as string).split('\r\n')) {
-    if (/^[ \t]/.test(l)) lignes[lignes.length - 1] += `\r\n${l}`;
+    if (/^[ \t]/.test(l)) lignes[lignes.length - 1] = `${lignes[lignes.length - 1] ?? ''}\r\n${l}`;
     else lignes.push(l);
   }
   const canon = (l: string): string => {
     const i = l.indexOf(':');
-    return `${l.slice(0, i).toLowerCase()}:${l.slice(i + 1).replace(/\r\n/g, '').replace(/[ \t]+/g, ' ').trim()}\r\n`;
+    return `${l.slice(0, i).toLowerCase()}:${l
+      .slice(i + 1)
+      .replace(/\r\n/g, '')
+      .replace(/[ \t]+/g, ' ')
+      .trim()}\r\n`;
   };
   const sig = lignes.find((l) => l.toLowerCase().startsWith('dkim-signature:'));
   if (sig === undefined) return false;
@@ -143,11 +187,11 @@ function verifierDkim(msg: Buffer, publique: KeyObject): boolean {
       .filter((p) => p !== '')
       .map((p) => [p.slice(0, p.indexOf('=')).trim(), p.slice(p.indexOf('=') + 1).replace(/\s+/g, '')]),
   ) as Record<string, string>;
-  const cb = corps
-    .split('\r\n')
-    .map((l) => l.replace(/[ \t]+/g, ' ').replace(/ $/, ''));
+  const cb = corps.split('\r\n').map((l) => l.replace(/[ \t]+/g, ' ').replace(/ $/, ''));
   while (cb.length > 0 && cb[cb.length - 1] === '') cb.pop();
-  const bh = createHash('sha256').update(cb.length === 0 ? '' : `${cb.join('\r\n')}\r\n`, 'latin1').digest('base64');
+  const bh = createHash('sha256')
+    .update(cb.length === 0 ? '' : `${cb.join('\r\n')}\r\n`, 'latin1')
+    .digest('base64');
   if (bh !== tags['bh']) return false;
   const dispo = lignes.filter((l) => !l.toLowerCase().startsWith('dkim-signature:'));
   let donnees = '';
@@ -157,13 +201,20 @@ function verifierDkim(msg: Buffer, publique: KeyObject): boolean {
     donnees += canon(dispo.splice(i, 1)[0] as string);
   }
   donnees += canon(sig.replace(/b=[^;]*$/, 'b=')).slice(0, -2);
-  return createVerify('RSA-SHA256').update(donnees, 'latin1').verify(publique, tags['b'] as string, 'base64');
+  return createVerify('RSA-SHA256')
+    .update(donnees, 'latin1')
+    .verify(publique, tags['b'] as string, 'base64');
 }
 
 describe('E-36 n° 1 — DKIM (clé fournie à l’exécution)', () => {
   const k = cleDkimEphemere();
   const reecrit = reecrireSortant(messageInterne({ de: BOITE, a: ['bob@exemple.test'] }), P);
-  const p = { domaine: 'relais.moa.test', selecteur: 'sel1', cle: k.privee, maintenant: new Date('2026-12-28T10:00:00Z') };
+  const p = {
+    domaine: 'relais.moa.test',
+    selecteur: 'sel1',
+    cle: k.privee,
+    maintenant: new Date('2026-12-28T10:00:00Z'),
+  };
 
   it('SVC-07 : le message signé se vérifie avec la clé publique DÉDUITE de l’enregistrement DNS généré', () => {
     const signe = signerDkim(reecrit, p);
@@ -180,8 +231,12 @@ describe('E-36 n° 1 — DKIM (clé fournie à l’exécution)', () => {
 
   it('SVC-07 : un octet du corps ou d’un en-tête signé changé après coup, la vérification échoue', () => {
     const signe = signerDkim(reecrit, p);
-    expect(verifierDkim(Buffer.from(texte(signe).replace('Corps du message', 'Corps modifié'), 'latin1'), k.publique)).toBe(false);
-    expect(verifierDkim(Buffer.from(texte(signe).replace('Subject: Bonjour', 'Subject: Autre'), 'latin1'), k.publique)).toBe(false);
+    expect(
+      verifierDkim(Buffer.from(texte(signe).replace('Corps du message', 'Corps modifié'), 'latin1'), k.publique),
+    ).toBe(false);
+    expect(
+      verifierDkim(Buffer.from(texte(signe).replace('Subject: Bonjour', 'Subject: Autre'), 'latin1'), k.publique),
+    ).toBe(false);
   });
 
   it('SVC-07 : une clé RSA de moins de 2048 bits ne signe pas (CLE_DKIM_INVALIDE)', () => {
@@ -197,7 +252,12 @@ const createPublicKeyDepuisSpki = (b64: string): KeyObject =>
 describe('E-36 n° 1 — enregistrements DNS générés à partir de la configuration', () => {
   const k = cleDkimEphemere();
   const dns = enregistrementsDns(
-    { domaineRelais: 'relais.moa.test', hoteRelais: 'mx.moa.test', selecteurDkim: 'sel1', rapportsDmarc: 'dmarc@relais.moa.test' },
+    {
+      domaineRelais: 'relais.moa.test',
+      hoteRelais: 'mx.moa.test',
+      selecteurDkim: 'sel1',
+      rapportsDmarc: 'dmarc@relais.moa.test',
+    },
     k.privee,
   );
 
@@ -245,7 +305,14 @@ describe('D33 — configuration du MOA : aucune valeur par défaut, mal formée 
     proxy: 'proxy-sortie.souverain-sortie:3200',
   };
   it('D33 : vide ou absente, tous les éléments sont nommés manquants', () => {
-    expect(elementsManquants(undefined)).toEqual(['domaineRelais', 'machineRelais', 'relaisMedia', 'dkimSelecteur', 'dkimCle', 'proxy']);
+    expect(elementsManquants(undefined)).toEqual([
+      'domaineRelais',
+      'machineRelais',
+      'relaisMedia',
+      'dkimSelecteur',
+      'dkimCle',
+      'proxy',
+    ]);
     expect(elementsManquants({})).toEqual(elementsManquants(undefined));
   });
   it('D33 : complète, rien ne manque ; chaque élément retiré ou invalide est nommé', () => {
@@ -269,7 +336,9 @@ describe('ENG-10 — aucune clé ni secret dans le code du pont', () => {
       'apps/api/src/infra/pont-courriel-env.ts',
       'apps/api/src/infra/pont-courriel-smtp.ts',
       'apps/api/src/outils/pont-courriel.ts',
-      ...readdirSync(join(R, 'apps/api/migrations')).filter((f) => /^011[0-3]_/.test(f)).map((f) => `apps/api/migrations/${f}`),
+      ...readdirSync(join(R, 'apps/api/migrations'))
+        .filter((f) => /^011[0-3]_/.test(f))
+        .map((f) => `apps/api/migrations/${f}`),
     ];
     for (const f of fichiers) {
       const t = readFileSync(join(R, f), 'utf8');

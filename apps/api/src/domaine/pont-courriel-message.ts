@@ -158,11 +158,7 @@ const dateRfc5322 = (d: Date): string => {
 function nomAffichage(from: string): string | undefined {
   const i = from.indexOf('<');
   if (i < 1) return undefined;
-  const brut = from
-    .slice(0, i)
-    .trim()
-    .replace(/^"|"$/g, '')
-    .trim();
+  const brut = from.slice(0, i).trim().replace(/^"|"$/g, '').trim();
   if (brut === '' || brut.includes('@')) return undefined;
   return brut;
 }

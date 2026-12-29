@@ -117,7 +117,11 @@ async function tunnel(o: OptionsRelaisSmtp, delaiMs: number): Promise<net.Socket
 }
 
 const classe = (r: Reponse): IssueRelais | undefined =>
-  r.code >= 500 ? { issue: 'REFUSE', code: String(r.code) } : r.code >= 400 ? { issue: 'TEMPORAIRE', code: String(r.code) } : undefined;
+  r.code >= 500
+    ? { issue: 'REFUSE', code: String(r.code) }
+    : r.code >= 400
+      ? { issue: 'TEMPORAIRE', code: String(r.code) }
+      : undefined;
 
 export function relaisSmtp(o: OptionsRelaisSmtp): PorteRelais {
   const delaiMs = o.delaiMs ?? 30_000;
@@ -125,7 +129,8 @@ export function relaisSmtp(o: OptionsRelaisSmtp): PorteRelais {
     async envoyer(m) {
       let socket = await tunnel(o, delaiMs);
       try {
-        if (o.tls === 'implicite') socket = tls.connect({ socket, servername: o.hote, ...(o.ca !== undefined ? { ca: o.ca } : {}) });
+        if (o.tls === 'implicite')
+          socket = tls.connect({ socket, servername: o.hote, ...(o.ca !== undefined ? { ca: o.ca } : {}) });
         let d = new Dialogue(socket, delaiMs);
         const banniere = await d.reponse();
         if (banniere.code !== 220) return classe(banniere) ?? { issue: 'TEMPORAIRE', code: String(banniere.code) };
@@ -152,7 +157,8 @@ export function relaisSmtp(o: OptionsRelaisSmtp): PorteRelais {
         let refus: IssueRelais | undefined;
         for (const a of m.a) {
           const r = await d.commande(`RCPT TO:<${a}>`);
-          if (r.code !== 250 && r.code !== 251) refus = refus?.issue === 'REFUSE' ? refus : (classe(r) ?? { issue: 'TEMPORAIRE', code: String(r.code) });
+          if (r.code !== 250 && r.code !== 251)
+            refus = refus?.issue === 'REFUSE' ? refus : (classe(r) ?? { issue: 'TEMPORAIRE', code: String(r.code) });
         }
         if (refus !== undefined) {
           await d.commande('RSET').catch(() => undefined);

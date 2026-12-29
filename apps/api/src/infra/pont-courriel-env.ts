@@ -40,7 +40,7 @@ export function pontDeLEnvironnement(env: Env): ConfigurationPont {
   poser('dkimCle', 'SOUVERAIN_PONT_DKIM_CLE');
   poser('proxy', 'SOUVERAIN_PONT_PROXY');
   poser('dmarcRapports', 'SOUVERAIN_PONT_DMARC_RAPPORTS');
-  return { ...c, ...(pol !== undefined ? { dmarcPolitique: pol } : {}) } as ConfigurationPont;
+  return { ...c, ...(pol !== undefined ? { dmarcPolitique: pol } : {}) };
 }
 
 /** Réglages de transport du relais SMTP (facultatifs, jamais de secret dans la valeur de l'environnement). */

@@ -60,7 +60,11 @@ const identifiant = (id: string, code: string): string => {
 
 /** Code, statut et message HTTP de chaque motif de refus du pont. */
 const REFUS: Readonly<Record<MotifPont, readonly [string, number, string]>> = {
-  CONFIG_ABSENTE: ['BRIDGE_MODALITIES_MISSING', 409, 'D33, E-36 : configuration du MOA incomplète ; le pont reste fermé'],
+  CONFIG_ABSENTE: [
+    'BRIDGE_MODALITIES_MISSING',
+    409,
+    'D33, E-36 : configuration du MOA incomplète ; le pont reste fermé',
+  ],
   SERVICE_INACTIF: ['BRIDGE_LOCKED', 409, 'D33 : le service bridge n’est pas actif dans la région'],
   ARRET_URGENCE: ['BRIDGE_STOPPED', 409, 'arrêt immédiat en vigueur pour la région'],
   ARRET_ORGANISATION: ['BRIDGE_STOPPED', 409, 'arrêt immédiat en vigueur pour l’organisation'],
@@ -146,7 +150,10 @@ export function creerControleurPontCourriel(o: OptionsPontCourriel): new (config
 
     private async contexte(): Promise<ContextePont> {
       const r = await this.config.pool.query<{ region: string }>('SELECT region_locale() AS region');
-      return { region: r.rows[0]?.region ?? '', config: pontDeLEnvironnement((o.environnement ?? (() => process.env))()) };
+      return {
+        region: r.rows[0]?.region ?? '',
+        config: pontDeLEnvironnement((o.environnement ?? (() => process.env))()),
+      };
     }
 
     @Get()

@@ -112,9 +112,10 @@ export async function motifFermetureOrganisation(
     [ctx.region, organisationId],
   );
   if (a.rowCount === 1) return 'ARRET_ORGANISATION';
-  const o = await q.query<{ actif: boolean }>('SELECT actif FROM pont_courriel_organisations WHERE organisation_id = $1', [
-    organisationId,
-  ]);
+  const o = await q.query<{ actif: boolean }>(
+    'SELECT actif FROM pont_courriel_organisations WHERE organisation_id = $1',
+    [organisationId],
+  );
   return o.rows[0]?.actif === true ? null : 'ORGANISATION_INACTIVE';
 }
 
@@ -210,7 +211,12 @@ export async function associerAlias(
   );
   if (deja.rows.length > 0) {
     const l = deja.rows[0];
-    if (deja.rows.length === 1 && l !== undefined && l.boite_interne === boite && l.organisation_id === p.organisationId)
+    if (
+      deja.rows.length === 1 &&
+      l !== undefined &&
+      l.boite_interne === boite &&
+      l.organisation_id === p.organisationId
+    )
       return { alias: enAlias(l), cree: false };
     throw new ErreurMetier('ALIAS_CONFLICT', 409, 'alias ou boîte déjà associés');
   }
@@ -664,7 +670,8 @@ export async function arreter(
   ctx: ContextePont,
   p: { readonly organisationId?: string; readonly motif: string },
 ): Promise<{ arret: ArretPont; annules: number }> {
-  if (p.motif.trim().length < 10) throw new ErreurMetier('VALIDATION_FAILED', 400, 'motif écrit de 10 caractères au moins');
+  if (p.motif.trim().length < 10)
+    throw new ErreurMetier('VALIDATION_FAILED', 400, 'motif écrit de 10 caractères au moins');
   const org = p.organisationId ?? null;
   const ex = await c.query<{ id: string; motif: string; decide_le: Date }>(
     `SELECT id, motif, decide_le FROM pont_courriel_arrets
@@ -689,7 +696,13 @@ export async function arreter(
   if (arret === undefined) throw new Error('arrêt non écrit');
   let annules = 0;
   if (org !== null) {
-    const a = await c.query<{ id: string; message_id: string; destinataires: string[]; octets: number; alias_local: string }>(
+    const a = await c.query<{
+      id: string;
+      message_id: string;
+      destinataires: string[];
+      octets: number;
+      alias_local: string;
+    }>(
       `UPDATE pont_sortants s SET etat = 'ANNULE', message = NULL, bail_jusqua = NULL, dernier_motif = 'ABUS', maj_le = now()
          FROM pont_alias al
         WHERE s.alias_id = al.id AND s.organisation_id = $1 AND s.region = $2 AND s.etat IN ('EN_ATTENTE', 'EN_COURS')

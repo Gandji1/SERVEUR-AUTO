@@ -161,7 +161,7 @@ describe('D33 — le pont ÉCHOUE FERMÉ (SVC-07, SVC-13)', () => {
     const p = await preparer();
     for (const k of Object.keys(config) as (keyof ConfigurationPont)[]) {
       const reste: ConfigurationPont = { ...config };
-      delete (reste as Record<string, unknown>)[k];
+      Reflect.deleteProperty(reste, k);
       const r = await depot(p, { ctx: { region, config: reste, serviceActif: () => Promise.resolve(true) } });
       expect(r, k).toMatchObject({ issue: 'REFUSE', motif: 'CONFIG_ABSENTE' });
     }

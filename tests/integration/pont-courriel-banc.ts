@@ -33,15 +33,30 @@ export function certificatEphemere(): { cle: string; certificat: string; nettoye
   execFileSync(
     'openssl',
     [
-      'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=relais.moa.test',
-      '-addext', 'subjectAltName=DNS:relais.moa.test', '-keyout', join(d, 'k.pem'), '-out', join(d, 'c.pem'),
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-days',
+      '1',
+      '-subj',
+      '/CN=relais.moa.test',
+      '-addext',
+      'subjectAltName=DNS:relais.moa.test',
+      '-keyout',
+      join(d, 'k.pem'),
+      '-out',
+      join(d, 'c.pem'),
     ],
     { stdio: 'ignore' },
   );
   return {
     cle: readFileSync(join(d, 'k.pem'), 'utf8'),
     certificat: readFileSync(join(d, 'c.pem'), 'utf8'),
-    nettoyer: () => rmSync(d, { recursive: true, force: true }),
+    nettoyer: () => {
+      rmSync(d, { recursive: true, force: true });
+    },
   };
 }
 
@@ -73,14 +88,17 @@ export async function fauxRelais(o: { starttls?: boolean } = {}): Promise<FauxRe
         return;
       }
       const u = l.toUpperCase();
-      if (u.startsWith('EHLO')) dire(securise ? '250-relais.moa.test\r\n250 8BITMIME' : '250-relais.moa.test\r\n250-STARTTLS\r\n250 8BITMIME');
+      if (u.startsWith('EHLO'))
+        dire(securise ? '250-relais.moa.test\r\n250 8BITMIME' : '250-relais.moa.test\r\n250-STARTTLS\r\n250 8BITMIME');
       else if (u === 'STARTTLS') {
         dire('220 prêt');
         s.removeAllListeners('data');
         const t = new tls.TLSSocket(s, { isServer: true, key: cert.cle, cert: cert.certificat });
         s = t;
         securise = true;
-        t.on('data', (d: Buffer) => suite(d));
+        t.on('data', (d: Buffer) => {
+          suite(d);
+        });
       } else if (u.startsWith('MAIL FROM:')) {
         const c = forcer['mail'] ?? 250;
         de = l.slice(10).replace(/[<>]/g, '');
@@ -108,7 +126,9 @@ export async function fauxRelais(o: { starttls?: boolean } = {}): Promise<FauxRe
         traiter(l);
       }
     };
-    brut.on('data', (d: Buffer) => suite(d));
+    brut.on('data', (d: Buffer) => {
+      suite(d);
+    });
     brut.on('error', () => undefined);
     dire('220 relais.moa.test prêt');
   });
@@ -178,7 +198,9 @@ export async function fauxProxy(autorisees: Record<string, number>): Promise<Fau
     fermer: () =>
       new Promise<void>((ok) => {
         for (const s of sockets) s.destroy();
-        serveur.close(() => ok());
+        serveur.close(() => {
+          ok();
+        });
       }),
   };
 }
@@ -194,7 +216,12 @@ export function fichierCle(cle: KeyObject): { chemin: string; nettoyer: () => vo
   const d = mkdtempSync(join(tmpdir(), 'pont-dkim-'));
   const chemin = join(d, 'dkim.pem');
   writeFileSync(chemin, cle.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
-  return { chemin, nettoyer: () => rmSync(d, { recursive: true, force: true }) };
+  return {
+    chemin,
+    nettoyer: () => {
+      rmSync(d, { recursive: true, force: true });
+    },
+  };
 }
 
 /** Message interne typique, chargé d'en-têtes qui trahissent l'interne. */
