@@ -72,6 +72,8 @@ Documents utiles : `infra/grappe/inscription-noeuds.md`, `infra/grappe/rotation-
 
 ## 4. Prochaines actions, dans l'ordre
 
+Mise en service pilote (brouillon, non validé par le MOA) : `docs/exploitation/mise-en-service-pilote.md`.
+
 1. **CLU-18** (en cours, rien de commité) : images déjà tirées sur l'hôte
    (`ghcr.io/cloudnative-pg/cloudnative-pg:1.30.2`, `ghcr.io/cloudnative-pg/postgresql:18.6`, empreintes dans
    `versions.lock`). Les nœuds k3d ne tirent rien : importe les images par `ctr` comme la fonction `importer()`
