@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Le dépôt d'une archive de site va, par URL présignée, vers le stockage de la plateforme (quarantaine) : connect-src
+         admet https ; le mandataire inverse le réduit à l'origine du stockage (docs/exploitation/console.md). -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; connect-src 'self' https:; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    />
+    <title>SouverainNet — Portail</title>
+  </head>
+  <body>
+    <div id="racine"></div>
+    <script type="module" src="./src/portail/main.tsx"></script>
+  </body>
+</html>

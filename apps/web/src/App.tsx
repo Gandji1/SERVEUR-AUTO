@@ -3,7 +3,19 @@ import { MACHINES } from '../../../contracts/src/machines.js';
 import { APPLICATIONS, DEMONSTRATION, DOMAINES, NOEUDS } from './donnees/apercu.js';
 import { SourceApi } from './donnees/source-api.js';
 import { SourceDemonstration, type CapaciteRegionVue, type Source } from './donnees/source.js';
+import { ClientApi } from './donnees/api.js';
+import { PorteJeton, type AccesLocataire } from './composants/PorteJeton.js';
+import { Applications } from './ecrans/Applications.js';
+import { Autonomie } from './ecrans/Autonomie.js';
 import { Clients } from './ecrans/Clients.js';
+import { Donnees } from './ecrans/Donnees.js';
+import { Domaines } from './ecrans/Domaines.js';
+import { Facturation } from './ecrans/Facturation.js';
+import { Infrastructure } from './ecrans/Infrastructure.js';
+import { AccesClients, SupportAbus } from './ecrans/Perimetre.js';
+import { Sauvegardes } from './ecrans/Sauvegardes.js';
+import { Securite } from './ecrans/Securite.js';
+import { Services } from './ecrans/Services.js';
 import { Extensions } from './ecrans/Extensions.js';
 import { useTempsReel } from './donnees/temps-reel.js';
 import { Liste } from './ecrans/Liste.js';
@@ -25,9 +37,20 @@ const ECRANS: readonly { readonly id: string; readonly cle: Cle }[] = [
   { id: 'extensions', cle: 'nav.extensions' },
   { id: 'applications', cle: 'nav.applications' },
   { id: 'domaines', cle: 'nav.domaines' },
+  { id: 'donnees', cle: 'nav.donnees' },
+  { id: 'sauvegardes', cle: 'nav.sauvegardes' },
   { id: 'infrastructure', cle: 'nav.infrastructure' },
+  { id: 'securite', cle: 'nav.securite' },
+  { id: 'acces', cle: 'nav.acces' },
+  { id: 'services', cle: 'nav.services' },
+  { id: 'facturation', cle: 'nav.facturation' },
+  { id: 'support', cle: 'nav.support' },
+  { id: 'autonomie', cle: 'nav.autonomie' },
   { id: 'sessions', cle: 'nav.sessions' },
 ];
+
+/** Écrans qui lisent le plan de contrôle : absents de la démonstration (aucune donnée inventée pour eux). */
+const ECRANS_API = ['donnees', 'sauvegardes', 'securite', 'acces', 'services', 'facturation', 'support', 'autonomie'];
 
 function ecranCourant(): string {
   const h = window.location.hash.replace(/^#\/?/, '');
@@ -37,6 +60,8 @@ function ecranCourant(): string {
 // T1-10 : le panneau parle au plan de contrôle. La démonstration n'existe que dans une construction explicite
 // (« vite build --mode demonstration ») : vite.config.ts refuse de l'inclure dans une construction de production.
 const source: Source = DEMONSTRATION ? new SourceDemonstration() : new SourceApi();
+// A4 : les écrans branchés sur l'API réelle (hors démonstration, qui n'invente aucune donnée pour eux).
+const api = new ClientApi();
 
 export function App(): ReactElement {
   const [ecran, setEcran] = useState(ecranCourant);
@@ -50,6 +75,8 @@ export function App(): ReactElement {
       ? undefined
       : `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/api/v1/events`,
   );
+  // Jeton d'API de locataire (portail), tenu en mémoire de la page seulement.
+  const [acces, setAcces] = useState<AccesLocataire | undefined>();
   const [nbClients, setNbClients] = useState<number | undefined>();
   const [montantes, setMontantes] = useState<CapaciteRegionVue[] | undefined>();
   useEffect(() => {
@@ -161,46 +188,89 @@ export function App(): ReactElement {
         {ecran === 'clients' ? <Clients source={source} surJournal={noter} {...(peut ? { peut } : {})} /> : null}
         {ecran === 'extensions' ? <Extensions source={source} surJournal={noter} {...(peut ? { peut } : {})} /> : null}
         {ecran === 'sessions' ? <Sessions source={source} surJournal={noter} /> : null}
-        {ecran === 'applications' ? (
-          <Liste
-            titre="nav.applications"
-            machine={MACHINES.application}
-            lignes={APPLICATIONS}
-            colonnes={[
-              { titre: 'colonne.client', valeur: (a) => a.client },
-              { titre: 'colonne.classe', valeur: (a) => a.classe },
-              { titre: 'colonne.region', valeur: (a) => a.region },
-            ]}
-            surJournal={noter}
-          />
-        ) : null}
-        {ecran === 'domaines' ? (
-          <Liste
-            titre="nav.domaines"
-            machine={MACHINES.nom}
-            lignes={DOMAINES}
-            colonnes={[
-              { titre: 'colonne.client', valeur: (d) => d.client },
-              { titre: 'colonne.echeance', valeur: (d) => d.echeance },
-            ]}
-            surJournal={noter}
-          />
-        ) : null}
-        {ecran === 'infrastructure' ? (
-          <Liste
-            titre="nav.infrastructure"
-            machine={MACHINES.noeud}
-            lignes={NOEUDS}
-            colonnes={[
-              { titre: 'colonne.roles', valeur: (n) => n.roles },
-              {
-                titre: 'colonne.memoire',
-                valeur: (n) => t('unite.go_sur', { utilise: String(n.memoireUtiliseeGo), total: String(n.memoireGo) }),
-              },
-            ]}
-            surJournal={noter}
-          />
-        ) : null}
+        {DEMONSTRATION ? (
+          <>
+            {ecran === 'applications' ? (
+              <Liste
+                titre="nav.applications"
+                machine={MACHINES.application}
+                lignes={APPLICATIONS}
+                colonnes={[
+                  { titre: 'colonne.client', valeur: (a) => a.client },
+                  { titre: 'colonne.classe', valeur: (a) => a.classe },
+                  { titre: 'colonne.region', valeur: (a) => a.region },
+                ]}
+                surJournal={noter}
+              />
+            ) : null}
+            {ecran === 'domaines' ? (
+              <Liste
+                titre="nav.domaines"
+                machine={MACHINES.nom}
+                lignes={DOMAINES}
+                colonnes={[
+                  { titre: 'colonne.client', valeur: (d) => d.client },
+                  { titre: 'colonne.echeance', valeur: (d) => d.echeance },
+                ]}
+                surJournal={noter}
+              />
+            ) : null}
+            {ecran === 'infrastructure' ? (
+              <Liste
+                titre="nav.infrastructure"
+                machine={MACHINES.noeud}
+                lignes={NOEUDS}
+                colonnes={[
+                  { titre: 'colonne.roles', valeur: (n) => n.roles },
+                  {
+                    titre: 'colonne.memoire',
+                    valeur: (n) =>
+                      t('unite.go_sur', { utilise: String(n.memoireUtiliseeGo), total: String(n.memoireGo) }),
+                  },
+                ]}
+                surJournal={noter}
+              />
+            ) : null}
+            {ECRANS_API.includes(ecran) ? (
+              <>
+                <h1>{t(ECRANS.find((e) => e.id === ecran)?.cle ?? 'nav.tableau')}</h1>
+                <p className="discret" role="note">
+                  {t('commun.indisponible_demonstration')}
+                </p>
+              </>
+            ) : null}
+          </>
+        ) : (
+          <>
+            {ecran === 'applications' ? (
+              <PorteJeton
+                acces={acces}
+                surAcces={setAcces}
+                titre={<h1>{t('nav.applications')}</h1>}
+                enfants={(a) => (
+                  <Applications api={a.api} organisation={a.organisation} surJournal={noter} publication={false} />
+                )}
+              />
+            ) : null}
+            {ecran === 'donnees' ? (
+              <PorteJeton
+                acces={acces}
+                surAcces={setAcces}
+                titre={<h1>{t('nav.donnees')}</h1>}
+                enfants={(a) => <Donnees api={a.api} organisation={a.organisation} />}
+              />
+            ) : null}
+            {ecran === 'domaines' ? <Domaines api={api} surJournal={noter} /> : null}
+            {ecran === 'sauvegardes' ? <Sauvegardes api={api} surJournal={noter} /> : null}
+            {ecran === 'infrastructure' ? <Infrastructure api={api} surJournal={noter} /> : null}
+            {ecran === 'securite' ? <Securite api={api} surJournal={noter} /> : null}
+            {ecran === 'acces' ? <AccesClients /> : null}
+            {ecran === 'services' ? <Services api={api} surJournal={noter} /> : null}
+            {ecran === 'facturation' ? <Facturation api={api} surJournal={noter} /> : null}
+            {ecran === 'support' ? <SupportAbus api={api} /> : null}
+            {ecran === 'autonomie' ? <Autonomie api={api} surJournal={noter} /> : null}
+          </>
+        )}
       </main>
     </>
   );
