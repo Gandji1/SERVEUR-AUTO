@@ -59,6 +59,9 @@ describe('ADM-07 — accessibilité de chaque écran', () => {
       ]).toEqual([e, false]);
     }
     expect(await page.getAttribute('html', 'lang')).toBe('fr');
+    // Les liens « Clients » et « Extensions » restent uniques par nom : tests/e2e/panneau-api.test.ts les désigne ainsi.
+    expect(await page.getByRole('link', { name: 'Clients' }).count()).toBe(1);
+    expect(await page.getByRole('link', { name: 'Extensions' }).count()).toBe(1);
     expect(c.externes).toEqual([]);
     await page.context().close();
   }, 240_000);

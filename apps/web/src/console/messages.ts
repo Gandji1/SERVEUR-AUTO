@@ -3,7 +3,7 @@ export const frConsole = {
   'nav.donnees': 'Données',
   'nav.sauvegardes': 'Sauvegardes',
   'nav.securite': 'Sécurité et audit',
-  'nav.acces': 'Clients d’accès',
+  'nav.acces': 'Logiciels d’accès',
   'nav.services': 'Services de l’écosystème',
   'nav.facturation': 'Facturation',
   'nav.support': 'Support et abus',
@@ -269,7 +269,7 @@ export const frConsole = {
   'condition.revue_24h': 'revue sous 24 h',
   'condition.hors_super_admin': 'hors actions des super-administrateurs',
   'acces_clients.non_livre':
-    'Versions publiées, canaux et révocation des clients d’accès n’ont aucune route dans le contrat (/client-releases, /bootstrap) : non livrés. Aucune donnée n’est inventée ici.',
+    'Clients d’accès (TDR §11.2) : versions publiées, canaux et révocation des clients d’accès n’ont aucune route dans le contrat (/client-releases, /bootstrap) : non livrés. Aucune donnée n’est inventée ici.',
   'services.non_livre':
     'Les quotas de SMS et d’appels n’ont pas de route : non livrés. Un service s’active seulement après la réussite de ses essais dans la région.',
   'services.liste': 'Services transverses',

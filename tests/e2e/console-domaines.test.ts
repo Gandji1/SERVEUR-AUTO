@@ -113,12 +113,12 @@ describe('A4 — écran Domaines sur l’API réelle', () => {
     await page.context().close();
   }, 60_000);
 
-  it('ADM-07 : Support et abus et Clients d’accès disent ce qui n’est pas livré, sans donnée inventée', async () => {
+  it('ADM-07 : Support et abus et Logiciels d’accès (clients d’accès du TDR) disent ce qui n’est pas livré, sans donnée inventée', async () => {
     const page = await c.ouvrir('support', '#/support');
     await page.waitForSelector('h1:text("Support et abus")');
     expect(await page.locator('main').innerText()).toContain('non livrés');
     await page.goto(`${c.origine}/#/acces`);
-    await page.waitForSelector('h1:text("Clients d’accès")');
+    await page.waitForSelector('h1:text("Logiciels d’accès")');
     expect(await page.locator('main').innerText()).toContain('non livrés');
     expect(c.externes).toEqual([]);
     await page.context().close();
