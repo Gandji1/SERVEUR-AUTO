@@ -10,7 +10,7 @@ k3s_version() { version_figee k3s; }
 # Binaire publié, vérifié par la somme de la publication (sha256sum-amd64.txt, versions.lock) ET, si le MOA l'a
 # relevée, par la somme déclarée dans l'inventaire.
 k3s_binaire() {
-  local v enc base tmp attendue reel
+  local v enc base tmp attendue reel annonce
   v=$(k3s_version)
   enc=${v//+/%2B}
   base=${INV_SOURCES_BINAIRES:-https://github.com/k3s-io/k3s/releases/download}
@@ -43,6 +43,11 @@ k3s_binaire() {
   fi
   local l
   for l in kubectl crictl ctr; do ln -sf k3s "$(chemin /usr/local/bin/$l)"; done
+  # Le binaire installé annonce bien la version figée (un binaire d'essai factice n'a pas de version : seulement en arborescence d'essai).
+  if [ -z "$RACINE" ]; then
+    annonce=$("$(chemin /usr/local/bin/k3s)" --version 2>/dev/null || true)
+    [[ "$annonce" == *"$v"* ]] || die "$E_VERSION" "le binaire k3s installé n'annonce pas la version figée $v"
+  fi
 }
 
 k3s_registres() {

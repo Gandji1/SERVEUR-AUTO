@@ -1,0 +1,53 @@
+SIMULER mode simulation : rien n'est modifié, aucun réseau n'est utilisé
+INFO machine poly-2 · rôles : serveur-controle dns passerelle · région mere · domaine exemple.invalid
+INFO == rôle serveur-controle ==
+ETAPE serveur-controle/binaire
+SIMULER récupérerait https://github.com/k3s-io/k3s/releases/download/v1.36.6%2Bk3s1/k3s et sha256sum-amd64.txt, vérifierait la somme (publication), installerait /usr/local/bin/k3s (v1.36.6+k3s1)
+ETAPE serveur-controle/registres
+SIMULER écrirait /etc/rancher/k3s/registries.yaml (mode 0600)
+ETAPE serveur-controle/configuration
+SIMULER écrirait /etc/rancher/k3s/config.yaml (mode 0600)
+ETAPE serveur-controle/jeton
+ALERTE fichier à fournir par le MOA dans /etc/souverain/secrets : k3s-token (jeton de grappe du premier serveur poly-1, copié par le MOA)
+SIMULER installerait /etc/rancher/k3s/token depuis /etc/souverain/secrets/k3s-token
+ETAPE serveur-controle/unite
+SIMULER écrirait /etc/systemd/system/k3s.service (mode 0644)
+ETAPE serveur-controle/keepalived
+SIMULER installerait le paquet keepalived=1:2.3.4-1
+SIMULER écrirait /etc/keepalived/keepalived.conf (mode 0644)
+SIMULER activerait et démarrerait keepalived
+ETAPE serveur-controle/demarrage
+SIMULER activerait et démarrerait k3s
+SIMULER attendrait : API Kubernetes de poly-2 (jusqu'à 300s)
+ETAPE serveur-controle/admission
+INFO politique d'admission : appliquée depuis le premier serveur (poly-1)
+INFO == rôle dns ==
+ETAPE dns/images_tirees
+SIMULER tirerait l'image registre.site.souverain.internal:5000/powerdns/pdns-auth-51@sha256:a8e7fafd960caec0253d63cb0bac5ee0620d5e8ea34e942b023240f19fcdc556 depuis le registre du MOA
+SIMULER tirerait l'image registre.site.souverain.internal:5000/powerdns/dnsdist-20@sha256:f77615179b015637b8736d550343c99235c01539ac60dcfa4a6e02f4ffc46d05 depuis le registre du MOA
+ETAPE dns/secrets
+ALERTE fichier à fournir par le MOA dans /etc/souverain/secrets : cle-api-dns (clé d'API PowerDNS du primaire, copiée par le MOA)
+ETAPE dns/configuration
+SIMULER écrirait /etc/souverain/dns/pdns.conf (mode 0600)
+SIMULER créerait le dossier /var/lib/souverain/pdns (mode 0700)
+ETAPE dns/unite-pdns
+SIMULER écrirait /etc/systemd/system/souverain-pdns.service (mode 0644)
+SIMULER activerait et démarrerait souverain-pdns
+ETAPE dns/certificat
+SIMULER générerait un certificat PROVISOIRE auto-signé (30 jours) pour le frontal si absent ou proche de l'échéance (à remplacer par celui de la PKI)
+ETAPE dns/configuration-frontal
+SIMULER calculerait la configuration dnsdist avec apps/api/dist/outils/dnsdist-conf.js (ou utiliserait dnsdist.conf fourni par le MOA) → /etc/souverain/dns/dnsdist.conf
+ETAPE dns/unite-frontal
+SIMULER écrirait /etc/systemd/system/souverain-dnsdist.service (mode 0644)
+SIMULER activerait et démarrerait souverain-dnsdist
+INFO == rôle passerelle ==
+ALERTE empreinte d'exemple pour registre.site.souverain.internal:5000/souverainnet/passerelle : à remplacer par celle de l'image déposée et signée (chaîne T2-06)
+ETAPE passerelle/image
+SIMULER tirerait l'image registre.site.souverain.internal:5000/souverainnet/passerelle@sha256:0000000000000000000000000000000000000000000000000000000000000000 depuis le registre du MOA
+ETAPE passerelle/dossiers
+SIMULER créerait le dossier /var/lib/souverain/passerelle (mode 0700)
+SIMULER créerait le dossier /var/log/souverain/passerelle (mode 0750)
+ETAPE passerelle/unite
+SIMULER écrirait /etc/systemd/system/souverain-passerelle.service (mode 0644)
+SIMULER activerait et démarrerait souverain-passerelle
+INFO terminé : rôles serveur-controle dns passerelle. Étape suivante : verifier-installation.sh --inventaire infra/installation/inventaire.exemple.yaml

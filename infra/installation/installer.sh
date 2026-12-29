@@ -11,6 +11,7 @@
 #                   6 machine refusée par preflight.sh · 7 source non autorisée · 8 prérequis manquant · 1 autre.
 # Aucun secret dans le dépôt ni dans l'inventaire : ceux de la machine sont tirés sur place, les autres sont déposés
 # par le MOA dans /etc/souverain/secrets (voir docs/exploitation/installation.md).
+# shellcheck disable=SC2153
 set -euo pipefail
 INSTALL_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export INSTALL_DIR

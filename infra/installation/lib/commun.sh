@@ -162,7 +162,7 @@ recuperer() {
   fi
   url_autorisee "$url"
   command -v curl >/dev/null || die "$E_PREREQUIS" "curl absent"
-  curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 600 -o "$dest" "$url"
+  curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 3 --max-time 600 -o "$dest" "$url"
 }
 
 # --- Écritures idempotentes -------------------------------------------------------------------------------------

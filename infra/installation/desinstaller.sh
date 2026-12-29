@@ -13,6 +13,7 @@
 # --purger-donnees --confirmer-destruction : supprime en plus les données locales du rôle (dns, passerelle).
 # --revenir  : restaure les fichiers remplacés par une exécution de l'installateur (version d'avant) et supprime ceux
 #              qu'elle a créés, en ordre inverse. Les migrations de base ne sont JAMAIS défaites (ENG-09).
+# shellcheck disable=SC2153
 set -euo pipefail
 INSTALL_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export INSTALL_DIR

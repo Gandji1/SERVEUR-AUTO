@@ -1,0 +1,22 @@
+SIMULER mode simulation : rien n'est modifié, aucun réseau n'est utilisé
+INFO machine bas-1 · rôles : socle · région mere · domaine exemple.invalid
+INFO == rôle socle ==
+ETAPE socle/paquets
+SIMULER installerait le paquet chrony=4.8-2ubuntu1
+SIMULER installerait le paquet pdns-recursor=5.3.5-1
+SIMULER installerait le paquet tang=15-3ubuntu1
+SIMULER installerait le paquet clevis=20-1ubuntu2
+ETAPE socle/resolved
+SIMULER écrirait /etc/systemd/resolved.conf.d/souverain.conf (mode 0644)
+ETAPE socle/temps
+SIMULER écrirait /etc/chrony/chrony.conf (mode 0644)
+SIMULER activerait et démarrerait chrony
+ETAPE socle/noms
+SIMULER écrirait /etc/powerdns/recursor.yml (mode 0644)
+SIMULER écrirait /etc/souverain/socle/site.zone (mode 0644)
+SIMULER activerait et démarrerait pdns-recursor
+ETAPE socle/tang
+SIMULER écrirait /etc/systemd/system/tangd.socket.d/souverain.conf (mode 0644)
+SIMULER générerait les clés Tang de ce socle (/var/db/tang) si le dossier est vide
+SIMULER activerait et démarrerait tangd.socket
+INFO terminé : rôles socle. Étape suivante : verifier-installation.sh --inventaire infra/installation/inventaire.exemple.yaml
