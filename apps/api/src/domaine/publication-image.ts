@@ -131,7 +131,7 @@ export async function publierImage(
   }
   // 5. Journal des publications (ajout seul, rejouable).
   const ins = await c.pool.query(
-    `INSERT INTO images_publiees (organisation_id, depot, empreinte, sbom_sha256, analyse, cle_signature, publie_par)
+    `INSERT INTO images_publiees (organisation_id, depot, empreinte, sbom_sha256, resultat_analyse, cle_signature, publie_par)
      VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (depot, empreinte) DO NOTHING`,
     [o.organisationId, o.depot, o.empreinte, preuve.sbomSha256, JSON.stringify(preuve.analyse), cle, o.auteur],
   );

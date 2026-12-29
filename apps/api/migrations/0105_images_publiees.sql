@@ -9,7 +9,7 @@ CREATE TABLE images_publiees (
   depot text NOT NULL CHECK (length(depot) BETWEEN 3 AND 300),
   empreinte text NOT NULL CHECK (empreinte ~ '^sha256:[0-9a-f]{64}$'),
   sbom_sha256 text NOT NULL CHECK (sbom_sha256 ~ '^[0-9a-f]{64}$'),
-  analyse jsonb NOT NULL CHECK (jsonb_typeof(analyse) = 'object'),
+  resultat_analyse jsonb NOT NULL CHECK (jsonb_typeof(resultat_analyse) = 'object'),
   cle_signature text NOT NULL CHECK (cle_signature ~ '^[0-9a-f]{64}$'),
   publie_par text NOT NULL CHECK (length(publie_par) BETWEEN 1 AND 200),
   publie_le timestamptz NOT NULL DEFAULT now(),
@@ -18,7 +18,7 @@ CREATE TABLE images_publiees (
   CONSTRAINT images_publiees_depot_organise CHECK (depot ~ '^[a-z0-9][a-z0-9._-]*/.+$')
 );
 CREATE INDEX images_publiees_organisation ON images_publiees (organisation_id, publie_le DESC);
-GRANT SELECT, INSERT (organisation_id, depot, empreinte, sbom_sha256, analyse, cle_signature, publie_par) ON images_publiees TO souverain_app;
+GRANT SELECT, INSERT (organisation_id, depot, empreinte, sbom_sha256, resultat_analyse, cle_signature, publie_par) ON images_publiees TO souverain_app;
 CREATE FUNCTION images_publiees_ajout_seul() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   RAISE EXCEPTION 'images_publiees : ajout seul (APP-05)' USING ERRCODE = 'integrity_constraint_violation';
