@@ -3,7 +3,11 @@ import { messageErreur } from '../donnees/api.js';
 import { t, type Cle } from '../messages.js';
 
 /** Lecture asynchrone d'un écran : valeur, erreur rendue en français, rechargement explicite. */
-export function useLecture<T>(charger: () => Promise<T>): {
+export function useLecture<T>(
+  charger: () => Promise<T>,
+  /** Clé de la lecture : elle est refaite quand elle change (identifiant choisi à l'écran). */
+  cleLecture?: string,
+): {
   readonly valeur: T | undefined;
   readonly erreur: string | undefined;
   readonly recharger: () => Promise<void>;
@@ -22,7 +26,7 @@ export function useLecture<T>(charger: () => Promise<T>): {
   }, []);
   useEffect(() => {
     void recharger();
-  }, [recharger]);
+  }, [recharger, cleLecture]);
   return { valeur, erreur, recharger };
 }
 

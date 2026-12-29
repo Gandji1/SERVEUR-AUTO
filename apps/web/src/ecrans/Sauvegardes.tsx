@@ -32,8 +32,10 @@ export function Sauvegardes(props: {
   const peut = props.peut ?? ((): boolean => true);
   const [appId, setAppId] = useState('');
   const [courante, setCourante] = useState<string | undefined>();
-  const liste = useLecture(() =>
-    courante === undefined ? Promise.resolve(undefined) : api.tout<Sauvegarde>(`/applications/${courante}/backups`),
+  const liste = useLecture(
+    () =>
+      courante === undefined ? Promise.resolve(undefined) : api.tout<Sauvegarde>(`/applications/${courante}/backups`),
+    courante,
   );
   const [echec, setEchec] = useState<string | undefined>();
   const [occupe, setOccupe] = useState(false);
@@ -58,6 +60,8 @@ export function Sauvegardes(props: {
     }
   };
   const ouvrir = (id: string): void => {
+    // Même application : la liste est relue (de nouvelles sauvegardes ont pu aboutir).
+    if (id === courante) void liste.recharger();
     setCourante(id);
     setResultat(undefined);
     setARestaurer(undefined);

@@ -182,8 +182,10 @@ export function SessionsDeCompte(props: {
   const [courant, setCourant] = useState<string | undefined>();
   const [aRevoquer, setARevoquer] = useState<SessionCompte | undefined>();
   const [echec, setEchec] = useState<string | undefined>();
-  const liste = useLecture(() =>
-    courant === undefined ? Promise.resolve(undefined) : api.tout<SessionCompte>(`/utilisateurs/${courant}/sessions`),
+  const liste = useLecture(
+    () =>
+      courant === undefined ? Promise.resolve(undefined) : api.tout<SessionCompte>(`/utilisateurs/${courant}/sessions`),
+    courant,
   );
   const revoquer = async (s: SessionCompte): Promise<void> => {
     setEchec(undefined);

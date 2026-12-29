@@ -6,7 +6,7 @@ import { Alerte, date, Note, TableDonnees, useLecture } from '../composants/Lect
 import { messageErreur, type ClientApi } from '../donnees/api.js';
 import { DROIT_NOEUD, filtreActions, type Peut } from '../donnees/droits-ecrans.js';
 import type { CapaciteRegion, Noeud } from '../donnees/types-api.js';
-import { t } from '../messages.js';
+import { t, tSi } from '../messages.js';
 
 const ROLES = ['ctl', 'wrk', 'sto', 'db', 'gw'] as const;
 const EMPREINTE = /^[0-9a-f]{64}$/;
@@ -52,7 +52,7 @@ export function Infrastructure(props: {
       await api.ecrireEtSuivre(`/nodes/${n.id}/actions/${evenement}`, corps);
       surJournal(
         t('infrastructure.journal_action', {
-          action: t(`machine.${evenement as 'approuver'}`),
+          action: tSi(`machine.${evenement}`) ?? evenement,
           noeud: n.nomHote ?? n.id,
         }),
       );

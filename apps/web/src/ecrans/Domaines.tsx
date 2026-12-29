@@ -224,8 +224,9 @@ export function Enregistrements(props: {
   readonly surJournal: (m: string) => void;
 }): ReactElement | null {
   const { api, domaine, surJournal } = props;
-  const lignes = useLecture(() =>
-    domaine === undefined ? Promise.resolve([]) : api.tout<Enregistrement>(`/domains/${domaine.id}/records`),
+  const lignes = useLecture(
+    () => (domaine === undefined ? Promise.resolve([]) : api.tout<Enregistrement>(`/domains/${domaine.id}/records`)),
+    domaine?.id,
   );
   const [nom, setNom] = useState('@');
   const [type, setType] = useState<(typeof TYPES)[number]>('A');
