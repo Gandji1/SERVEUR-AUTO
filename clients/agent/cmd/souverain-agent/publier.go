@@ -31,6 +31,9 @@ func cmdPublier(args []string) error {
 	modele := fs.String("modele", "", "modèle technique (node, php) si le paquet n'a pas de Dockerfile")
 	migration := fs.String("migration", "", "identifiant de la migration jouée au déploiement")
 	incompatible := fs.Bool("migration-incompatible", false, "la migration n'est pas compatible avec la version précédente : le retour arrière restaure la sauvegarde (écritures intermédiaires perdues)")
+	hc := fs.String("hors-connexion", "", "le site s'ouvre-t-il sans Internet après une première visite : desactive, lecture, lecture_ecriture_differee ou ilot_local (non livré) ; absent : le manifeste reste tel qu'écrit")
+	hcRoutes := fs.String("hors-connexion-routes", "", "pages disponibles hors connexion, séparées par des virgules (/catalogue,/produit/*) ; absent : tout le site pour un site statique")
+	hcQuota := fs.Int("hors-connexion-quota-mo", 0, "espace maximal sur l'appareil, en Mo (1 à 1024 ; 0 : 100, défaut de la plateforme)")
 	var exclure liste
 	fs.Var(&exclure, "exclure", "motif à ne pas inclure dans l'archive d'un dossier (répétable, ex. .git)")
 	if err := fs.Parse(args); err != nil {
@@ -43,6 +46,18 @@ func cmdPublier(args []string) error {
 	if (*deployer || *appliquer) && *app == "" {
 		return fmt.Errorf("-application requis pour déployer ou appliquer la base")
 	}
+	var routes []string
+	for _, r := range strings.Split(*hcRoutes, ",") {
+		if r = strings.TrimSpace(r); r != "" {
+			routes = append(routes, r)
+		}
+	}
+	if _, err := publier.CorpsHorsConnexion(*hc, routes, *hcQuota); err != nil {
+		return err
+	}
+	if *hc != "" && !*deployer {
+		return fmt.Errorf("-hors-connexion est joint au déploiement : ajouter -deployer et -application")
+	}
 	p, err := publier.Preparer(fs.Args(), *nature, exclure)
 	if err != nil {
 		return err
@@ -53,7 +68,7 @@ func cmdPublier(args []string) error {
 	defer stop()
 	o := &publier.Options{
 		API: *api, Jeton: jeton, Organisation: *org, Nature: *nature, Application: *app, Construire: *construire || *deployer,
-		Deployer: *deployer, AppliquerBase: *appliquer, NomImage: *nom, Modele: *modele, Migration: *migration, MigrationIncompatible: *incompatible, Journal: os.Stderr,
+		Deployer: *deployer, HorsConnexion: *hc, HorsConnexionRoutes: routes, HorsConnexionQuotaMo: *hcQuota, AppliquerBase: *appliquer, NomImage: *nom, Modele: *modele, Migration: *migration, MigrationIncompatible: *incompatible, Journal: os.Stderr,
 	}
 	id, err := publier.Publier(ctx, o, p)
 	if err != nil {
