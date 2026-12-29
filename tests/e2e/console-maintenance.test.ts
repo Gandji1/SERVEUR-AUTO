@@ -4,6 +4,7 @@
  * le serveur décide du droit ; le paquet de diagnostic téléchargé ne porte aucun secret ; le jeton d'un poste d'amélioration
  * créé à l'écran ouvre la lecture et ne peut pas approuver. Keycloak est injoignable ici : comptes réels, jetons d'essai.
  */
+import AxeBuilder from '@axe-core/playwright';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -102,7 +103,8 @@ describe('Écran Maintenance sur l’API réelle', () => {
           (await c.b.proprietaire.query<{ etat: string }>('SELECT etat FROM taches WHERE id = $1', [id])).rows[0]?.etat,
         { timeout: 20_000 },
       )
-      .toBe('EN_FILE');
+      // Repartie en file ; l'exécuteur de l'essai peut ensuite la reprendre aussitôt (aucun exécutant pour ce type) : seul « en échec » est exclu.
+      .not.toBe('ECHOUEE');
     await expect
       .poll(() => page.locator('[role="status"]', { hasText: 'Tâche relancée' }).innerText(), { timeout: 15_000 })
       .toContain('Tâche relancée');
@@ -240,5 +242,21 @@ describe('Écran Maintenance sur l’API réelle', () => {
     const op = await c.ouvrir('operateur', '#/maintenance');
     await expect.poll(() => alertes(op), { timeout: 20_000 }).not.toEqual([]);
     expect(c.externes).toEqual([]);
+  });
+
+  it('ADM-07 : l’écran n’a aucune violation grave d’accessibilité, parle français et ne fait aucune requête en erreur', async () => {
+    await tacheEchouee(type('axe'));
+    const avant = c.appels.length;
+    const page = await c.ouvrir('super_administrateur', '#/maintenance');
+    await page.waitForSelector('h1:text("Maintenance")');
+    await page.getByRole('button', { name: 'Relancer' }).first().waitFor({ timeout: 20_000 });
+    await page.getByRole('button', { name: 'Relancer' }).first().click(); // le formulaire de confirmation est ouvert pendant l'analyse
+    await page.waitForTimeout(400);
+    const violations = (await new AxeBuilder({ page }).analyze()).violations.filter((v) =>
+      ['serious', 'critical'].includes(v.impact ?? ''),
+    );
+    expect(violations.map((v) => v.id)).toEqual([]);
+    expect(await page.locator('main').innerText()).not.toMatch(/\b(maint|nav|commun)\.[a-z_]+/);
+    expect(c.appels.slice(avant).filter((a) => a.startsWith('  -> ') && !a.includes('/api/v1/eve'))).toEqual([]);
   });
 });
