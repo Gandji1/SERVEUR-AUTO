@@ -341,6 +341,13 @@ moteur_conteneurs() {
   die "$E_PREREQUIS" "moteur de conteneurs absent (podman ou docker) : aucun n'est figé dans versions.lock (décision B7 du MOA). Installer le moteur retenu, puis relancer."
 }
 
+# --- Grappe (rôles qui s'exécutent depuis un serveur de contrôle) -------------------------------------------------
+
+# kubectl du binaire k3s ; SOUVERAIN_KUBECTL désigne un autre exécutable (essais : kubectl d'une grappe d'essai).
+kc() {
+  if [ -n "${SOUVERAIN_KUBECTL:-}" ]; then "$SOUVERAIN_KUBECTL" "$@"; else "$(chemin /usr/local/bin/k3s)" kubectl "$@"; fi
+}
+
 # --- Inventaire -------------------------------------------------------------------------------------------------
 
 charger_inventaire() { # fichier machine

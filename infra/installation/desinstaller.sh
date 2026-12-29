@@ -10,6 +10,8 @@
 #              Les rôles serveur-controle et noeud-travail sont REFUSÉS : le retrait d'un nœud passe par la procédure
 #              docs/exploitation/noeuds.md (cordon, vidange, reconstruction des répliques, seconde approbation A1).
 #              Le rôle plateforme ne retire que les déploiements sans état (API, panneau, Valkey) : la base reste.
+#              Les rôles de données de la grappe (stockage-blocs, stockage-objets, bases-postgres, bases-mariadb, admission) ne
+#              retirent RIEN sans --purger-donnees --confirmer-destruction : leurs données et la grappe sont conservées.
 # --purger-donnees --confirmer-destruction : supprime en plus les données locales du rôle (dns, passerelle).
 # --revenir  : restaure les fichiers remplacés par une exécution de l'installateur (version d'avant) et supprime ceux
 #              qu'elle a créés, en ordre inverse. Les migrations de base ne sont JAMAIS défaites (ENG-09).
@@ -19,6 +21,10 @@ INSTALL_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export INSTALL_DIR
 # shellcheck source=lib/commun.sh
 . "$INSTALL_DIR/lib/commun.sh"
+# shellcheck source=lib/donnees.sh
+. "$INSTALL_DIR/lib/donnees.sh"
+# shellcheck source=lib/garage.sh
+. "$INSTALL_DIR/lib/garage.sh"
 for f in "$INSTALL_DIR"/roles/*.sh; do
   # shellcheck source=/dev/null
   . "$f"
@@ -30,7 +36,7 @@ ROLE=""
 REVENIR=""
 PURGER=0
 CONFIRMER=0
-usage() { sed -n '2,15p' "${BASH_SOURCE[0]}" >&2; exit "$E_USAGE"; }
+usage() { sed -n '2,17p' "${BASH_SOURCE[0]}" >&2; exit "$E_USAGE"; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --inventaire) INVENTAIRE=${2:-}; shift 2 ;;
@@ -91,11 +97,25 @@ desinstaller_role() {
   if [ "$PURGER" = 1 ]; then
     [ "$CONFIRMER" = 1 ] || die "$E_USAGE" "--purger-donnees exige --confirmer-destruction (suppression irréversible des données du rôle)"
     local d=""
-    case "$r" in dns) d=/var/lib/souverain/pdns ;; passerelle) d=/var/lib/souverain/passerelle ;; esac
-    if [ -z "$d" ]; then journal INFO "aucune donnée locale à purger pour le rôle $r"
+    case "$r" in
+      dns) d=/var/lib/souverain/pdns ;;
+      passerelle) d=/var/lib/souverain/passerelle ;;
+      registre-images) d=/var/lib/souverain/registre ;;
+      stockage-blocs | stockage-objets | bases-postgres | bases-mariadb | admission)
+        "purge_${r//-/_}"
+        d=grappe
+        ;;
+    esac
+    if [ "$d" = grappe ]; then conserve="secrets et paquets conservés, données de la grappe purgées"
+    elif [ -z "$d" ]; then journal INFO "aucune donnée locale à purger pour le rôle $r"
     elif [ "$SIMULER" = 1 ]; then journal SIMULER "purgerait les données $d (irréversible)"
     else rm -rf "$(chemin "$d")"; journal INFO "données $d purgées"; conserve="secrets et paquets conservés, données purgées"; fi
   fi
+  case "$r" in
+    stockage-blocs | stockage-objets | bases-postgres | bases-mariadb | admission)
+      [ "$PURGER" = 1 ] || donnees_refuser_sans_purge "$r"
+      ;;
+  esac
   if [ "$SIMULER" = 1 ]; then journal SIMULER "effacerait les marques d'étape du rôle $r"
   else rm -rf "${ETAT:?}/etapes/$r" "${ETAT:?}/roles/$r"; fi
   journal INFO "rôle $r désinstallé ($conserve)"

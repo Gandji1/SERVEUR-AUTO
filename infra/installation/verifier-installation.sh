@@ -12,12 +12,23 @@
 #   passerelle       souverain-passerelle actif ; ports 80 et 443 ; socket d'administration en mode 0700 ; HTTPS
 #   identite         souverain-keycloak actif ; port 8443 ; document de découverte du realm plateforme
 #   plateforme       déploiements API et panneau prêts ; base prête ; réponse de l'API (401 sans jeton) et du panneau
-# Variables d'essai : SOUVERAIN_RACINE, SOUVERAIN_SS, SOUVERAIN_CURL, SOUVERAIN_DIG.
+#   dhcp             kea-dhcp4-server actif ; port 67/udp ; configuration installée acceptée par kea-dhcp4 -t
+#   registre-images  souverain-registre actif ; port 5000 ; /v2/ répond 200
+#   stockage-blocs   StorageClass longhorn à N répliques ; gestionnaires Longhorn prêts sur les machines porteuses
+#   stockage-objets  N instances Garage prêtes, toutes en disposition, au moins 3 zones, sur des nœuds distincts
+#   bases-postgres   grappe mutualisée : N instances prêtes sur des nœuds distincts, durabilité synchrone
+#   bases-mariadb    grappe Galera : condition Ready, N membres sur des nœuds distincts
+#   admission        contrôleurs Kyverno prêts, politique de signatures présente (clés cosign : signalé, jamais déduit)
+# Variables d'essai : SOUVERAIN_RACINE, SOUVERAIN_SS, SOUVERAIN_CURL, SOUVERAIN_DIG, SOUVERAIN_KUBECTL (kubectl d'une grappe d'essai).
 set -euo pipefail
 INSTALL_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export INSTALL_DIR
 # shellcheck source=lib/commun.sh
 . "$INSTALL_DIR/lib/commun.sh"
+# shellcheck source=lib/donnees.sh
+. "$INSTALL_DIR/lib/donnees.sh"
+# shellcheck source=lib/garage.sh
+. "$INSTALL_DIR/lib/garage.sh"
 
 SS=${SOUVERAIN_SS:-ss}
 CURL=${SOUVERAIN_CURL:-curl}
@@ -30,7 +41,7 @@ while [ $# -gt 0 ]; do
     --inventaire) INVENTAIRE=${2:-}; shift 2 ;;
     --machine) MACHINE=${2:-}; shift 2 ;;
     --role) ROLES=${2:-}; shift 2 ;;
-    -h | --help) sed -n '2,16p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h | --help) sed -n '2,23p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "usage : verifier-installation.sh --inventaire f [--machine m] [--role r1,r2]" >&2; exit "$E_USAGE" ;;
   esac
 done
@@ -79,7 +90,6 @@ code_http() { # url [options curl…] → code
   "$CURL" -sS -o /dev/null -m 8 -w '%{http_code}' "$@" "$u" 2>/dev/null || true
 }
 
-kc() { "$(chemin /usr/local/bin/k3s)" kubectl "$@"; }
 
 sonde_socle() {
   local u
@@ -180,6 +190,91 @@ sonde_plateforme() {
     c=$(code_http "http://$ip:8080/sante")
     case "$c" in 200) ok panneau-sante "le panneau répond (200)" ;; absent) ignore panneau-sante "curl absent" ;; *) echec panneau-sante "panneau : HTTP $c (200 attendu)" ;; esac
   else ignore panneau-sante "Service souverain-panneau introuvable (rôle installé sans Service ?)"; fi
+}
+
+# La grappe est joignable : kubectl du binaire k3s avec systemd, ou le kubectl désigné pour un essai.
+grappe_joignable() { [ -n "${SOUVERAIN_KUBECTL:-}" ] || { [ -x "$(chemin /usr/local/bin/k3s)" ] && [ -d /run/systemd/system ]; }; }
+
+sonde_dhcp() {
+  service_actif kea-dhcp4-server
+  ecoute udp 67
+  if command -v kea-dhcp4 >/dev/null 2>&1 && [ -f "$(chemin /etc/kea/kea-dhcp4.conf)" ]; then
+    if kea-dhcp4 -t "$(chemin /etc/kea/kea-dhcp4.conf)" >/dev/null 2>&1; then ok kea-configuration "configuration installée acceptée par kea-dhcp4 -t"
+    else echec kea-configuration "configuration installée refusée par kea-dhcp4 -t"; fi
+  else ignore kea-configuration "kea-dhcp4 ou sa configuration absents"; fi
+}
+
+sonde_registre_images() {
+  service_actif souverain-registre
+  ecoute tcp 5000
+  local c sch=https
+  [ "${INV_REGISTRE_TLS:-oui}" = oui ] || sch=http
+  c=$(code_http "$sch://127.0.0.1:5000/v2/" -k)
+  case "$c" in 200) ok registre-v2 "le registre répond (200 sur /v2/)" ;; absent) ignore registre-v2 "curl absent" ;; *) echec registre-v2 "/v2/ : HTTP $c (200 attendu)" ;; esac
+}
+
+sonde_stockage_blocs() {
+  grappe_joignable || { ignore stockage-blocs "grappe non joignable (k3s ou systemd absent) : sondes non exécutées"; return 0; }
+  local n prets
+  n=$(kc get storageclass longhorn -o jsonpath='{.parameters.numberOfReplicas}' 2>/dev/null || true)
+  if [ "$n" = "${INV_BLOCS_REPLIQUES:-3}" ]; then ok storageclass-longhorn "$n répliques par volume"
+  else echec storageclass-longhorn "numberOfReplicas « $n », ${INV_BLOCS_REPLIQUES:-3} attendues"; fi
+  prets=$(kc -n longhorn-system get daemonset longhorn-manager -o jsonpath='{.status.numberReady}' 2>/dev/null || true)
+  if [ "${prets:-0}" -ge "${INV_BLOCS_REPLIQUES:-3}" ] 2>/dev/null; then ok longhorn-gestionnaires "$prets gestionnaires prêts"
+  else echec longhorn-gestionnaires "${prets:-0} gestionnaire(s) prêt(s) (au moins ${INV_BLOCS_REPLIQUES:-3} attendus)"; fi
+}
+
+sonde_stockage_objets() {
+  grappe_joignable || { ignore stockage-objets "grappe non joignable (k3s ou systemd absent) : sondes non exécutées"; return 0; }
+  local prets statut
+  prets=$(kc -n objets get statefulset garage -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)
+  if [ "${prets:-0}" -ge "${INV_OBJETS_REPLIQUES:-3}" ] 2>/dev/null; then ok garage-instances "$prets instances prêtes"
+  else echec garage-instances "${prets:-0} instance(s) prête(s), ${INV_OBJETS_REPLIQUES:-3} attendues"; fi
+  statut=$(garage_statut garage-0 || true)
+  if [ -z "$statut" ]; then echec garage-disposition "« garage status » illisible"
+  elif grep -q 'NO ROLE ASSIGNED' <<<"$statut"; then echec garage-disposition "une instance n'a pas de rôle dans la disposition (DAT-09)"
+  else ok garage-disposition "toutes les instances ont un rôle ($(grep -cE '^[0-9a-f]{16} ' <<<"$statut") instances)"; fi
+  local d
+  d=$(donnees_dispersion objets app=garage)
+  if [ "${d%% *}" -ge "${INV_OBJETS_REPLIQUES:-3}" ] 2>/dev/null; then ok garage-noeuds "instances sur ${d%% *} nœuds distincts, ${d##* } zones"
+  else echec garage-noeuds "${d%% *} nœud(s) distinct(s) pour ${INV_OBJETS_REPLIQUES:-3} instances (CLU-09)"; fi
+}
+
+sonde_bases_postgres() {
+  grappe_joignable || { ignore bases-postgres "grappe non joignable (k3s ou systemd absent) : sondes non exécutées"; return 0; }
+  local prets d
+  prets=$(kc -n donnees get cluster pg-mutualisee-1 -o jsonpath='{.status.readyInstances}' 2>/dev/null || true)
+  if [ "${prets:-0}" -ge "${INV_POSTGRES_INSTANCES:-3}" ] 2>/dev/null; then ok pg-instances "$prets instances prêtes"
+  else echec pg-instances "${prets:-0} instance(s) prête(s), ${INV_POSTGRES_INSTANCES:-3} attendues"; fi
+  d=$(donnees_dispersion donnees cnpg.io/cluster=pg-mutualisee-1)
+  if [ "${d%% *}" -ge "${INV_POSTGRES_INSTANCES:-3}" ] 2>/dev/null; then ok pg-noeuds "instances sur ${d%% *} nœuds distincts, ${d##* } zones"
+  else echec pg-noeuds "${d%% *} nœud(s) distinct(s) pour ${INV_POSTGRES_INSTANCES:-3} instances (CLU-09)"; fi
+  if [ "$(kc -n donnees get cluster pg-mutualisee-1 -o jsonpath='{.spec.postgresql.synchronous.dataDurability}' 2>/dev/null || true)" = required ]; then ok pg-synchrone "durabilité synchrone « required »"
+  else echec pg-synchrone "durabilité synchrone « required » absente (DAT-03)"; fi
+}
+
+sonde_bases_mariadb() {
+  grappe_joignable || { ignore bases-mariadb "grappe non joignable (k3s ou systemd absent) : sondes non exécutées"; return 0; }
+  local d
+  if [ "$(kc -n souverain-donnees get mariadb mariadb-mutualisee -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)" = True ]; then ok galera-prete "grappe Galera Ready"
+  else echec galera-prete "grappe Galera non Ready"; fi
+  d=$(donnees_dispersion souverain-donnees app.kubernetes.io/instance=mariadb-mutualisee)
+  if [ "${d%% *}" -ge "${INV_MARIADB_MEMBRES:-3}" ] 2>/dev/null; then ok galera-noeuds "membres sur ${d%% *} nœuds distincts, ${d##* } zones"
+  else echec galera-noeuds "${d%% *} nœud(s) distinct(s) pour ${INV_MARIADB_MEMBRES:-3} membres (CLU-09)"; fi
+}
+
+sonde_admission() {
+  grappe_joignable || { ignore admission "grappe non joignable (k3s ou systemd absent) : sondes non exécutées"; return 0; }
+  local dep prets
+  for dep in kyverno-admission-controller kyverno-background-controller kyverno-cleanup-controller kyverno-reports-controller; do
+    prets=$(kc -n kyverno get deployment "$dep" -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)
+    if [ "${prets:-0}" -ge 1 ] 2>/dev/null; then ok "kyverno-$dep" "au moins une réplique prête"; else echec "kyverno-$dep" "aucune réplique prête"; fi
+  done
+  if kc get imagevalidatingpolicies.policies.kyverno.io souverain-signatures-images >/dev/null 2>&1; then ok politique-signatures "politique de signatures présente"
+  else echec politique-signatures "politique souverain-signatures-images absente"; fi
+  if [ -z "$(kc -n kube-system get configmap souverain-cles-cosign -o jsonpath='{.data.cle-1}' 2>/dev/null || true)" ]; then
+    ignore cles-cosign "aucune clé posée : Kyverno refuse toute image de locataire (échec fermé) jusqu'à la pose des clés par le plan de contrôle"
+  else ok cles-cosign "au moins une clé cosign posée"; fi
 }
 
 for r in $ROLES; do

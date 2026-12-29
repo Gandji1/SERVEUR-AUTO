@@ -15,8 +15,6 @@ ROLE_PLATEFORME_UNITES=""
 ROLE_PLATEFORME_FICHIERS=""
 NS=souverain-controle
 
-kc() { "$(chemin /usr/local/bin/k3s)" kubectl "$@"; }
-
 plateforme_images() {
   reference_par_empreinte "$INV_API_DEPOT" "$INV_API_EMPREINTE" >/dev/null
   reference_par_empreinte "$INV_PANNEAU_DEPOT" "$INV_PANNEAU_EMPREINTE" >/dev/null
@@ -100,6 +98,30 @@ plateforme_variables() { # fichier_sortie
   fi
 }
 
+# Document Cluster de la base du plan de contrôle (infra/grappe/plan-de-controle.yaml), seul : le fichier porte aussi l'API.
+# Quand l'inventaire place les bases (machines porteuses « postgres »), les instances sont confinées à ces machines
+# (rendu en mémoire, lib/rendu.py) : même règle que la grappe mutualisée (TDR §7.1 : db, anti-affinité stricte).
+plateforme_cluster() {
+  donnees_extraire --kind Cluster <"$DEPOT/infra/grappe/plan-de-controle.yaml" |
+    if [ -n "${INV_PORTEURS_POSTGRES:-}" ]; then donnees_rendre postgres "${INV_POSTGRES_INSTANCES:-3}"; else cat; fi
+}
+
+# Pose les deux rôles PostgreSQL du plan de contrôle sur le PRIMAIRE d'une grappe CloudNativePG (espace, grappe). Idempotent :
+# un rôle existant garde ses attributs, seul le mot de passe est réaligné sur le secret local. Les mots de passe passent par
+# l'entrée standard de psql (jamais dans les arguments d'une commande).
+plateforme_poser_roles() { # espace grappe
+  local ns=$1 grappe=$2 pod
+  pod=$(kc -n "$ns" get pod -l "cnpg.io/cluster=$grappe,cnpg.io/instanceRole=primary" -o name | head -n 1)
+  [ -n "$pod" ] || die 1 "primaire de la base $grappe introuvable (espace $ns)"
+  {
+    printf "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'souverain_migration') THEN CREATE ROLE souverain_migration LOGIN CREATEROLE; END IF; END \$\$;\n"
+    printf "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'souverain_app') THEN CREATE ROLE souverain_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT; END IF; END \$\$;\n"
+    printf "ALTER ROLE souverain_migration PASSWORD '%s';\n" "$(cat "$SECRETS/pg-migration")"
+    printf "ALTER ROLE souverain_app PASSWORD '%s';\n" "$(cat "$SECRETS/pg-app")"
+    printf 'ALTER DATABASE app OWNER TO souverain_migration;\nALTER SCHEMA public OWNER TO souverain_migration;\n'
+  } | kc -n "$ns" exec -i "$pod" -c postgres -- psql -v ON_ERROR_STOP=1 -U postgres -d app >/dev/null
+}
+
 plateforme_base() {
   if [ "$SIMULER" = 1 ]; then
     journal SIMULER "créerait l'espace $NS, le Secret souverain-valkey, appliquerait la base CloudNativePG et Valkey (image $INV_REGISTRE/…@empreinte figée)"
@@ -108,21 +130,10 @@ plateforme_base() {
   fi
   kc create namespace "$NS" --dry-run=client -o yaml | kc apply -f - >/dev/null
   kc -n "$NS" create secret generic souverain-valkey --from-file=motdepasse="$SECRETS/valkey" --dry-run=client -o yaml | kc apply -f - >/dev/null
-  # La base : seul le document Cluster de plan-de-controle.yaml est appliqué ici ; l'API est posée plus bas.
-  awk 'BEGIN { RS = "\n---\n" } /kind: Cluster/ { print; print "---" }' "$DEPOT/infra/grappe/plan-de-controle.yaml" | kc apply -f - >/dev/null
+  plateforme_cluster | kc apply -f - >/dev/null
   sed "s#@IMAGE_VALKEY@#$VALKEY_IMAGE#" "$INSTALL_DIR/manifestes/valkey.yaml" | kc apply -f - >/dev/null
   kc -n "$NS" wait --for=condition=Ready cluster/souverain-controle-pg --timeout=900s >/dev/null
-  local pod
-  pod=$(kc -n "$NS" get pod -l cnpg.io/cluster=souverain-controle-pg,cnpg.io/instanceRole=primary -o name | head -n 1)
-  [ -n "$pod" ] || die 1 "primaire de la base du plan de contrôle introuvable"
-  # Mots de passe transmis par l'entrée standard de psql (jamais dans les arguments d'une commande).
-  {
-    printf "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'souverain_migration') THEN CREATE ROLE souverain_migration LOGIN CREATEROLE; END IF; END \$\$;\n"
-    printf "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'souverain_app') THEN CREATE ROLE souverain_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT; END IF; END \$\$;\n"
-    printf "ALTER ROLE souverain_migration PASSWORD '%s';\n" "$(cat "$SECRETS/pg-migration")"
-    printf "ALTER ROLE souverain_app PASSWORD '%s';\n" "$(cat "$SECRETS/pg-app")"
-    printf 'ALTER DATABASE app OWNER TO souverain_migration;\nALTER SCHEMA public OWNER TO souverain_migration;\n'
-  } | kc -n "$NS" exec -i "$pod" -c postgres -- psql -v ON_ERROR_STOP=1 -U postgres -d app >/dev/null
+  plateforme_poser_roles "$NS" souverain-controle-pg
   journal INFO "rôles PostgreSQL du plan de contrôle prêts"
 }
 

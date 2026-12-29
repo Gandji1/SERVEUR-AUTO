@@ -1,0 +1,48 @@
+SIMULER mode simulation : rien n'est modifié, aucun réseau n'est utilisé
+INFO machine bas-1 · rôles : socle dhcp registre-images · région mere · domaine exemple.invalid
+INFO == rôle socle ==
+ETAPE socle/paquets
+SIMULER installerait le paquet chrony=4.8-2ubuntu1
+SIMULER installerait le paquet pdns-recursor=5.3.5-1
+SIMULER installerait le paquet tang=15-3ubuntu1
+SIMULER installerait le paquet clevis=20-1ubuntu2
+ETAPE socle/resolved
+SIMULER écrirait /etc/systemd/resolved.conf.d/souverain.conf (mode 0644)
+ETAPE socle/temps
+SIMULER écrirait /etc/chrony/chrony.conf (mode 0644)
+SIMULER activerait et démarrerait chrony
+ETAPE socle/noms
+SIMULER écrirait /etc/powerdns/recursor.yml (mode 0644)
+SIMULER écrirait /etc/souverain/socle/site.zone (mode 0644)
+SIMULER activerait et démarrerait pdns-recursor
+ETAPE socle/tang
+SIMULER écrirait /etc/systemd/system/tangd.socket.d/souverain.conf (mode 0644)
+SIMULER générerait les clés Tang de ce socle (/var/db/tang) si le dossier est vide
+SIMULER activerait et démarrerait tangd.socket
+INFO == rôle dhcp ==
+ETAPE dhcp/paquets
+SIMULER installerait le paquet kea-dhcp4-server=3.0.3-1
+ETAPE dhcp/configuration
+SIMULER validerait la configuration par kea-dhcp4 -t avant de l'installer
+SIMULER écrirait /etc/kea/kea-dhcp4.conf (mode 0644)
+SIMULER créerait le dossier /var/lib/kea (mode 0755)
+ETAPE dhcp/service
+SIMULER activerait et démarrerait kea-dhcp4-server
+ETAPE dhcp/verification
+SIMULER vérifierait la configuration installée (kea-dhcp4 -t) et le service kea-dhcp4-server
+INFO == rôle registre-images ==
+ETAPE registre-images/amorcage
+SIMULER contrôlerait que ghcr.io/project-zot/zot-linux-amd64@sha256:b68f727fe35c1eb45b2ae91519dfb0e33192d69b5104882c3e7809b7146c4a02 est présente dans le moteur, puis la nommerait souverain-zot:v2.1.23
+ETAPE registre-images/configuration
+SIMULER écrirait /etc/souverain/registre/config.json (mode 0644)
+ALERTE fichier à fournir par le MOA dans /etc/souverain/secrets : registre-cert.pem (certificat du registre d'images (PKI du MOA), pour https)
+ALERTE fichier à fournir par le MOA dans /etc/souverain/secrets : registre-cle.pem (clé privée du registre d'images (PKI du MOA))
+SIMULER installerait le certificat et la clé du registre dans /etc/souverain/registre/tls (clé en 0600)
+ETAPE registre-images/dossiers
+SIMULER créerait le dossier /var/lib/souverain/registre (mode 0700)
+ETAPE registre-images/unite
+SIMULER écrirait /etc/systemd/system/souverain-registre.service (mode 0644)
+SIMULER activerait et démarrerait souverain-registre
+ETAPE registre-images/verification
+SIMULER vérifierait que le registre répond sur https://127.0.0.1:5000/v2/
+INFO terminé : rôles socle dhcp registre-images. Étape suivante : verifier-installation.sh --inventaire infra/installation/inventaire.exemple-multipostes.yaml

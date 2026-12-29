@@ -1,0 +1,146 @@
+SIMULER mode simulation : rien n'est modifié, aucun réseau n'est utilisé
+INFO machine poly-1 · rôles : serveur-controle dns passerelle identite stockage-blocs stockage-objets bases-postgres bases-mariadb admission plateforme · région mere · domaine exemple.invalid
+INFO == rôle serveur-controle ==
+ETAPE serveur-controle/binaire
+SIMULER récupérerait https://github.com/k3s-io/k3s/releases/download/v1.36.6%2Bk3s1/k3s et sha256sum-amd64.txt, vérifierait la somme (publication), installerait /usr/local/bin/k3s (v1.36.6+k3s1)
+ETAPE serveur-controle/registres
+SIMULER écrirait /etc/rancher/k3s/registries.yaml (mode 0600)
+ETAPE serveur-controle/configuration
+SIMULER écrirait /etc/rancher/k3s/config.yaml (mode 0600)
+ETAPE serveur-controle/jeton
+SIMULER générerait sur place le jeton de grappe /etc/rancher/k3s/token (0600, non affiché) s'il est absent
+ETAPE serveur-controle/unite
+SIMULER écrirait /etc/systemd/system/k3s.service (mode 0644)
+ETAPE serveur-controle/keepalived
+SIMULER installerait le paquet keepalived=1:2.3.4-1
+SIMULER écrirait /etc/keepalived/keepalived.conf (mode 0644)
+SIMULER activerait et démarrerait keepalived
+ETAPE serveur-controle/demarrage
+SIMULER activerait et démarrerait k3s
+SIMULER attendrait : API Kubernetes de poly-1 (jusqu'à 300s)
+ETAPE serveur-controle/admission
+SIMULER appliquerait infra/grappe/admission-noeuds.yaml (exemptés : serveurs de contrôle de l'inventaire) et la politique infra/grappe/identites-revoquees.yaml
+INFO == rôle dns ==
+ETAPE dns/images_tirees
+SIMULER tirerait l'image registre.site.souverain.internal:5000/powerdns/pdns-auth-51@sha256:a8e7fafd960caec0253d63cb0bac5ee0620d5e8ea34e942b023240f19fcdc556 depuis le registre du MOA
+ETAPE dns/secrets
+SIMULER générerait sur place le secret cle-api-dns (non affiché) s'il est absent
+SIMULER générerait sur place le secret cle-tsig (non affiché) s'il est absent
+INFO secrets du primaire prêts : à copier hors dépôt vers les secondaires (cle-api-dns) et vers l'API (SOUVERAIN_DNS_CLE_API, SOUVERAIN_DNS_CLE_TSIG)
+ETAPE dns/configuration
+SIMULER écrirait /etc/souverain/dns/pdns.conf (mode 0600)
+SIMULER créerait le dossier /var/lib/souverain/pdns (mode 0700)
+ETAPE dns/unite-pdns
+SIMULER écrirait /etc/systemd/system/souverain-pdns.service (mode 0644)
+SIMULER activerait et démarrerait souverain-pdns
+ETAPE dns/certificat
+ETAPE dns/configuration-frontal
+ETAPE dns/unite-frontal
+INFO == rôle passerelle ==
+ALERTE empreinte d'exemple pour registre.site.souverain.internal:5000/souverainnet/passerelle : à remplacer par celle de l'image déposée et signée (chaîne T2-06)
+ETAPE passerelle/image
+SIMULER tirerait l'image registre.site.souverain.internal:5000/souverainnet/passerelle@sha256:0000000000000000000000000000000000000000000000000000000000000000 depuis le registre du MOA
+ETAPE passerelle/dossiers
+SIMULER créerait le dossier /var/lib/souverain/passerelle (mode 0700)
+SIMULER créerait le dossier /var/log/souverain/passerelle (mode 0750)
+ETAPE passerelle/unite
+SIMULER écrirait /etc/systemd/system/souverain-passerelle.service (mode 0644)
+SIMULER activerait et démarrerait souverain-passerelle
+INFO == rôle identite ==
+ETAPE identite/image
+SIMULER tirerait l'image registre.site.souverain.internal:5000/keycloak/keycloak@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3 depuis le registre du MOA
+ETAPE identite/fichiers
+ALERTE fichier à fournir par le MOA dans /etc/souverain/secrets : keycloak.env (base, administrateur initial et certificat HTTPS de Keycloak)
+ALERTE fichier à fournir par le MOA dans /etc/souverain/secrets : kc-cert.pem (certificat HTTPS de Keycloak)
+ALERTE fichier à fournir par le MOA dans /etc/souverain/secrets : kc-cle.pem (clé privée HTTPS de Keycloak)
+SIMULER installerait keycloak.conf, le realm plateforme.json, l'extension build/keycloak/souverainnet-keycloak.jar (somme vérifiée) et le certificat HTTPS
+ETAPE identite/unite
+SIMULER écrirait /etc/systemd/system/souverain-keycloak.service (mode 0644)
+SIMULER activerait et démarrerait souverain-keycloak
+INFO == rôle stockage-blocs ==
+ETAPE stockage-blocs/prerequis
+SIMULER contrôlerait que la grappe répond (kubectl get --raw /readyz) et que les machines porteuses du genre « blocs » (calcul-1=zone-a calcul-2=zone-b calcul-3=zone-c calcul-4=zone-a) sont des nœuds Ready et admis
+ETAPE stockage-blocs/etiquettes
+SIMULER étiqueterait les nœuds porteurs du genre « blocs » (calcul-1=zone-a calcul-2=zone-b calcul-3=zone-c calcul-4=zone-a) : topology.kubernetes.io/zone et souverain.internal/donnees-blocs=true
+SIMULER poserait sur chaque nœud porteur l'annotation node.longhorn.io/default-disks-config (disque = sa partition « blocs »)
+ETAPE stockage-blocs/manifeste
+SIMULER vérifierait la somme de infra/platform/longhorn/longhorn-v1.12.2.yaml puis l'appliquerait (disques créés seulement sur les nœuds étiquetés)
+ETAPE stockage-blocs/reglages
+SIMULER appliquerait infra/platform/longhorn/reglages.yaml (anti-affinité stricte par nœud, préférence par zone)
+ETAPE stockage-blocs/verification
+SIMULER vérifierait : StorageClass longhorn à 3 répliques, au moins 3 nœuds Longhorn prêts
+INFO == rôle stockage-objets ==
+ETAPE stockage-objets/prerequis
+SIMULER contrôlerait que la grappe répond (kubectl get --raw /readyz) et que les machines porteuses du genre « objets » (calcul-1=zone-a calcul-2=zone-b calcul-3=zone-c calcul-4=zone-a) sont des nœuds Ready et admis
+ETAPE stockage-objets/etiquettes
+SIMULER étiqueterait les nœuds porteurs du genre « objets » (calcul-1=zone-a calcul-2=zone-b calcul-3=zone-c calcul-4=zone-a) : topology.kubernetes.io/zone et souverain.internal/donnees-objets=true
+ETAPE stockage-objets/secrets
+SIMULER générerait sur place le secret garage-rpc (non affiché) s'il est absent
+SIMULER générerait sur place le secret garage-admin (non affiché) s'il est absent
+SIMULER générerait sur place le secret garage-metriques (non affiché) s'il est absent
+ETAPE stockage-objets/manifeste
+SIMULER rendrait infra/platform/garage/grappe-objets.yaml pour 3 instances sur les machines porteuses (volume 200Gi, image garage par empreinte de versions.lock, tirage depuis le miroir) puis l'appliquerait
+SIMULER créerait le Secret garage-secrets (jetons tirés sur place, non affichés)
+ETAPE stockage-objets/disposition
+SIMULER présenterait les instances les unes aux autres, assignerait à chacune la zone de son nœud (capacité 180G) et appliquerait la disposition (garage layout)
+ETAPE stockage-objets/verification
+SIMULER vérifierait : toutes les instances ont un rôle, au moins 3 zones distinctes dans la disposition (DAT-09), instances sur des nœuds distincts
+INFO == rôle bases-postgres ==
+ETAPE bases-postgres/prerequis
+SIMULER contrôlerait que la grappe répond (kubectl get --raw /readyz) et que les machines porteuses du genre « postgres » (calcul-1=zone-a calcul-2=zone-b calcul-3=zone-c) sont des nœuds Ready et admis
+ETAPE bases-postgres/etiquettes
+SIMULER étiqueterait les nœuds porteurs du genre « postgres » (calcul-1=zone-a calcul-2=zone-b calcul-3=zone-c) : topology.kubernetes.io/zone et souverain.internal/donnees-postgres=true
+ETAPE bases-postgres/operateur
+SIMULER vérifierait la somme de infra/platform/cnpg/cnpg-1.30.2.yaml puis appliquerait l'opérateur CloudNativePG (server-side)
+ETAPE bases-postgres/grappe
+SIMULER créerait l'espace donnees, puis appliquerait la grappe mutualisée (3 instances sur les machines porteuses, volume 100Gi, disque local) et son mutualiseur PgBouncer
+ETAPE bases-postgres/verification
+SIMULER vérifierait : 3 instances prêtes sur des nœuds distincts, réplication synchrone par quorum, mutualiseur prêt
+INFO == rôle bases-mariadb ==
+ETAPE bases-mariadb/prerequis
+SIMULER contrôlerait que la grappe répond (kubectl get --raw /readyz) et que les machines porteuses du genre « mariadb » (calcul-1=zone-a calcul-2=zone-b calcul-3=zone-c) sont des nœuds Ready et admis
+ETAPE bases-mariadb/etiquettes
+SIMULER étiqueterait les nœuds porteurs du genre « mariadb » (calcul-1=zone-a calcul-2=zone-b calcul-3=zone-c) : topology.kubernetes.io/zone et souverain.internal/donnees-mariadb=true
+ETAPE bases-mariadb/secret
+SIMULER générerait sur place le secret mariadb-racine (non affiché) s'il est absent
+ETAPE bases-mariadb/operateur
+SIMULER vérifierait les sommes de infra/platform/mariadb/manifestes.sha256 puis appliquerait les CRD et l'opérateur MariaDB 26.10.2
+ETAPE bases-mariadb/grappe
+SIMULER créerait l'espace souverain-donnees et le Secret mariadb-racine (mot de passe tiré sur place), puis appliquerait la grappe Galera (3 membres sur les machines porteuses, volume 100Gi, disque local)
+ETAPE bases-mariadb/verification
+SIMULER vérifierait : 3 membres prêts sur des nœuds distincts
+INFO == rôle admission ==
+ETAPE admission/prerequis
+SIMULER contrôlerait que la grappe répond et que Node (avec la dépendance « yaml » du dépôt) peut rendre le manifeste Kyverno
+ETAPE admission/kyverno
+SIMULER vérifierait la somme de kyverno-1.20.0.yaml puis appliquerait le manifeste rendu par rendre.mjs (3 réplicas du contrôleur d'admission, images par empreinte)
+ETAPE admission/politiques
+SIMULER poserait les ConfigMaps souverain-registres-admis et souverain-cles-cosign si elles manquent (jamais réécrites), puis appliquerait les politiques d'admission
+ETAPE admission/verification
+SIMULER vérifierait : les quatre contrôleurs prêts, la politique de signatures présente, les clés cosign posées (alerte sinon : aucune image admise)
+INFO == rôle plateforme ==
+ALERTE empreinte d'exemple pour registre.site.souverain.internal:5000/souverainnet/api : à remplacer par celle de l'image déposée et signée (chaîne T2-06)
+ALERTE empreinte d'exemple pour registre.site.souverain.internal:5000/souverainnet/panneau : à remplacer par celle de l'image déposée et signée (chaîne T2-06)
+ETAPE plateforme/prerequis
+SIMULER contrôlerait que la grappe répond (kubectl get --raw /readyz)
+ETAPE plateforme/operateur
+SIMULER vérifierait la somme de infra/platform/cnpg/cnpg-1.30.2.yaml puis appliquerait l'opérateur CloudNativePG (server-side)
+ETAPE plateforme/secrets
+SIMULER générerait sur place le secret pg-migration (non affiché) s'il est absent
+SIMULER générerait sur place le secret pg-app (non affiché) s'il est absent
+SIMULER générerait sur place le secret valkey (non affiché) s'il est absent
+SIMULER générerait sur place le secret cle-curseurs (non affiché) s'il est absent
+SIMULER générerait sur place le secret cle-crochets (non affiché) s'il est absent
+ETAPE plateforme/base
+SIMULER créerait l'espace souverain-controle, le Secret souverain-valkey, appliquerait la base CloudNativePG et Valkey (image registre.site.souverain.internal:5000/…@empreinte figée)
+SIMULER poserait les rôles PostgreSQL souverain_migration (propriétaire de la base, CREATEROLE) et souverain_app (sans droit sur le schéma) depuis des mots de passe générés sur place
+ETAPE plateforme/api
+ALERTE fichier à fournir par le MOA : /etc/souverain/secrets/variables-api.env (modèle : infra/installation/variables-api.exemple.env)
+ALERTE variables à fournir par le MOA : SOUVERAIN_PLAGES_INTERNES SOUVERAIN_PROXY_SORTIE SOUVERAIN_OIDC_EMETTEUR SOUVERAIN_OIDC_ACR SOUVERAIN_IDP_COLLECTEUR_SECRET SOUVERAIN_ANCRE_AUDIT SOUVERAIN_ALERTES_URL SOUVERAIN_CLES_CONFIGURATION SOUVERAIN_DNS_CONFIG SOUVERAIN_DNS_PRIMAIRE_API SOUVERAIN_DNS_PRIMAIRE_ADRESSE SOUVERAIN_DNS_SECONDAIRES_API SOUVERAIN_DNS_CLE_API SOUVERAIN_DNS_CLE_TSIG SOUVERAIN_PASSERELLES_CONFIG SOUVERAIN_CONSOMMATION_JOURNAL SOUVERAIN_REGISTRE_INTERNE SOUVERAIN_REGISTRE_URL SOUVERAIN_CLES_SIGNATURE_IMAGES SOUVERAIN_SYFT SOUVERAIN_OSV_SCANNER SOUVERAIN_OSV_BASE SOUVERAIN_OSV_AGE_MAX_JOURS SOUVERAIN_QUOTAS_DEFAUT
+SIMULER créerait le Secret souverain-api (variables-api.env fusionné avec les valeurs générées) et le Secret souverain-api-fichiers
+SIMULER rendrait infra/platform/deploiement/rendre.sh api registre.site.souverain.internal:5000/souverainnet/api@sha256:0000000000000000000000000000000000000000000000000000000000000000 puis appliquerait le plan de contrôle et le Service
+SIMULER les migrations sont appliquées par l'API à son démarrage ; attendrait le déploiement souverain-api
+ETAPE plateforme/panneau
+SIMULER rendrait infra/platform/deploiement/rendre.sh panneau registre.site.souverain.internal:5000/souverainnet/panneau@sha256:0000000000000000000000000000000000000000000000000000000000000000 puis l'appliquerait
+ALERTE écarts non comblés (variables-api.md §4) : droits du compte de service, volumes de l'ancre d'audit et du journal des passerelles, syft/osv-scanner
+INFO terminé : rôles serveur-controle dns passerelle identite stockage-blocs stockage-objets bases-postgres bases-mariadb admission plateforme. Étape suivante : verifier-installation.sh --inventaire infra/installation/inventaire.exemple-multipostes.yaml

@@ -27,6 +27,53 @@
         "k3s_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
       }
     },
+    "donnees": {
+      "description": "Répliques de données de la région (TDR §6.4, §8.1, §8.2, §8.5). Les nombres sont ceux du TDR : le validateur refuse tout autre (sous le quorum, ou pair).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "classes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "enum": ["bronze", "argent", "or"] }
+        },
+        "objets": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["repliques", "volume", "capacite"],
+          "properties": {
+            "repliques": { "type": "integer", "minimum": 1, "maximum": 9 },
+            "volume": { "type": "string", "pattern": "^[0-9]+(Mi|Gi|Ti)$" },
+            "capacite": { "type": "string", "pattern": "^[0-9]+[MGT]$" }
+          }
+        },
+        "blocs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["repliques"],
+          "properties": { "repliques": { "type": "integer", "minimum": 1, "maximum": 9 } }
+        },
+        "postgres": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["instances", "volume"],
+          "properties": {
+            "instances": { "type": "integer", "minimum": 1, "maximum": 9 },
+            "volume": { "type": "string", "pattern": "^[0-9]+(Mi|Gi|Ti)$" }
+          }
+        },
+        "mariadb": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["membres", "volume"],
+          "properties": {
+            "membres": { "type": "integer", "minimum": 1, "maximum": 9 },
+            "volume": { "type": "string", "pattern": "^[0-9]+(Mi|Gi|Ti)$" }
+          }
+        }
+      }
+    },
     "machines": {
       "type": "array",
       "minItems": 1,
@@ -44,7 +91,22 @@
             "uniqueItems": true,
             "items": {
               "type": "string",
-              "enum": ["socle", "serveur-controle", "noeud-travail", "dns", "passerelle", "identite", "plateforme"]
+              "enum": [
+                "socle",
+                "dhcp",
+                "registre-images",
+                "serveur-controle",
+                "noeud-travail",
+                "dns",
+                "passerelle",
+                "identite",
+                "stockage-blocs",
+                "stockage-objets",
+                "bases-postgres",
+                "bases-mariadb",
+                "admission",
+                "plateforme"
+              ]
             }
           },
           "socle": {
@@ -118,6 +180,66 @@
               },
               "mandataires": { "type": "string", "pattern": "^[0-9a-f.:/,]+$" },
               "extension_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+            }
+          },
+          "donnees": {
+            "description": "Machine porteuse de répliques de données (TDR §7.1 : étiquettes sto et db). La zone est la zone physique (topology.kubernetes.io/zone) ; « porte » dit quelles répliques elle reçoit ; « partitions » nomme les points de montage DÉJÀ préparés par le MOA (l'installateur ne partitionne ni ne formate jamais un disque).",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["zone", "porte"],
+            "properties": {
+              "zone": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,30}$" },
+              "porte": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "type": "string", "enum": ["objets", "blocs", "postgres", "mariadb"] }
+              },
+              "partitions": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "local": { "type": "string", "pattern": "^/[A-Za-z0-9._/-]+$" },
+                  "blocs": { "type": "string", "pattern": "^/[A-Za-z0-9._/-]+$" }
+                }
+              }
+            }
+          },
+          "dhcp": {
+            "description": "Plan d'adressage de gestion servi par Kea (INF-12, INF-17). Deux socles d'un même réseau reçoivent des plages disjointes.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["reseau", "plage_debut", "plage_fin", "routeur"],
+            "properties": {
+              "reseau": { "type": "string", "pattern": "^[0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2}$" },
+              "plage_debut": { "type": "string", "pattern": "^[0-9]{1,3}(\\.[0-9]{1,3}){3}$" },
+              "plage_fin": { "type": "string", "pattern": "^[0-9]{1,3}(\\.[0-9]{1,3}){3}$" },
+              "routeur": { "type": "string", "pattern": "^[0-9]{1,3}(\\.[0-9]{1,3}){3}$" },
+              "serveurs_dns": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "type": "string", "pattern": "^[0-9]{1,3}(\\.[0-9]{1,3}){3}$" }
+              },
+              "serveurs_ntp": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "type": "string", "pattern": "^[0-9]{1,3}(\\.[0-9]{1,3}){3}$" }
+              },
+              "duree_bail": { "type": "integer", "minimum": 300, "maximum": 604800 }
+            }
+          },
+          "registre": {
+            "description": "Zot (miroir d'images, ADR-19). Amorçage : l'image de Zot ne peut venir du registre qu'elle sert ; « present » = déjà chargée dans le moteur, « archive » = archive du MOA (dossier de sources, somme déclarée), « amont » = tirée PAR EMPREINTE depuis l'hôte de versions.lock (réseau ouvert pendant l'installation seulement).",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["amorcage"],
+            "properties": {
+              "amorcage": { "type": "string", "enum": ["present", "archive", "amont"] },
+              "archive": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" },
+              "archive_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "tls": { "type": "boolean" }
             }
           },
           "plateforme": {
