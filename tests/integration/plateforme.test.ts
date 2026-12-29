@@ -631,6 +631,25 @@ describe('ADM-01 — matrice rôles × routes de la plateforme, éprouvée contr
     'POST /api/v1/applications/:applicationId/backups/:sauvegardeId/actions/supprimer': 'sauvegarde.restaurer',
     'GET /api/v1/applications/:applicationId/backups/:sauvegardeId/elements/:element/download':
       'sauvegarde.telecharger',
+    // T3-04 : exercice de perte de site (restauration de contrôle).
+    'POST /api/v1/exercices/perte-de-site': 'sauvegarde.restaurer',
+    // DNS-04 à DNS-09 (h26) : noms de domaine (disponibilité, réservation, actions, enregistrements).
+    'GET /api/v1/domains/check': 'domaine.lire',
+    'GET /api/v1/domains': 'domaine.lire',
+    'POST /api/v1/domains': 'domaine.gerer',
+    'GET /api/v1/domains/:domaineId': 'domaine.lire',
+    'POST /api/v1/domains/:domaineId/actions/:evenement': 'domaine.gerer',
+    'GET /api/v1/domains/:domaineId/records': 'domaine.lire',
+    'POST /api/v1/domains/:domaineId/records': 'domaine.gerer',
+    // SVC-11 à SVC-13 (T5-01) : proxy de sortie et socle des services.
+    'GET /api/v1/egress/rules': 'sortie.lire',
+    'GET /api/v1/egress/rules/:regleId': 'sortie.lire',
+    'POST /api/v1/egress/rules/:regleId/actions/:action': 'sortie.approuver',
+    'GET /api/v1/egress/journal': 'sortie.lire',
+    'GET /api/v1/services': 'noeud.lire',
+    'POST /api/v1/services': 'region.gerer',
+    'POST /api/v1/services/:code/tests': 'region.gerer',
+    'POST /api/v1/services/:code/actions/:action': 'region.gerer',
   };
 
   it('ADM-01 : chaque route de plateforme est gardée par l’action attendue, et aucune route n’échappe à la liste', () => {
