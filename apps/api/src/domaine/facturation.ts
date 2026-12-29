@@ -416,11 +416,13 @@ export async function emettreFacture(
     if (releve.length === 0)
       throw new ErreurMetier('BILLING_NO_USAGE', 409, 'aucune mesure sur ce mois pour ce locataire');
 
-    // Classe de chaque application mesurée (la plus récente de ce nom créée avant la fin du mois), puis plan en vigueur.
+    // Classe de chaque application mesurée : la plus récente de ce nom créée avant la fin du mois (un nom libéré puis repris
+    // ne change pas la classe des mois passés) ; à défaut, la plus ancienne de ce nom. Puis plan en vigueur.
     const noms = [...new Set(releve.map((l) => l.application))];
     const classes = await c.query<{ nom: string; classe: Classe }>(
       `SELECT DISTINCT ON (nom) nom, classe FROM applications
-        WHERE organisation_id = $1 AND nom = ANY($2::text[]) AND cree_le < $3 ORDER BY nom, cree_le DESC`,
+        WHERE organisation_id = $1 AND nom = ANY($2::text[])
+        ORDER BY nom, (cree_le >= $3), CASE WHEN cree_le < $3 THEN -extract(epoch FROM cree_le) ELSE extract(epoch FROM cree_le) END`,
       [organisationId, noms, fin],
     );
     const classeDe = new Map(classes.rows.map((l) => [l.nom, l.classe]));
