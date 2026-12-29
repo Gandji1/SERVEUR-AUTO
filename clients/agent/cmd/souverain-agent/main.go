@@ -21,6 +21,7 @@ Commandes :
   actualiser             récupère la configuration signée (et les mises à jour si elles sont automatiques)
   repli [-json] <nom>    si les noms sont bloqués : cherche comment atteindre ce site (CLI-28), sans rien installer
   importer -dossier D    accepte des fichiers signés remis hors ligne (configuration, fichier d'amorçage ; CLI-03)
+  publier [options] CHEMIN…  dépose un dossier, une archive (zip, tar, tar.gz) ou des fichiers (code ou base) ; l'envoi reprend où il s'est arrêté
   mettre-a-jour [-oui]   cherche une mise à jour signée ; -oui l'applique
   retour-arriere [-oui]  rétablit la version précédente
   routage appliquer|retirer   (service) règle la résolution sélective de systemd-resolved
@@ -52,6 +53,8 @@ func main() {
 		err = cmdRepli(args)
 	case "importer":
 		err = cmdImporter(args)
+	case "publier":
+		err = cmdPublier(args)
 	case "mettre-a-jour":
 		err = cmdMettreAJour(args)
 	case "retour-arriere":
