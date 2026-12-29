@@ -18,7 +18,38 @@ import re
 import shlex
 import sys
 
-ROLES_ORDRE = ["socle", "serveur-controle", "noeud-travail", "dns", "passerelle", "identite", "plateforme"]
+ROLES_ORDRE = [
+    "socle",
+    "dhcp",
+    "registre-images",
+    "serveur-controle",
+    "noeud-travail",
+    "dns",
+    "passerelle",
+    "identite",
+    "stockage-blocs",
+    "stockage-objets",
+    "bases-postgres",
+    "bases-mariadb",
+    "admission",
+    "plateforme",
+]
+# Rôles de la grappe (une seule machine par région, depuis un serveur de contrôle) → genre de données qu'ils posent.
+ROLES_GRAPPE = {
+    "stockage-blocs": "blocs",
+    "stockage-objets": "objets",
+    "bases-postgres": "postgres",
+    "bases-mariadb": "mariadb",
+    "admission": None,
+}
+# Nombre de répliques exigé par le TDR (§6.4 : une seule couche de réplication, trois copies ; DAT-01, DAT-06, DAT-09).
+# Champ du bloc « donnees » qui le porte, et exigence citée dans les messages.
+REPLIQUES_TDR = 3
+CHAMP_REPLIQUES = {"objets": "repliques", "blocs": "repliques", "postgres": "instances", "mariadb": "membres"}
+EXIGENCE = {"objets": "DAT-09", "blocs": "TDR §6.4", "postgres": "DAT-01 et DAT-03", "mariadb": "DAT-06"}
+# Instances applicatives minimales par classe de service (TDR §8.5) → machines de travail distinctes (CLU-09).
+INSTANCES_CLASSE = {"bronze": 1, "argent": 2, "or": 3}
+ALERTES = []
 
 
 def charger(chemin):
@@ -174,12 +205,170 @@ def valider_semantique(inv, erreurs):
     plateformes = [m for m in machines if "plateforme" in m["roles"]]
     if len(plateformes) > 1:
         erreurs.append("plateforme : le rôle est attribué à une seule machine par région")
+    valider_socle(inv, erreurs)
+    valider_donnees(inv, erreurs)
     sources = inv.get("sources", {})
     if "k3s_sha256" in sources and "binaires" not in sources and "dossier_local" not in sources:
         pass  # la somme déclarée est recoupée avec la publication, source par défaut comprise
 
 
+def _quorum(n):
+    return n // 2 + 1
+
+
+def valider_socle(inv, erreurs):
+    """DHCP (Kea) et registre d'images (Zot) : portés par les machines du socle (AUT-01), plages disjointes."""
+    machines = inv["machines"]
+    pools = {}
+    for i, m in enumerate(machines):
+        p = f"machines[{i}] ({m['nom']})"
+        roles = set(m["roles"])
+        if "dhcp" in roles:
+            if "socle" not in roles:
+                erreurs.append(f"{p} : le rôle dhcp s'installe sur une machine du socle (AUT-01, INF-12)")
+            d = m.get("dhcp")
+            if d is None:
+                erreurs.append(f"{p} : le rôle dhcp exige le bloc « dhcp » (plan d'adressage, INF-17 : à fixer par le MOA)")
+                continue
+            try:
+                reseau = ipaddress.IPv4Network(d["reseau"], strict=False)
+                debut = ipaddress.IPv4Address(d["plage_debut"])
+                fin = ipaddress.IPv4Address(d["plage_fin"])
+                routeur = ipaddress.IPv4Address(d["routeur"])
+            except ValueError as e:
+                erreurs.append(f"{p}.dhcp : adresse ou réseau invalide ({e})")
+                continue
+            if debut > fin:
+                erreurs.append(f"{p}.dhcp : la plage commence après sa fin ({debut} > {fin})")
+            if debut not in reseau or fin not in reseau:
+                erreurs.append(f"{p}.dhcp : la plage {debut} - {fin} sort du réseau {reseau}")
+            if routeur not in reseau:
+                erreurs.append(f"{p}.dhcp : le routeur {routeur} n'est pas dans le réseau {reseau}")
+            ip_machine = ipaddress.IPv4Address(m["adresse"]) if _ip_ok(m["adresse"]) else None
+            if ip_machine is not None and debut <= ip_machine <= fin:
+                erreurs.append(f"{p}.dhcp : l'adresse de la machine ({ip_machine}) est dans la plage distribuée")
+            for autre, (r2, d2, f2) in pools.items():
+                if r2 == reseau and not (fin < d2 or debut > f2):
+                    erreurs.append(
+                        f"{p}.dhcp : la plage {debut} - {fin} chevauche celle de {autre} ({d2} - {f2}) : deux serveurs "
+                        "d'un même réseau distribuent des plages DISJOINTES (sinon deux machines reçoivent la même adresse)"
+                    )
+            pools[m["nom"]] = (reseau, debut, fin)
+        if "registre-images" in roles:
+            if "socle" not in roles:
+                erreurs.append(f"{p} : le rôle registre-images s'installe sur une machine du socle (AUT-01, OBS-07)")
+            r = m.get("registre")
+            if r is None:
+                erreurs.append(f"{p} : le rôle registre-images exige le bloc « registre » (amorçage de l'image de Zot)")
+            elif r["amorcage"] == "archive" and not ("archive" in r and "archive_sha256" in r):
+                erreurs.append(f"{p}.registre : l'amorçage par archive exige « archive » et « archive_sha256 »")
+
+
+def _ip_ok(valeur):
+    try:
+        ipaddress.IPv4Address(valeur)
+        return True
+    except ValueError:
+        return False
+
+
+def valider_donnees(inv, erreurs):
+    """Placement multi-machines des données (TDR §6.4, §7.1, §7.3 CLU-09, §8.1, §8.2, DAT-09) : refuse un inventaire qui
+    met toutes les répliques sur une machine, qui descend sous le quorum, ou qui promet une classe de service que les
+    machines ne peuvent pas porter. Les cas tolérés mais fragiles (zone unique, aucune machine de réserve) deviennent
+    des alertes (ALERTES), jamais un silence."""
+    machines = inv["machines"]
+    cfg = inv.get("donnees", {})
+    for r in ROLES_GRAPPE:
+        porteurs = [m for m in machines if r in m["roles"]]
+        if len(porteurs) > 1:
+            erreurs.append(f"{r} : le rôle est attribué à une seule machine par région (trouvé {len(porteurs)})")
+        for m in porteurs:
+            if "serveur-controle" not in m["roles"]:
+                erreurs.append(f"machine {m['nom']} : le rôle {r} s'installe depuis un serveur de contrôle (kubectl)")
+    for i, m in enumerate(machines):
+        d = m.get("donnees")
+        if d is None:
+            continue
+        if not set(m["roles"]) & {"noeud-travail", "serveur-controle"}:
+            erreurs.append(
+                f"machines[{i}] ({m['nom']}).donnees : une machine ne porte des répliques que si elle est membre de la grappe "
+                "(rôle noeud-travail ou serveur-controle)"
+            )
+        p = d.get("partitions", {})
+        if "local" in p and "blocs" in p and p["local"].rstrip("/") == p["blocs"].rstrip("/"):
+            erreurs.append(
+                f"machines[{i}] ({m['nom']}).donnees.partitions : « local » et « blocs » désignent le même chemin ; "
+                "deux usages de stockage tiennent sur deux partitions distinctes (DAT-15 : les bases ne vivent pas sous Longhorn)"
+            )
+        if "blocs" in d["porte"] and "blocs" not in p:
+            erreurs.append(f"machines[{i}] ({m['nom']}).donnees : porter des volumes Longhorn exige partitions.blocs")
+    for role, genre in ROLES_GRAPPE.items():
+        if genre is None or not any(role in m["roles"] for m in machines):
+            continue
+        c = cfg.get(genre)
+        if c is None:
+            erreurs.append(f"donnees.{genre} : obligatoire quand une machine a le rôle {role}")
+            continue
+        n = c[CHAMP_REPLIQUES[genre]]
+        champ = f"donnees.{genre}.{CHAMP_REPLIQUES[genre]}"
+        if n < REPLIQUES_TDR:
+            erreurs.append(
+                f"{champ} : {n} est sous le quorum exigé ({EXIGENCE[genre]} : {REPLIQUES_TDR} répliques, quorum {_quorum(REPLIQUES_TDR)}) ; "
+                "une panne ferait perdre des écritures confirmées (INV-04)"
+            )
+            continue
+        if n != REPLIQUES_TDR:
+            erreurs.append(f"{champ} : {n} répliques ; le TDR en exige {REPLIQUES_TDR} ({EXIGENCE[genre]}, §6.4) et un nombre pair n'ajoute aucune tolérance")
+            continue
+        porteurs = [m for m in machines if genre in m.get("donnees", {}).get("porte", [])]
+        if len(porteurs) == 1:
+            erreurs.append(
+                f"placement {genre} : les {n} répliques seraient toutes sur la machine « {porteurs[0]['nom']} » ; "
+                "la perte de cette machine perd les données (CLU-09 : une réplique par machine distincte)"
+            )
+        elif len(porteurs) < n:
+            erreurs.append(
+                f"placement {genre} : {len(porteurs)} machine(s) porteuse(s) pour {n} répliques ; "
+                f"il en faut {n} DISTINCTES au moins (CLU-09), sinon une panne passe sous le quorum de {_quorum(n)}"
+            )
+        else:
+            zones = sorted({m["donnees"]["zone"] for m in porteurs})
+            if genre == "objets" and len(zones) < 3:
+                erreurs.append(
+                    f"placement objets : {len(zones)} zone(s) physique(s) ({', '.join(zones)}) ; Garage exige trois zones au minimum (DAT-09)"
+                )
+            elif len(zones) < n:
+                ALERTES.append(
+                    f"placement {genre} : {len(zones)} zone(s) pour {n} répliques ; la perte d'une zone entière peut faire "
+                    f"passer sous le quorum de {_quorum(n)} (CLU-09 : des zones distinctes lorsqu'elles existent)"
+                )
+            if len(porteurs) == n and genre in ("objets", "blocs"):
+                ALERTES.append(
+                    f"placement {genre} : aucune machine de réserve ({n} porteuses pour {n} répliques) ; la reconstruction après une perte "
+                    f"attend le remplacement de la machine (TDR §8.4 : n ≥ R+1 = {n + 1}, §7.1 : sto ≥ 4)"
+                )
+    classes = cfg.get("classes", [])
+    travail = [m for m in machines if "noeud-travail" in m["roles"]]
+    for classe in classes:
+        besoin = INSTANCES_CLASSE[classe]
+        if len(travail) < besoin:
+            erreurs.append(
+                f"donnees.classes : la classe {classe} exige {besoin} instance(s) applicative(s) sur des machines distinctes (TDR §8.5, CLU-09) "
+                f"mais l'inventaire compte {len(travail)} nœud(s) de travail"
+            )
+    if "or" in classes:
+        if not any("bases-postgres" in m["roles"] for m in machines):
+            erreurs.append("donnees.classes : la classe or exige une base dédiée (TDR §8.5, DAT-02) : le rôle bases-postgres est absent")
+    for classe in classes:
+        if classe in ("argent", "or") and not any("stockage-objets" in m["roles"] for m in machines):
+            erreurs.append(
+                f"donnees.classes : la classe {classe} range ses fichiers dans l'objet (DAT-16) : le rôle stockage-objets est absent"
+            )
+
+
 def valider(inv, schema):
+    ALERTES.clear()
     erreurs = []
     valider_schema(inv, schema, "inventaire", erreurs)
     if not erreurs:
@@ -220,6 +409,49 @@ def exporter(inv, nom):
         "INV_NOEUD_ID": m.get("noeud", {}).get("id", ""),
         "INV_SOCLES": " ".join(f"{x['nom']}={x['adresse']}" for x in machines if "socle" in x["roles"]),
     }
+    dn = m.get("donnees")
+    cfg = inv.get("donnees", {})
+    out["INV_DONNEES_ZONE"] = dn["zone"] if dn else ""
+    out["INV_DONNEES_PORTE"] = " ".join(dn["porte"]) if dn else ""
+    out["INV_PART_LOCAL"] = dn.get("partitions", {}).get("local", "") if dn else ""
+    out["INV_PART_BLOCS"] = dn.get("partitions", {}).get("blocs", "") if dn else ""
+    for genre in ("objets", "blocs", "postgres", "mariadb"):
+        out[f"INV_PORTEURS_{genre.upper()}"] = " ".join(
+            f"{x['nom']}={x['donnees']['zone']}" for x in machines if genre in x.get("donnees", {}).get("porte", [])
+        )
+    out["INV_CLASSES"] = " ".join(cfg.get("classes", []))
+    out["INV_OBJETS_REPLIQUES"] = cfg.get("objets", {}).get("repliques", "")
+    out["INV_OBJETS_VOLUME"] = cfg.get("objets", {}).get("volume", "")
+    out["INV_OBJETS_CAPACITE"] = cfg.get("objets", {}).get("capacite", "")
+    out["INV_BLOCS_REPLIQUES"] = cfg.get("blocs", {}).get("repliques", "")
+    out["INV_POSTGRES_INSTANCES"] = cfg.get("postgres", {}).get("instances", "")
+    out["INV_POSTGRES_VOLUME"] = cfg.get("postgres", {}).get("volume", "")
+    out["INV_MARIADB_MEMBRES"] = cfg.get("mariadb", {}).get("membres", "")
+    out["INV_MARIADB_VOLUME"] = cfg.get("mariadb", {}).get("volume", "")
+    out["INV_ALERTES"] = "|".join(ALERTES)
+    dh = m.get("dhcp")
+    if dh:
+        out.update(
+            {
+                "INV_DHCP_RESEAU": dh["reseau"],
+                "INV_DHCP_DEBUT": dh["plage_debut"],
+                "INV_DHCP_FIN": dh["plage_fin"],
+                "INV_DHCP_ROUTEUR": dh["routeur"],
+                "INV_DHCP_DNS": ",".join(dh.get("serveurs_dns", [])),
+                "INV_DHCP_NTP": ",".join(dh.get("serveurs_ntp", [])),
+                "INV_DHCP_BAIL": dh.get("duree_bail", 3600),
+            }
+        )
+    rg = m.get("registre")
+    if rg:
+        out.update(
+            {
+                "INV_REGISTRE_AMORCAGE": rg["amorcage"],
+                "INV_REGISTRE_ARCHIVE": rg.get("archive", ""),
+                "INV_REGISTRE_ARCHIVE_SHA256": rg.get("archive_sha256", ""),
+                "INV_REGISTRE_TLS": "non" if rg.get("tls") is False else "oui",
+            }
+        )
     d = m.get("dns")
     if d:
         f = d.get("frontal", {})
@@ -279,6 +511,9 @@ def main(argv):
         for e in erreurs:
             print(f"inventaire invalide : {e}", file=sys.stderr)
         return 3
+    if argv[1] == "valider":
+        for a in ALERTES:
+            print(f"inventaire alerte : {a}", file=sys.stderr)
     if argv[1] == "exporter":
         sys.stdout.write(exporter(inv, argv[4]))
     return 0

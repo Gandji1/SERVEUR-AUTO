@@ -1,0 +1,220 @@
+# Inventaire d'installation SouverainNet — EXEMPLE MULTI-POSTES (aucune valeur réelle, aucun secret).
+# Une région de 9 machines : 2 socles (DHCP Kea et registre Zot par socle, plages DHCP disjointes), 3 serveurs de
+# contrôle, 4 machines de travail réparties sur 3 zones physiques et portant les répliques de données.
+#   - bases (PostgreSQL et MariaDB) : 3 machines db (calcul-1 à 3), une par zone, disque local (DAT-15, INV-06) ;
+#   - objets (Garage) et volumes (Longhorn) : 4 machines sto (calcul-1 à 4), 3 copies sur 3 zones (DAT-09), calcul-4 est
+#     la machine de réserve qui permet la reconstruction après une perte (TDR §8.4 : n ≥ R + 1) ;
+#   - les rôles de grappe (stockage-blocs, stockage-objets, bases-postgres, bases-mariadb, admission, plateforme) sont posés
+#     UNE fois par région, depuis un serveur de contrôle (poly-1) ; les machines de travail ne reçoivent que noeud-travail.
+# « partitions » : points de montage DÉJÀ préparés par le MOA (partition dédiée aux bases et objets locaux, partition
+# dédiée à Longhorn). L'installateur ne partitionne ni ne formate jamais un disque ; preflight.sh vérifie les montages.
+# Adresses 10.60.0.0/24 (réseau de gestion de l'exemple), 192.0.2.0/24 et 203.0.113.0/24 (RFC 5737) : à remplacer.
+version: 1
+domaine: exemple.invalid
+region: mere
+api_virtuelle: 10.60.0.10/24
+registre_images: registre.site.souverain.internal:5000
+machines:
+  - nom: bas-1
+    adresse: 10.60.0.2
+    interface: eno1
+    roles:
+      - socle
+      - dhcp
+      - registre-images
+    socle:
+      pair: 10.60.0.3
+    dhcp:
+      reseau: 10.60.0.0/24
+      plage_debut: 10.60.0.100
+      plage_fin: 10.60.0.149
+      routeur: 10.60.0.1
+      serveurs_dns:
+        - 10.60.0.2
+        - 10.60.0.3
+      serveurs_ntp:
+        - 10.60.0.2
+        - 10.60.0.3
+      duree_bail: 3600
+    registre:
+      amorcage: present
+  - nom: bas-2
+    adresse: 10.60.0.3
+    interface: eno1
+    roles:
+      - socle
+      - dhcp
+      - registre-images
+    socle:
+      pair: 10.60.0.2
+    dhcp:
+      reseau: 10.60.0.0/24
+      plage_debut: 10.60.0.150
+      plage_fin: 10.60.0.199
+      routeur: 10.60.0.1
+      serveurs_dns:
+        - 10.60.0.2
+        - 10.60.0.3
+      serveurs_ntp:
+        - 10.60.0.2
+        - 10.60.0.3
+      duree_bail: 3600
+    registre:
+      amorcage: present
+  - nom: poly-1
+    adresse: 10.60.0.11
+    interface: eno1
+    roles:
+      - serveur-controle
+      - dns
+      - passerelle
+      - identite
+      - stockage-blocs
+      - stockage-objets
+      - bases-postgres
+      - bases-mariadb
+      - admission
+      - plateforme
+    dns:
+      fonction: primaire
+      adresse_autorite: 10.60.0.11
+      reseau_administration: 10.60.0.0/24
+      secondaires:
+        - 10.60.0.12
+        - 10.60.0.13
+    passerelle:
+      image: registre.site.souverain.internal:5000/souverainnet/passerelle
+      empreinte: sha256:0000000000000000000000000000000000000000000000000000000000000000
+    identite:
+      hote: connexion.exemple.invalid
+      mandataires: 10.60.0.11
+    plateforme:
+      api:
+        depot: registre.site.souverain.internal:5000/souverainnet/api
+        empreinte: sha256:0000000000000000000000000000000000000000000000000000000000000000
+      panneau:
+        depot: registre.site.souverain.internal:5000/souverainnet/panneau
+        empreinte: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  - nom: poly-2
+    adresse: 10.60.0.12
+    interface: eno1
+    roles:
+      - serveur-controle
+      - dns
+      - passerelle
+    dns:
+      fonction: secondaire
+      adresse_autorite: 10.60.0.12
+      reseau_administration: 10.60.0.0/24
+      primaire: 10.60.0.11
+      frontal:
+        adresse: 192.0.2.21
+        reseaux_locaux:
+          - 10.70.8.0/22
+        extensions: []
+        debit_par_source: 50
+        certificat_provisoire: true
+    passerelle:
+      image: registre.site.souverain.internal:5000/souverainnet/passerelle
+      empreinte: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  - nom: poly-3
+    adresse: 10.60.0.13
+    interface: eno1
+    roles:
+      - serveur-controle
+      - dns
+    dns:
+      fonction: secondaire
+      adresse_autorite: 10.60.0.13
+      reseau_administration: 10.60.0.0/24
+      primaire: 10.60.0.11
+      frontal:
+        adresse: 192.0.2.22
+        reseaux_locaux:
+          - 10.70.8.0/22
+        extensions: []
+        debit_par_source: 50
+        certificat_provisoire: true
+  - nom: calcul-1
+    adresse: 10.60.0.21
+    interface: eno1
+    roles:
+      - noeud-travail
+    noeud:
+      id: calcul-1-0001
+    donnees:
+      zone: zone-a
+      porte:
+        - objets
+        - blocs
+        - postgres
+        - mariadb
+      partitions:
+        local: /var/lib/rancher/k3s/storage
+        blocs: /var/lib/longhorn
+  - nom: calcul-2
+    adresse: 10.60.0.22
+    interface: eno1
+    roles:
+      - noeud-travail
+    noeud:
+      id: calcul-2-0002
+    donnees:
+      zone: zone-b
+      porte:
+        - objets
+        - blocs
+        - postgres
+        - mariadb
+      partitions:
+        local: /var/lib/rancher/k3s/storage
+        blocs: /var/lib/longhorn
+  - nom: calcul-3
+    adresse: 10.60.0.23
+    interface: eno1
+    roles:
+      - noeud-travail
+    noeud:
+      id: calcul-3-0003
+    donnees:
+      zone: zone-c
+      porte:
+        - objets
+        - blocs
+        - postgres
+        - mariadb
+      partitions:
+        local: /var/lib/rancher/k3s/storage
+        blocs: /var/lib/longhorn
+  - nom: calcul-4
+    adresse: 10.60.0.24
+    interface: eno1
+    roles:
+      - noeud-travail
+    noeud:
+      id: calcul-4-0004
+    donnees:
+      zone: zone-a
+      porte:
+        - objets
+        - blocs
+      partitions:
+        local: /var/lib/rancher/k3s/storage
+        blocs: /var/lib/longhorn
+donnees:
+  classes:
+    - bronze
+    - argent
+    - or
+  objets:
+    repliques: 3
+    volume: 200Gi
+    capacite: 180G
+  blocs:
+    repliques: 3
+  postgres:
+    instances: 3
+    volume: 100Gi
+  mariadb:
+    membres: 3
+    volume: 100Gi

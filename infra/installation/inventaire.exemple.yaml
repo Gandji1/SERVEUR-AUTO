@@ -85,3 +85,5 @@ machines:
     interface: eno1
     roles: [noeud-travail]
     noeud: { id: calcul-1-0001 }
+# Données répliquées sur plusieurs machines (stockage d'objets et de volumes, bases PostgreSQL et MariaDB, admission, DHCP, registre
+# d'images) : voir infra/installation/inventaire.exemple-multipostes.yaml et docs/exploitation/installation-multi-postes.md.
