@@ -68,7 +68,11 @@ export function modalitesBridgeManquantes(m: Partial<ModalitesBridge> | undefine
   for (const k of ['domaineRelais', 'machineRelais', 'relaisMedia'] as const)
     if (typeof m[k] !== 'string' || m[k].trim() === '') manque.push(k);
   const adr = m.adrComposants;
-  if (!Array.isArray(adr) || adr.length !== 3 || adr.some((a) => !/^ADR-\d{2,3}$/.test(a)))
+  if (
+    !Array.isArray(adr) ||
+    adr.length !== 3 ||
+    adr.some((a: unknown) => typeof a !== 'string' || !/^ADR-\d{2,3}$/.test(a))
+  )
     manque.push('adrComposants');
   return manque;
 }

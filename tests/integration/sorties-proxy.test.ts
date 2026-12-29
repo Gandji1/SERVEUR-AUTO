@@ -485,7 +485,7 @@ describe('SVC-11, APP-12 — réconciliation : configuration, rechargement, poli
         supprimes.push(`${kind}/${espace}/${nom}`);
         return Promise.resolve();
       },
-    } as unknown as Parameters<typeof tourProxySortie>[0]['grappe'];
+    } as unknown as NonNullable<Parameters<typeof tourProxySortie>[0]['grappe']>;
     const a = await applicationApprouvee();
     const t1 = await tourProxySortie({ pool: base.pool, proxy, grappe });
     expect(t1).toMatchObject({ rechargee: true });

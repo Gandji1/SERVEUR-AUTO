@@ -228,9 +228,10 @@ describe('SVC-13 — activé après réussite des essais, désactivable sans eff
     const confB = rendreConfigurationProxy(avant.actives.filter((r) => r.applicationId === a2.id));
     const instantane = async () =>
       (
-        await base.proprietaire.query('SELECT id, etat, version FROM applications WHERE id = ANY($1) ORDER BY id', [
-          [a2.id, site.id],
-        ])
+        await base.proprietaire.query<{ id: string; etat: string; version: number }>(
+          'SELECT id, etat, version FROM applications WHERE id = ANY($1) ORDER BY id',
+          [[a2.id, site.id]],
+        )
       ).rows;
     const etatsAvant = await instantane();
     expect((await desactiver('appels')).etat).toBe('INACTIF');

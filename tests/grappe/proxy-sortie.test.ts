@@ -92,7 +92,10 @@ let ipProxy = '';
 let ipVoisin = '';
 const jeu = (): unknown[] => objetsReseauSortie([REGLE], EMPLACEMENT);
 const attendre = async (cond: () => boolean, ms = 60_000): Promise<void> => {
-  for (const fin = Date.now() + ms; Date.now() < fin; await attente(2000)) if (cond()) return;
+  for (const fin = Date.now() + ms; Date.now() < fin;) {
+    if (cond()) return;
+    await attente(2000);
+  }
   throw new Error('condition non atteinte dans le délai');
 };
 

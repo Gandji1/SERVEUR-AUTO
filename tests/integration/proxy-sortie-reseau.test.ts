@@ -9,7 +9,7 @@
  * Ressources Docker préfixées « h33- », retirées à la fin. Images : mirror.gcr.io (Docker Hub est saturé).
  */
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -95,7 +95,7 @@ function depuis(service: string, portProxy: number | null, url: string): Reponse
 }
 
 let base: Awaited<ReturnType<typeof baseDeTest>>;
-let dossier: string;
+let dossier = '';
 let proxy: PorteProxy;
 let permissif = true;
 let proxyDemarre = false;
@@ -209,7 +209,7 @@ beforeAll(async () => {
 afterAll(async () => {
   for (const n of ['squid', 'svc-a', 'svc-b', 'serveur']) docker(['rm', '-f', `${P}-${n}`], { ok: true });
   for (const r of [RES_INT, RES_EXT]) docker(['network', 'rm', r], { ok: true });
-  if (dossier !== undefined) rmSync(dossier, { recursive: true, force: true });
+  if (dossier !== '') rmSync(dossier, { recursive: true, force: true });
   await base.fermer();
 });
 
