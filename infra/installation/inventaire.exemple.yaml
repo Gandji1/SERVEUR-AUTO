@@ -83,7 +83,30 @@ machines:
   - nom: calcul-1
     adresse: 10.60.0.21
     interface: eno1
-    roles: [noeud-travail]
+    roles: [noeud-travail, falco]
     noeud: { id: calcul-1-0001 }
+  # Rôles complémentaires (T6-01, h43). Machine d'administration : autorité de certification de la région (la racine reste hors ligne,
+  # le MOA dépose clés et certificats dans /etc/souverain/secrets), antivirus (clamd interne) et supervision.
+  - nom: sup-1
+    adresse: 10.60.0.30
+    interface: eno1
+    roles: [pki, antivirus, supervision]
+    pki:
+      hote: ca.site.souverain.internal
+    antivirus:
+      miroir_signatures: http://miroir.site.souverain.internal/clamav
+    supervision:
+      passerelle_sms: http://10.60.0.2:8080/alerte
+  # Site de sauvegarde : HORS GRAPPE, autre site (adresse de documentation RFC 5737). Le pool ZFS et ses jeux de données sont préparés par le MOA.
+  - nom: sauv-1
+    adresse: 198.51.100.10
+    interface: eno1
+    roles: [site-sauvegarde]
+    site_sauvegarde:
+      zfs_jeux: [sauvegarde/restic, sauvegarde/garage]
+      garage_donnees: /sauvegarde/garage
+      garage_capacite: 20T
+# Rôles « gvisor » (APP-14) et « proxy-sortie » (SVC-11) : REFUSÉS tant que versions.lock n'a pas de section [gvisor] / [squid] (« version
+# à figer par le MOA »). Une fois figées : ajouter gvisor à un nœud de travail, proxy-sortie au serveur de contrôle qui porte plateforme.
 # Données répliquées sur plusieurs machines (stockage d'objets et de volumes, bases PostgreSQL et MariaDB, admission, DHCP, registre
 # d'images) : voir infra/installation/inventaire.exemple-multipostes.yaml et docs/exploitation/installation-multi-postes.md.

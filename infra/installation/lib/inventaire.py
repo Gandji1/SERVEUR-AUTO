@@ -23,8 +23,12 @@ ROLES_ORDRE = [
     "socle",
     "dhcp",
     "registre-images",
+    "pki",
+    "site-sauvegarde",
     "serveur-controle",
     "noeud-travail",
+    "gvisor",
+    "falco",
     "dns",
     "passerelle",
     "identite",
@@ -33,7 +37,10 @@ ROLES_ORDRE = [
     "bases-postgres",
     "bases-mariadb",
     "admission",
+    "antivirus",
     "plateforme",
+    "proxy-sortie",
+    "supervision",
 ]
 # Rôles de la grappe (une seule machine par région, depuis un serveur de contrôle) → genre de données qu'ils posent.
 ROLES_GRAPPE = {
@@ -42,6 +49,7 @@ ROLES_GRAPPE = {
     "bases-postgres": "postgres",
     "bases-mariadb": "mariadb",
     "admission": None,
+    "proxy-sortie": None,
 }
 # Nombre de répliques exigé par le TDR (§6.4 : une seule couche de réplication, trois copies ; DAT-01, DAT-06, DAT-09).
 # Champ du bloc « donnees » qui le porte, et exigence citée dans les messages.
@@ -207,6 +215,7 @@ def valider_semantique(inv, erreurs):
     if len(plateformes) > 1:
         erreurs.append("plateforme : le rôle est attribué à une seule machine par région")
     valider_socle(inv, erreurs)
+    valider_complements(inv, erreurs)
     valider_donnees(inv, erreurs)
     sources = inv.get("sources", {})
     if "k3s_sha256" in sources and "binaires" not in sources and "dossier_local" not in sources:
@@ -263,6 +272,48 @@ def valider_socle(inv, erreurs):
                 erreurs.append(f"{p} : le rôle registre-images exige le bloc « registre » (amorçage de l'image de Zot)")
             elif r["amorcage"] == "archive" and not ("archive" in r and "archive_sha256" in r):
                 erreurs.append(f"{p}.registre : l'amorçage par archive exige « archive » et « archive_sha256 »")
+
+
+def valider_complements(inv, erreurs):
+    """Rôles complémentaires : supervision, pki, site-sauvegarde, antivirus, proxy-sortie, gvisor, falco."""
+    for i, m in enumerate(inv["machines"]):
+        p = f"machines[{i}] ({m['nom']})"
+        roles = set(m["roles"])
+        if "supervision" in roles and "supervision" not in m:
+            erreurs.append(f"{p} : le rôle supervision exige le bloc « supervision » (passerelle SMS d'alerte hors bande, OBS-02)")
+        if "pki" in roles and "pki" not in m:
+            erreurs.append(f"{p} : le rôle pki exige le bloc « pki » (nom d'hôte de l'autorité de la région)")
+        if "site-sauvegarde" in roles:
+            if "site_sauvegarde" not in m:
+                erreurs.append(f"{p} : le rôle site-sauvegarde exige le bloc « site_sauvegarde » (jeux de données ZFS, dossier de Garage)")
+            if roles & {"serveur-controle", "noeud-travail"}:
+                erreurs.append(
+                    f"{p} : le site de sauvegarde est HORS GRAPPE (TDR §6.1, E-25 §8) : il ne porte ni serveur-controle ni noeud-travail"
+                )
+        if "gvisor" in roles and not roles & {"noeud-travail", "serveur-controle"}:
+            erreurs.append(f"{p} : le rôle gvisor s'installe sur une machine de la grappe (noeud-travail ou serveur-controle, APP-14)")
+        if "proxy-sortie" in roles and "plateforme" not in roles:
+            erreurs.append(
+                f"{p} : le rôle proxy-sortie s'installe depuis la machine qui porte plateforme (l'image du réconciliateur est celle de l'API)"
+            )
+        for bloc in ("supervision", "pki", "site_sauvegarde"):
+            role = bloc.replace("_", "-")
+            if bloc in m and role not in roles:
+                erreurs.append(f"{p} : le bloc « {bloc} » exige le rôle {role}")
+        if "antivirus" in m and "antivirus" not in roles:
+            erreurs.append(f"{p} : le bloc « antivirus » exige le rôle antivirus")
+        sauv = m.get("site_sauvegarde")
+        if sauv is not None and "ecoute" in sauv:
+            _ip(sauv["ecoute"], f"{p}.site_sauvegarde.ecoute", erreurs)
+        av = m.get("antivirus")
+        if av is not None and "ecoute" in av:
+            _ip(av["ecoute"], f"{p}.antivirus.ecoute", erreurs)
+    pki = [m for m in inv["machines"] if "pki" in m["roles"]]
+    if len(pki) > 1:
+        erreurs.append(f"pki : une seule autorité intermédiaire par région dans l'inventaire (trouvé {len(pki)}) ; le second socle la reçoit par la procédure de E-06")
+    sup = [m for m in inv["machines"] if "supervision" in m["roles"]]
+    if len(sup) > 1:
+        erreurs.append(f"supervision : le rôle est attribué à une seule machine par région (trouvé {len(sup)})")
 
 
 def _ip_ok(valeur):
@@ -487,6 +538,23 @@ def exporter(inv, nom):
         out["INV_API_EMPREINTE"] = p["api"]["empreinte"]
         out["INV_PANNEAU_DEPOT"] = p["panneau"]["depot"]
         out["INV_PANNEAU_EMPREINTE"] = p["panneau"]["empreinte"]
+    sp = m.get("supervision")
+    if sp:
+        out["INV_SUP_SMS"] = sp["passerelle_sms"]
+    pk = m.get("pki")
+    if pk:
+        out["INV_PKI_HOTE"] = pk["hote"]
+    ss = m.get("site_sauvegarde")
+    if ss:
+        out["INV_SITE_JEUX"] = " ".join(ss["zfs_jeux"])
+        out["INV_SITE_GARAGE"] = ss["garage_donnees"]
+        out["INV_SITE_CAPACITE"] = ss["garage_capacite"]
+        out["INV_SITE_ECOUTE"] = ss.get("ecoute", "")
+        out["INV_SITE_DEPOT_RESTIC"] = ss.get("depot_restic", "")
+    av = m.get("antivirus")
+    if av:
+        out["INV_AV_ECOUTE"] = av.get("ecoute", "")
+        out["INV_AV_MIROIR"] = av.get("miroir_signatures", "")
     return "".join(f"{k}={q(v)}\n" for k, v in out.items())
 
 

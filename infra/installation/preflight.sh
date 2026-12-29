@@ -38,7 +38,7 @@ done
 ROLES_DEMANDES=${ROLES_DEMANDES//,/ }
 for r in $ROLES_DEMANDES; do
   case "$r" in
-    socle | dhcp | registre-images | serveur-controle | noeud-travail | dns | passerelle | identite | stockage-blocs | stockage-objets | bases-postgres | bases-mariadb | admission | plateforme) ;;
+    socle | dhcp | registre-images | serveur-controle | noeud-travail | dns | passerelle | identite | stockage-blocs | stockage-objets | bases-postgres | bases-mariadb | admission | plateforme | pki | site-sauvegarde | gvisor | falco | antivirus | proxy-sortie | supervision) ;;
     *) echo "rôle inconnu : $r" >&2; exit "$E_USAGE" ;;
   esac
 done
@@ -54,7 +54,7 @@ if [ -n "$INVENTAIRE" ]; then
   charger_inventaire "$INVENTAIRE" "$MACHINE"
   [ -n "$ROLES_DEMANDES" ] || ROLES_DEMANDES=$INV_ROLES
 fi
-[ -n "$ROLES_DEMANDES" ] || ROLES_DEMANDES="socle dhcp registre-images serveur-controle noeud-travail dns passerelle identite stockage-blocs stockage-objets bases-postgres bases-mariadb admission plateforme"
+[ -n "$ROLES_DEMANDES" ] || ROLES_DEMANDES="socle dhcp registre-images pki site-sauvegarde serveur-controle noeud-travail gvisor falco dns passerelle identite stockage-blocs stockage-objets bases-postgres bases-mariadb admission antivirus plateforme proxy-sortie supervision"
 
 # --- Seuils ------------------------------------------------------------------------------------------------------
 seuil_coeurs=0
@@ -64,6 +64,7 @@ for r in $ROLES_DEMANDES; do
     socle | dhcp | registre-images) c=4 m=16 ;;
     serveur-controle | identite | plateforme | stockage-blocs | stockage-objets | bases-postgres | bases-mariadb | admission) c=8 m=32 ;;
     noeud-travail) c=32 m=128 ;;
+    site-sauvegarde) c=8 m=64 ;; # TDR §5.3 : machine de sauvegarde, 8 cœurs, 64 Go
     dns | passerelle) c=8 m=16 ;;
     *) c=4 m=16 ;;
   esac
@@ -136,7 +137,7 @@ if python3 -c 'import yaml' >/dev/null 2>&1; then ok python-yaml "PyYAML disponi
 else alerte python-yaml "PyYAML absent (paquet python3-yaml) : fournir l'inventaire en .json ou installer le paquet"; fi
 for r in $ROLES_DEMANDES; do
   case "$r" in
-    dns | passerelle | identite | socle | registre-images)
+    dns | passerelle | identite | socle | registre-images | pki | site-sauvegarde | antivirus | falco | supervision)
       if command -v podman >/dev/null 2>&1 || command -v docker >/dev/null 2>&1; then ok "moteur-conteneurs-$r" "moteur présent"
       else alerte "moteur-conteneurs-$r" "aucun moteur de conteneurs (podman ou docker) : requis pour le rôle $r, non figé dans versions.lock (décision B7)"; fi
       ;;
@@ -144,6 +145,15 @@ for r in $ROLES_DEMANDES; do
 done
 for r in $ROLES_DEMANDES; do
   case "$r" in
+    pki)
+      if command -v openssl >/dev/null 2>&1; then ok "outil-openssl-$r" "openssl présent (contrôle de la chaîne de PKI avant installation)"
+      else erreur "outil-openssl-$r" "openssl absent : le rôle pki contrôle la chaîne déposée par le MOA (contrainte de noms critique, PKI-01)"; fi
+      ;;
+    site-sauvegarde)
+      if command -v zfs >/dev/null 2>&1; then ok "outil-zfs-$r" "zfs présent"
+      elif [ "$LABO" = 1 ]; then alerte "outil-zfs-$r" "zfs absent (paquets non figés dans versions.lock : prérequis du MOA ; laboratoire : toléré)"
+      else erreur "outil-zfs-$r" "zfs absent : le MOA prépare la machine de sauvegarde et son pool ZFS (TDR §5.3) ; l'installateur ne formate rien"; fi
+      ;;
     admission)
       if command -v node >/dev/null 2>&1; then ok "outil-node-$r" "node présent (rendu du manifeste Kyverno par rendre.mjs)"
       else erreur "outil-node-$r" "node absent : le rôle admission rend le manifeste Kyverno avec infra/platform/admission/kyverno/rendre.mjs (Node de versions.lock [node] et « npm ci » dans le dépôt)"; fi
@@ -229,6 +239,10 @@ ports_du_role() { # rôle → lignes « proto port portée » (portée : * ou ad
     registre-images) printf 'tcp 5000 *\n' ;;
     dhcp) printf 'udp 67 *\n' ;;
     identite) printf 'tcp 8443 *\n' ;;
+    pki) printf 'tcp 9000 %s\n' "${INV_ADRESSE:-*}" ;;
+    antivirus) printf 'tcp 3310 %s\n' "${INV_AV_ECOUTE:-${INV_ADRESSE:-*}}" ;;
+    site-sauvegarde) printf 'tcp 3900 %s\ntcp 3901 127.0.0.1\ntcp 3903 127.0.0.1\n' "${INV_SITE_ECOUTE:-${INV_ADRESSE:-*}}" ;;
+    supervision) printf 'tcp 9090 127.0.0.1\ntcp 9093 127.0.0.1\ntcp 3100 127.0.0.1\ntcp 12345 127.0.0.1\ntcp 12346 127.0.0.1\ntcp 3000 %s\n' "${INV_ADRESSE:-*}" ;;
     *) : ;;
   esac
 }
