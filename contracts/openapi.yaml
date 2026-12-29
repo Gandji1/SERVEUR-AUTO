@@ -207,7 +207,7 @@ paths:
     get:
       tags: [infrastructure]
       operationId: consulterHistoriqueReglage
-      description: "P0-1 — historique en ajout seul, du plus récent au plus ancien ; le paramètre avant donne la version à partir de laquelle remonter."
+      description: 'P0-1 — historique en ajout seul, du plus récent au plus ancien ; le paramètre avant donne la version à partir de laquelle remonter.'
       parameters:
         - { name: limite, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 200 } }
         - { name: avant, in: query, required: false, schema: { type: integer, minimum: 1 } }
