@@ -33,9 +33,11 @@ export function visiteursDeLEnvironnement(env: Env, profil: 'dev' | 'prod'): Con
     return undefined;
   }
   const origine = env['SOUVERAIN_VISITEURS_ORIGINE'];
-  if (origine === undefined || origine === '') throw new Error('variable d’environnement requise : SOUVERAIN_VISITEURS_ORIGINE');
+  if (origine === undefined || origine === '')
+    throw new Error('variable d’environnement requise : SOUVERAIN_VISITEURS_ORIGINE');
   if (!/^https?:\/\/[^/\s]+\/realms\/visiteurs$/.test(issuer)) throw new Error('SOUVERAIN_VISITEURS_EMETTEUR invalide');
-  if (!/^https?:\/\/[^/\s]+$/.test(origine)) throw new Error('SOUVERAIN_VISITEURS_ORIGINE invalide (origine sans chemin)');
+  if (!/^https?:\/\/[^/\s]+$/.test(origine))
+    throw new Error('SOUVERAIN_VISITEURS_ORIGINE invalide (origine sans chemin)');
   if (profil === 'prod' && (!issuer.startsWith('https://') || !origine.startsWith('https://')))
     throw new Error('profil prod : https exigé pour l’émetteur et l’origine des visiteurs');
   const admin = env['SOUVERAIN_VISITEURS_ADMIN_URL'];

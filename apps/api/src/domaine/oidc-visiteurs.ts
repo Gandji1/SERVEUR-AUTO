@@ -212,7 +212,8 @@ export async function verifierJetonIdentite(
   if (entete['crit'] !== undefined) throw non('extension critique');
   if (entete['typ'] !== undefined && entete['typ'] !== 'JWT') throw non('type d’en-tête');
   const cle = await cles.trouver(typeof entete['kid'] === 'string' ? entete['kid'] : '');
-  if (cle === undefined || cle.kty !== spec.kty || (cle.alg !== undefined && cle.alg !== alg)) throw non('clé inconnue');
+  if (cle === undefined || cle.kty !== spec.kty || (cle.alg !== undefined && cle.alg !== alg))
+    throw non('clé inconnue');
   const ok = verify(
     'sha256',
     Buffer.from(`${t}.${ch}`),
@@ -339,7 +340,11 @@ export async function ouvrirSessionVisiteur(pool: pg.Pool, c: ConfigVisiteurs, s
        VALUES ($1, $2, now() + make_interval(secs => $3))`,
       [empreinte(temoin), compte.id, c.dureeMaxS ?? DUREE_MAX_DEFAUT_S],
     );
-    await auditer(cl, { auteur: `visiteur:${compte.id}`, action: 'compte_souverain.connexion', ressource: `compte/${compte.id}` });
+    await auditer(cl, {
+      auteur: `visiteur:${compte.id}`,
+      action: 'compte_souverain.connexion',
+      ressource: `compte/${compte.id}`,
+    });
   });
   return temoin;
 }
@@ -368,9 +373,10 @@ export async function validerSessionVisiteur(
   );
   const l = r.rows[0];
   if (l === undefined) {
-    await pool.query('UPDATE sessions_visiteurs SET revoque_le = now() WHERE temoin_empreinte = $1 AND revoque_le IS NULL', [
-      empreinte(temoin),
-    ]);
+    await pool.query(
+      'UPDATE sessions_visiteurs SET revoque_le = now() WHERE temoin_empreinte = $1 AND revoque_le IS NULL',
+      [empreinte(temoin)],
+    );
     throw new ErreurMetier('SESSION_EXPIRED', 401, 'session expirée ou révoquée : reconnectez-vous');
   }
   return { session: l.id, compteId: l.compte_id, authentifieLe: l.authentifie_le };

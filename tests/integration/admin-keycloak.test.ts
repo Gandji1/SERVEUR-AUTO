@@ -32,37 +32,60 @@ beforeAll(async () => {
       };
       if (url === '/realms/visiteurs/protocol/openid-connect/token') {
         jetons++;
-        return tokenStatut === 200 ? json(200, { access_token: `jeton-${String(jetons)}`, expires_in: 60 }) : json(tokenStatut);
+        if (tokenStatut === 200) json(200, { access_token: `jeton-${String(jetons)}`, expires_in: 60 });
+        else json(tokenStatut);
+        return;
       }
-      if (req.headers.authorization === undefined) return json(401);
-      const p = '/admin/realms/visiteurs';
+      if (req.headers.authorization === undefined) {
+        json(401);
+        return;
+      }
       const m = /^\/admin\/realms\/visiteurs\/clients(?:\/([^/?]+))?(?:\?(.*))?$/.exec(url);
       if (m !== null) {
         const [, id, q] = m;
         const cid = new URLSearchParams(q).get('clientId');
-        if (req.method === 'GET' && id === undefined)
-          return json(200, [...clients.values()].filter((c) => cid === null || c.clientId === cid));
+        if (req.method === 'GET' && id === undefined) {
+          json(
+            200,
+            [...clients.values()].filter((c) => cid === null || c.clientId === cid),
+          );
+          return;
+        }
         if (req.method === 'POST') {
           const c = JSON.parse(corps) as { clientId: string; redirectUris: string[] };
           clients.set(c.clientId, { id: `id-${c.clientId}`, ...c });
-          return json(201);
+          json(201);
+          return;
         }
         if (req.method === 'PUT' && id !== undefined) {
           const c = JSON.parse(corps) as { clientId: string; redirectUris: string[] };
           clients.set(c.clientId, { id, ...c });
-          return json(204);
+          json(204);
+          return;
         }
         if (req.method === 'DELETE' && id !== undefined) {
           for (const [k, v] of clients) if (v.id === id) clients.delete(k);
-          return json(204);
+          json(204);
+          return;
         }
       }
       const u = /^\/admin\/realms\/visiteurs\/users\/([^/]+)(\/consents)?$/.exec(url);
-      if (u !== null && url.startsWith(p)) {
+      if (u !== null) {
         const id = decodeURIComponent(u[1] ?? '');
-        if (req.method === 'GET' && u[2] === undefined) return utilisateurs.has(id) ? json(200, { id, username: 'x' }) : json(404);
-        if (req.method === 'GET') return json(200, [{ clientId: 'visiteur-a' }]);
-        if (req.method === 'DELETE') return utilisateurs.delete(id) ? json(204) : json(404);
+        if (req.method === 'GET' && u[2] === undefined) {
+          if (utilisateurs.has(id)) json(200, { id, username: 'x' });
+          else json(404);
+          return;
+        }
+        if (req.method === 'GET') {
+          json(200, [{ clientId: 'visiteur-a' }]);
+          return;
+        }
+        if (req.method === 'DELETE') {
+          if (utilisateurs.delete(id)) json(204);
+          else json(404);
+          return;
+        }
       }
       json(404);
     });
@@ -71,7 +94,11 @@ beforeAll(async () => {
   base = `http://127.0.0.1:${String((serveur.address() as AddressInfo).port)}`;
 });
 afterAll(async () => {
-  await new Promise<void>((ok) => serveur.close(() => ok()));
+  await new Promise<void>((ok) =>
+    serveur.close(() => {
+      ok();
+    }),
+  );
 });
 let t = 0;
 beforeEach(() => {
@@ -83,7 +110,13 @@ beforeEach(() => {
   t = 0;
 });
 const admin = () =>
-  new AdminKeycloakHttp({ base, realm: 'visiteurs', client: 'souverain-admin-visiteurs', secret: () => 'secret-de-fichier', horloge: () => (t += 1000) });
+  new AdminKeycloakHttp({
+    base,
+    realm: 'visiteurs',
+    client: 'souverain-admin-visiteurs',
+    secret: () => 'secret-de-fichier',
+    horloge: () => (t += 1000),
+  });
 
 describe('SVC-02 — administration des clients', () => {
   it('SVC-02 : crée puis met à jour (même identifiant interne), liste, supprime ; jeton de compte de service réutilisé', async () => {
@@ -107,14 +140,19 @@ describe('SVC-02 — administration des clients', () => {
     tokenStatut = 401;
     await expect(admin().listerClients()).rejects.toThrow(/jeton 401/);
     tokenStatut = 200;
-    await expect(admin().enregistrerClient(representationClient('visiteur-a-0a0a0a0a', ['https://a.b/1']))).resolves.toBeUndefined();
+    await expect(
+      admin().enregistrerClient(representationClient('visiteur-a-0a0a0a0a', ['https://a.b/1'])),
+    ).resolves.toBeUndefined();
   });
 });
 
 describe('JUR-07 — lecture et suppression d’un compte', () => {
   it('JUR-07 : lecture (profil et consentements), absent = null ; suppression idempotente (404 = déjà supprimé)', async () => {
     const a = admin();
-    expect(await a.lireUtilisateur('u-1')).toEqual({ profil: { id: 'u-1', username: 'x' }, consentements: [{ clientId: 'visiteur-a' }] });
+    expect(await a.lireUtilisateur('u-1')).toEqual({
+      profil: { id: 'u-1', username: 'x' },
+      consentements: [{ clientId: 'visiteur-a' }],
+    });
     expect(await a.lireUtilisateur('absent')).toBeNull();
     await a.supprimerUtilisateur('u-1');
     await a.supprimerUtilisateur('u-1');

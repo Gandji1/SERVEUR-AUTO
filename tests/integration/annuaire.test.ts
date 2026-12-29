@@ -45,7 +45,11 @@ const declarer = (
 ): ReturnType<typeof consentirAnnuaire> =>
   tx((c) => consentirAnnuaire(c, X, a.organisationId, a.id, { titre, categorie, motsCles }));
 const chercher = (q?: string, categorie?: string, limite = 50) =>
-  rechercherAnnuaire(base.pool, { ...(q !== undefined ? { q } : {}), ...(categorie !== undefined ? { categorie } : {}), limite });
+  rechercherAnnuaire(base.pool, {
+    ...(q !== undefined ? { q } : {}),
+    ...(categorie !== undefined ? { categorie } : {}),
+    limite,
+  });
 const titres = async (q?: string, categorie?: string): Promise<string[]> =>
   (await chercher(q, categorie)).map((r) => r.titre).sort();
 
@@ -112,9 +116,9 @@ describe('SVC-01 — seuls les sites actifs sont servis', () => {
     const a = await creerApplicationEssai(base.proprietaire, { etat: 'DEGRADEE' });
     await declarer(a, `Degradee ${sfx}`);
     expect(await titres(`degradee ${sfx}`)).toHaveLength(1);
-    await base.proprietaire.query("ALTER TABLE organisations DISABLE TRIGGER ALL");
+    await base.proprietaire.query('ALTER TABLE organisations DISABLE TRIGGER ALL');
     await base.proprietaire.query("UPDATE organisations SET etat = 'SUSPENDUE' WHERE id = $1", [a.organisationId]);
-    await base.proprietaire.query("ALTER TABLE organisations ENABLE TRIGGER ALL");
+    await base.proprietaire.query('ALTER TABLE organisations ENABLE TRIGGER ALL');
     expect(await titres(`degradee ${sfx}`)).toEqual([]);
   });
 
@@ -171,8 +175,8 @@ describe('SVC-01 — recherche', () => {
     expect(await titres(`sur ${sfx} | !zzz`)).toEqual([]); // `|` n'est pas un OU de tsquery : opérateur ignoré, terme exigé
     await expect(chercher('a'.repeat(101))).rejects.toMatchObject({ statut: 400 });
     await expect(chercher('x', 'Pas Valide')).rejects.toMatchObject({ statut: 400 });
-    const n = await base.pool.query('SELECT count(*)::int AS n FROM annuaire_sites');
-    expect(n.rows[0].n).toBeGreaterThan(0);
+    const n = await base.pool.query<{ n: number }>('SELECT count(*)::int AS n FROM annuaire_sites');
+    expect(n.rows[0]?.n).toBeGreaterThan(0);
   });
 
   it('SVC-01 : la recherche ne renvoie que des champs publics (pas d’organisation, pas de consentement)', async () => {
@@ -190,7 +194,13 @@ describe('SVC-01 — validation et base', () => {
     expect(() => validerDeclaration({ titre: 'a', categorie: 'ok', motsCles: [] })).toThrow();
     expect(() => validerDeclaration({ titre: 'ok', categorie: 'Pas Ok', motsCles: [] })).toThrow();
     expect(() => validerDeclaration({ titre: 'ok', categorie: 'ok', motsCles: ['a,b'] })).toThrow();
-    expect(() => validerDeclaration({ titre: 'ok', categorie: 'ok', motsCles: Array(11).fill('mot').map((m, i) => `${m}${String(i)}`) })).toThrow();
+    expect(() =>
+      validerDeclaration({
+        titre: 'ok',
+        categorie: 'ok',
+        motsCles: Array.from({ length: 11 }, (_, i) => `mot${String(i)}`),
+      }),
+    ).toThrow();
     expect(validerDeclaration({ titre: ' ok ', categorie: 'ok', motsCles: ['Mot', 'mot'] })).toEqual({
       titre: 'ok',
       categorie: 'ok',
@@ -208,7 +218,12 @@ describe('SVC-01 — validation et base', () => {
     await expect(ins('ok ok', ['x'.repeat(31)])).rejects.toThrow(/annuaire_sites/);
     await expect(ins('ok ok', ['a'])).rejects.toThrow(/annuaire_sites/);
     await expect(ins('ok\u0007ok', [])).rejects.toThrow(/annuaire_sites/);
-    await expect(ins('ok ok', Array(11).fill('motmot'))).rejects.toThrow(/annuaire_sites/);
+    await expect(
+      ins(
+        'ok ok',
+        Array.from({ length: 11 }, () => 'motmot'),
+      ),
+    ).rejects.toThrow(/annuaire_sites/);
     await expect(ins('AKIAIOSFODNN7EXAMPLE', [])).rejects.toThrow(/sans_secret/);
   });
 });

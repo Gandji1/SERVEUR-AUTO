@@ -116,7 +116,9 @@ describe('SVC-02 — connexion nominale', () => {
 describe('SVC-02 — redirection non validée', () => {
   it('SVC-02 : l’adresse de retour est celle de la configuration, jamais celle de la requête de retour', async () => {
     const c = await demarrer();
-    const r = { ...c.retour, redirect_uri: 'https://attaquant.exemple/vol' } as RetourAutorisation & { redirect_uri: string };
+    const r = { ...c.retour, redirect_uri: 'https://attaquant.exemple/vol' } as RetourAutorisation & {
+      redirect_uri: string;
+    };
     await finir(r, c.temoin);
     expect(op.echanges.at(-1)?.get('redirect_uri')).toBe(cfg.redirection);
     expect(op.echanges.at(-1)?.get('client_id')).toBe(cfg.client);
@@ -246,7 +248,9 @@ describe('SVC-02 — mélange d’émetteurs (mix-up)', () => {
 
   it('SVC-02 : le retour d’erreur du fournisseur (access_denied) ne crée aucune session', async () => {
     const c = await demarrer();
-    expect(await motif(finir({ ...c.retour, code: undefined, erreur: 'access_denied' }, c.temoin))).toBe('refus du fournisseur');
+    expect(await motif(finir({ ...c.retour, code: undefined, erreur: 'access_denied' }, c.temoin))).toBe(
+      'refus du fournisseur',
+    );
     expect(op.echanges).toHaveLength(0);
   });
 
@@ -268,7 +272,11 @@ describe('SVC-02 — confusion et forgerie de jetons', () => {
     const c = await demarrer();
     op.forger = (r, code) => ({
       ...r,
-      id_token: signer(cleSignature, typeof forger === 'function' ? forger(op.charge(code)) : { ...op.charge(code), ...forger }, entete),
+      id_token: signer(
+        cleSignature,
+        typeof forger === 'function' ? forger(op.charge(code)) : { ...op.charge(code), ...forger },
+        entete,
+      ),
     });
     const m = await motif(finir(c.retour, c.temoin));
     expect(m).toMatch(attendu);
@@ -352,13 +360,19 @@ describe('SVC-02 — sessions de la console', () => {
     const c = await demarrer();
     const t = await ouvrirSessionVisiteur(base.pool, cfg, (await finir(c.retour, c.temoin)).sujet);
     const s = await validerSessionVisiteur(base.pool, cfg, t, new Date());
-    expect(() => exigerAuthentificationRecente(s, cfg, new Date())).not.toThrow();
-    expect(() => exigerAuthentificationRecente(s, cfg, new Date(Date.now() + 700_000))).toThrow(/reconnectez/);
+    expect(() => {
+      exigerAuthentificationRecente(s, cfg, new Date());
+    }).not.toThrow();
+    expect(() => {
+      exigerAuthentificationRecente(s, cfg, new Date(Date.now() + 700_000));
+    }).toThrow(/reconnectez/);
     await expect(validerSessionVisiteur(base.pool, cfg, t, new Date(Date.now() + 31 * 60_000))).rejects.toMatchObject({
       code: 'SESSION_EXPIRED',
     });
     // Une session refusée une fois ne revit jamais, même si l'horloge recule.
-    await expect(validerSessionVisiteur(base.pool, cfg, t, new Date())).rejects.toMatchObject({ code: 'SESSION_EXPIRED' });
+    await expect(validerSessionVisiteur(base.pool, cfg, t, new Date())).rejects.toMatchObject({
+      code: 'SESSION_EXPIRED',
+    });
     await expect(validerSessionVisiteur(base.pool, cfg, 'x'.repeat(43), new Date())).rejects.toMatchObject({
       code: 'SESSION_EXPIRED',
     });

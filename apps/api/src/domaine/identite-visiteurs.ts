@@ -292,7 +292,11 @@ async function finaliserIdentite(pool: pg.Pool, id: string, admin: AdminIdentite
       [id],
     );
     if ((u.rowCount ?? 0) > 0)
-      await auditer(c, { auteur: auteurVisiteur(id), action: 'compte_souverain.identite_supprimee', ressource: `compte/${id}` });
+      await auditer(c, {
+        auteur: auteurVisiteur(id),
+        action: 'compte_souverain.identite_supprimee',
+        ressource: `compte/${id}`,
+      });
   });
   return true;
 }
@@ -319,7 +323,11 @@ export async function supprimerCompte(
     if (r.rows[0].etat === 'SUPPRIME') return;
     await c.query("UPDATE comptes_souverains SET etat = 'SUPPRIME', supprime_le = now() WHERE id = $1", [compteId]);
     await c.query('DELETE FROM sessions_visiteurs WHERE compte_id = $1', [compteId]);
-    await auditer(c, { auteur: auteurVisiteur(compteId), action: 'compte_souverain.supprime', ressource: `compte/${compteId}` });
+    await auditer(c, {
+      auteur: auteurVisiteur(compteId),
+      action: 'compte_souverain.supprime',
+      ressource: `compte/${compteId}`,
+    });
   });
   return { identite: (await finaliserIdentite(pool, compteId, admin)) ? 'SUPPRIMEE' : 'EN_ATTENTE' };
 }
@@ -348,15 +356,30 @@ export async function exporterCompte(
   maintenant: Date = new Date(),
 ): Promise<ExportCompte> {
   const compte = await transaction(pool, async (c) => {
-    const r = await c.query<{ id: string; sujet_oidc: string | null; cree_le: Date; derniere_connexion_le: Date | null }>(
+    const r = await c.query<{
+      id: string;
+      sujet_oidc: string | null;
+      cree_le: Date;
+      derniere_connexion_le: Date | null;
+    }>(
       "SELECT id, sujet_oidc, cree_le, derniere_connexion_le FROM comptes_souverains WHERE id = $1 AND etat = 'ACTIF' FOR UPDATE",
       [compteId],
     );
     if (r.rows[0] === undefined) throw refus('ACCOUNT_NOT_FOUND', 404, 'compte introuvable');
-    await auditer(c, { auteur: auteurVisiteur(compteId), action: 'compte_souverain.export', ressource: `compte/${compteId}` });
+    await auditer(c, {
+      auteur: auteurVisiteur(compteId),
+      action: 'compte_souverain.export',
+      ressource: `compte/${compteId}`,
+    });
     return r.rows[0];
   });
-  const sessions = await pool.query<{ id: string; cree_le: Date; derniere_activite: Date; expire_max: Date; revoque_le: Date | null }>(
+  const sessions = await pool.query<{
+    id: string;
+    cree_le: Date;
+    derniere_activite: Date;
+    expire_max: Date;
+    revoque_le: Date | null;
+  }>(
     'SELECT id, cree_le, derniere_activite, expire_max, revoque_le FROM sessions_visiteurs WHERE compte_id = $1 ORDER BY cree_le, id',
     [compteId],
   );
@@ -368,7 +391,8 @@ export async function exporterCompte(
   if (admin !== undefined && compte.sujet_oidc !== null) {
     try {
       const u = await admin.lireUtilisateur(compte.sujet_oidc);
-      if (u !== null) identite = { fournisseur: 'keycloak', disponible: true, profil: u.profil, consentements: u.consentements };
+      if (u !== null)
+        identite = { fournisseur: 'keycloak', disponible: true, profil: u.profil, consentements: u.consentements };
     } catch {
       /* fournisseur injoignable : le fichier le dit (disponible: false), il ne prétend rien d'autre */
     }

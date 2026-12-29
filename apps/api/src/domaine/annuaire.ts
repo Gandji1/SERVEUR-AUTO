@@ -45,8 +45,7 @@ export interface VueDeclaration extends DeclarationAnnuaire {
   readonly indexe: boolean;
 }
 
-const erreur = (code: string, statut: number, message: string): ErreurMetier =>
-  new ErreurMetier(code, statut, message);
+const erreur = (code: string, statut: number, message: string): ErreurMetier => new ErreurMetier(code, statut, message);
 
 /** Valeurs normalisées ; toute valeur hors forme est refusée (aucune correction silencieuse). */
 export function validerDeclaration(d: DeclarationAnnuaire): DeclarationAnnuaire {
@@ -179,16 +178,12 @@ export interface ResultatRecherche extends EntreeAnnuaire {
  */
 export async function rechercherAnnuaire(pool: pg.Pool, r: RechercheAnnuaire): Promise<ResultatRecherche[]> {
   const q = (r.q ?? '').trim();
-  if (q.length > REQUETE_MAX) throw erreur('VALIDATION_FAILED', 400, `requête : ${String(REQUETE_MAX)} caractères au plus`);
+  if (q.length > REQUETE_MAX)
+    throw erreur('VALIDATION_FAILED', 400, `requête : ${String(REQUETE_MAX)} caractères au plus`);
   if (r.categorie !== undefined && !CATEGORIE.test(r.categorie))
     throw erreur('VALIDATION_FAILED', 400, 'catégorie : forme invalide');
   const params: unknown[] = [ETATS_ACTIFS];
-  const cond: string[] = [
-    's.application_id = a.id',
-    'a.etat = ANY ($1)',
-    "o.etat = 'ACTIVE'",
-    'o.supprime_le IS NULL',
-  ];
+  const cond: string[] = ['s.application_id = a.id', 'a.etat = ANY ($1)', "o.etat = 'ACTIVE'", 'o.supprime_le IS NULL'];
   let rang = '0::real';
   if (q !== '') {
     params.push(q);
@@ -215,7 +210,7 @@ export async function rechercherAnnuaire(pool: pg.Pool, r: RechercheAnnuaire): P
     mots_cles: string[];
     nom: string;
     domaine: string;
-    rang: string;
+    rang: number;
   }>(
     `SELECT * FROM (
        SELECT s.application_id, s.titre, s.categorie, s.mots_cles, a.nom, a.domaine, ${rang} AS rang

@@ -12,11 +12,7 @@ export const enc = (o: unknown): string => Buffer.from(JSON.stringify(o)).toStri
 export const cle = (): { privateKey: KeyObject; publicKey: KeyObject } =>
   generateKeyPairSync('ec', { namedCurve: 'P-256' });
 
-export function signer(
-  k: KeyObject,
-  charge: Record<string, unknown>,
-  entete: Record<string, unknown> = {},
-): string {
+export function signer(k: KeyObject, charge: Record<string, unknown>, entete: Record<string, unknown> = {}): string {
   const t = `${enc({ alg: 'ES256', kid: 'op1', typ: 'JWT', ...entete })}.${enc(charge)}`;
   return `${t}.${createSign('SHA256').update(t).sign({ key: k, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`;
 }
@@ -54,7 +50,9 @@ export class FournisseurLocal {
         const url = req.url ?? '';
         if (url === '/certs') {
           rep.setHeader('content-type', 'application/json');
-          rep.end(JSON.stringify({ keys: [{ ...this.paire.publicKey.export({ format: 'jwk' }), kid: 'op1', use: 'sig' }] }));
+          rep.end(
+            JSON.stringify({ keys: [{ ...this.paire.publicKey.export({ format: 'jwk' }), kid: 'op1', use: 'sig' }] }),
+          );
           return;
         }
         if (url === '/token' && req.method === 'POST') {
@@ -78,7 +76,11 @@ export class FournisseurLocal {
   }
 
   async arreter(): Promise<void> {
-    await new Promise<void>((ok) => this.serveur.close(() => ok()));
+    await new Promise<void>((ok) =>
+      this.serveur.close(() => {
+        ok();
+      }),
+    );
   }
 
   /**

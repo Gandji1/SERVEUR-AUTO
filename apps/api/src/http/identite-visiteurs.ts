@@ -174,33 +174,39 @@ export function creerControleurIdentiteVisiteurs(o: OutilsVisiteurs): new (confi
         motsCles?: string[];
       };
       const applicationId = o.identifiant(id);
-      const r = await o.idempotent<Record<string, unknown>>(this.config, req, `declarerAnnuaireSite:${applicationId}`, corps, async (c, x) => {
-        const org = x.principal.organisationId;
-        if (!n.consentement) {
-          await retirerAnnuaire(c, x, org, applicationId);
-          return { statut: 200, reponse: { applicationId, consentement: false } };
-        }
-        if (n.titre === undefined || n.categorie === undefined)
-          throw new ErreurMetier('VALIDATION_FAILED', 400, 'titre et catégorie requis pour consentir');
-        const v = await consentirAnnuaire(c, x, org, applicationId, {
-          titre: n.titre,
-          categorie: n.categorie,
-          motsCles: n.motsCles ?? [],
-        });
-        return {
-          statut: 200,
-          reponse: {
-            applicationId,
-            consentement: true,
-            titre: v.titre,
-            categorie: v.categorie,
-            motsCles: v.motsCles,
-            consentiPar: v.consentiPar,
-            consentiLe: horodatage(v.consentiLe),
-            indexe: v.indexe,
-          },
-        };
-      });
+      const r = await o.idempotent<Record<string, unknown>>(
+        this.config,
+        req,
+        `declarerAnnuaireSite:${applicationId}`,
+        corps,
+        async (c, x) => {
+          const org = x.principal.organisationId;
+          if (!n.consentement) {
+            await retirerAnnuaire(c, x, org, applicationId);
+            return { statut: 200, reponse: { applicationId, consentement: false } };
+          }
+          if (n.titre === undefined || n.categorie === undefined)
+            throw new ErreurMetier('VALIDATION_FAILED', 400, 'titre et catégorie requis pour consentir');
+          const v = await consentirAnnuaire(c, x, org, applicationId, {
+            titre: n.titre,
+            categorie: n.categorie,
+            motsCles: n.motsCles ?? [],
+          });
+          return {
+            statut: 200,
+            reponse: {
+              applicationId,
+              consentement: true,
+              titre: v.titre,
+              categorie: v.categorie,
+              motsCles: v.motsCles,
+              consentiPar: v.consentiPar,
+              consentiLe: horodatage(v.consentiLe),
+              indexe: v.indexe,
+            },
+          };
+        },
+      );
       return o.envoyer(rep, r);
     }
 
@@ -310,12 +316,16 @@ export function creerControleurIdentiteVisiteurs(o: OutilsVisiteurs): new (confi
             c,
             { code: t(q['code']), etat: t(q['state']), iss: t(q['iss']), erreur: t(q['error']) },
             lireTemoinVisiteur(req.headers.cookie, TEMOIN_CONNEXION_VISITEUR),
-            { cles: this.clesEmetteur(c), ...(this.config.horloge !== undefined ? { horloge: () => this.maintenant().getTime() } : {}) },
+            {
+              cles: this.clesEmetteur(c),
+              ...(this.config.horloge !== undefined ? { horloge: () => this.maintenant().getTime() } : {}),
+            },
           )
         ).sujet;
       } catch (e) {
         // Le motif précis reste dans le journal (sans donnée de requête) ; le visiteur reçoit un message générique.
-        if (e instanceof ErreurConnexionVisiteur) this.config.journal?.('info', 'connexion de visiteur refusée', { motif: e.motif });
+        if (e instanceof ErreurConnexionVisiteur)
+          this.config.journal?.('info', 'connexion de visiteur refusée', { motif: e.motif });
         throw e;
       }
       const temoin = await ouvrirSessionVisiteur(this.config.pool, c, sujet);

@@ -45,7 +45,10 @@ const get = async (url: string, o: { jeton?: string; cookie?: string } = {}) => 
     ...(o.cookie !== undefined ? { entetes: { cookie: o.cookie } } : {}),
   });
 };
-const post = async (url: string, o: { jeton?: string; corps?: unknown; cookie?: string; origine?: string | null; cle?: string } = {}) => {
+const post = async (
+  url: string,
+  o: { jeton?: string; corps?: unknown; cookie?: string; origine?: string | null; cle?: string } = {},
+) => {
   await b.viderDebit();
   return requete(b.serveur, 'POST', url, {
     ...(o.jeton !== undefined ? { jeton: o.jeton } : {}),
@@ -65,7 +68,10 @@ async function application(l: Locataire) {
 describe('SVC-13 — sans service actif, rien n’est servi aux visiteurs', () => {
   it('SVC-13 : recherche et connexion répondent 503 SERVICE_INACTIVE tant que le service n’est pas actif', async () => {
     expect(await get('/api/v1/annuaire/recherche')).toMatchObject({ statut: 503, corps: { code: 'SERVICE_INACTIVE' } });
-    expect(await get('/api/v1/compte-souverain/connexion')).toMatchObject({ statut: 503, corps: { code: 'SERVICE_INACTIVE' } });
+    expect(await get('/api/v1/compte-souverain/connexion')).toMatchObject({
+      statut: 503,
+      corps: { code: 'SERVICE_INACTIVE' },
+    });
     expect(await get('/api/v1/compte-souverain/moi')).toMatchObject({ statut: 503 });
   });
 });
@@ -81,22 +87,41 @@ describe('SVC-01 — routes du locataire et recherche publique', () => {
 
   it('SVC-01 : consentement par le locataire ; sans jeton 401, sans la portée d’écriture 403, autre organisation 404', async () => {
     const a = await application(l);
-    const corps = { consentement: true, titre: `Atelier ${sfx}`, categorie: 'artisanat', motsCles: ['bois', 'Menuiserie'] };
+    const corps = {
+      consentement: true,
+      titre: `Atelier ${sfx}`,
+      categorie: 'artisanat',
+      motsCles: ['bois', 'Menuiserie'],
+    };
     expect((await post(`/api/v1/applications/${a.id}/annuaire`, { corps })).statut).toBe(401);
     const lecture = await b.jetonDe(l, ['applications:lire']);
     expect((await post(`/api/v1/applications/${a.id}/annuaire`, { jeton: lecture, corps })).statut).toBe(403);
     expect((await post(`/api/v1/applications/${a.id}/annuaire`, { jeton: autre.jeton, corps })).statut).toBe(404);
     expect((await get(`/api/v1/applications/${a.id}/annuaire`, { jeton: autre.jeton })).statut).toBe(404);
-    expect((await get(`/api/v1/applications/${a.id}/annuaire`, { jeton: l.jeton })).corps).toMatchObject({ consentement: false });
+    expect((await get(`/api/v1/applications/${a.id}/annuaire`, { jeton: l.jeton })).corps).toMatchObject({
+      consentement: false,
+    });
     const ok = await post(`/api/v1/applications/${a.id}/annuaire`, { jeton: l.jeton, corps });
-    expect(ok).toMatchObject({ statut: 200, corps: { consentement: true, indexe: true, motsCles: ['bois', 'menuiserie'] } });
-    expect((await get(`/api/v1/applications/${a.id}/annuaire`, { jeton: l.jeton })).corps).toMatchObject({ consentement: true, titre: `Atelier ${sfx}` });
+    expect(ok).toMatchObject({
+      statut: 200,
+      corps: { consentement: true, indexe: true, motsCles: ['bois', 'menuiserie'] },
+    });
+    expect((await get(`/api/v1/applications/${a.id}/annuaire`, { jeton: l.jeton })).corps).toMatchObject({
+      consentement: true,
+      titre: `Atelier ${sfx}`,
+    });
   });
 
   it('SVC-01 : corps invalide 400 (champ inconnu, forme) ; idempotence : même clé, même corps rejoué', async () => {
     const a = await application(l);
     const u = `/api/v1/applications/${a.id}/annuaire`;
-    for (const corps of [{}, { consentement: true, extra: 1 }, { consentement: 'oui' }, { consentement: true, titre: 'ok ok', categorie: 'Pas Ok' }, { consentement: true }])
+    for (const corps of [
+      {},
+      { consentement: true, extra: 1 },
+      { consentement: 'oui' },
+      { consentement: true, titre: 'ok ok', categorie: 'Pas Ok' },
+      { consentement: true },
+    ])
       expect((await post(u, { jeton: l.jeton, corps })).statut, JSON.stringify(corps)).toBe(400);
     const cle = crypto.randomUUID();
     const corps = { consentement: true, titre: 'Titre ok', categorie: 'jeux' };
@@ -111,17 +136,28 @@ describe('SVC-01 — routes du locataire et recherche publique', () => {
     const k = `kz${sfx}`;
     const apps = [await application(l), await application(l), await application(l)];
     for (const [i, a] of apps.entries())
-      await post(`/api/v1/applications/${a.id}/annuaire`, { jeton: l.jeton, corps: { consentement: true, titre: `Site ${k} ${String(i)}`, categorie: 'divers', motsCles: [] } });
+      await post(`/api/v1/applications/${a.id}/annuaire`, {
+        jeton: l.jeton,
+        corps: { consentement: true, titre: `Site ${k} ${String(i)}`, categorie: 'divers', motsCles: [] },
+      });
     const p1 = await get(`/api/v1/annuaire/recherche?q=${k}&limite=2`);
     expect(p1.statut).toBe(200);
     const e1 = p1.corps['elements'] as Record<string, unknown>[];
     expect(e1).toHaveLength(2);
     expect(Object.keys(e1[0] ?? {}).sort()).toEqual(['categorie', 'domaine', 'motsCles', 'nom', 'titre']);
     expect(typeof p1.corps['suivant']).toBe('string');
-    const p2 = await get(`/api/v1/annuaire/recherche?q=${k}&limite=2&curseur=${encodeURIComponent(String(p1.corps['suivant']))}`);
+    const p2 = await get(
+      `/api/v1/annuaire/recherche?q=${k}&limite=2&curseur=${encodeURIComponent(String(p1.corps['suivant']))}`,
+    );
     expect((p2.corps['elements'] as unknown[]).length).toBe(1);
     expect(p2.corps['suivant']).toBeNull();
-    expect((await get(`/api/v1/annuaire/recherche?q=${k}&limite=2&curseur=${encodeURIComponent(String(p1.corps['suivant']))}x`)).statut).toBe(400);
+    expect(
+      (
+        await get(
+          `/api/v1/annuaire/recherche?q=${k}&limite=2&curseur=${encodeURIComponent(String(p1.corps['suivant']))}x`,
+        )
+      ).statut,
+    ).toBe(400);
     expect((await get(`/api/v1/annuaire/recherche?inconnu=1`)).statut).toBe(400);
     expect((await get(`/api/v1/annuaire/recherche?categorie=PAS%20OK`)).statut).toBe(400);
     expect((await get(`/api/v1/annuaire/recherche?q=${'a'.repeat(101)}`)).statut).toBe(400);
@@ -132,9 +168,15 @@ describe('SVC-01 — routes du locataire et recherche publique', () => {
     const u = `/api/v1/applications/${a.id}/annuaire`;
     const t = `Retrait ${sfx}`;
     await post(u, { jeton: l.jeton, corps: { consentement: true, titre: t, categorie: 'divers' } });
-    expect(((await get(`/api/v1/annuaire/recherche?q=retrait%20${sfx}`)).corps['elements'] as unknown[]).length).toBe(1);
-    expect((await post(u, { jeton: l.jeton, corps: { consentement: false } })).corps).toMatchObject({ consentement: false });
-    expect(((await get(`/api/v1/annuaire/recherche?q=retrait%20${sfx}`)).corps['elements'] as unknown[]).length).toBe(0);
+    expect(((await get(`/api/v1/annuaire/recherche?q=retrait%20${sfx}`)).corps['elements'] as unknown[]).length).toBe(
+      1,
+    );
+    expect((await post(u, { jeton: l.jeton, corps: { consentement: false } })).corps).toMatchObject({
+      consentement: false,
+    });
+    expect(((await get(`/api/v1/annuaire/recherche?q=retrait%20${sfx}`)).corps['elements'] as unknown[]).length).toBe(
+      0,
+    );
     expect((await post(u, { jeton: l.jeton, corps: { consentement: false } })).statut).toBe(200);
   });
 });
@@ -151,17 +193,30 @@ describe('SVC-02 — adoption du compte souverain par une application', () => {
     const a = await application(l);
     const u = `/api/v1/applications/${a.id}/identite-visiteurs`;
     expect((await get(u, { jeton: l.jeton })).corps).toMatchObject({ adoptee: false });
-    for (const uri of ['https://evil.example/cb', 'https://a.b/*', 'http://a.b/cb', 'https://a.b/cb?x=1', 'https://a.b:444/cb'])
+    for (const uri of [
+      'https://evil.example/cb',
+      'https://a.b/*',
+      'http://a.b/cb',
+      'https://a.b/cb?x=1',
+      'https://a.b:444/cb',
+    ])
       expect(await post(u, { jeton: l.jeton, corps: { adopter: true, redirectUris: [uri] } }), uri).toMatchObject({
         statut: 422,
         corps: { code: 'REDIRECT_URI_REFUSED' },
       });
     expect((await post(u, { jeton: l.jeton, corps: { adopter: true } })).statut).toBe(400);
-    expect((await post(u, { jeton: autre.jeton, corps: { adopter: true, redirectUris: ['https://a.b/cb'] } })).statut).toBe(404);
+    expect(
+      (await post(u, { jeton: autre.jeton, corps: { adopter: true, redirectUris: ['https://a.b/cb'] } })).statut,
+    ).toBe(404);
     const ok = await post(u, { jeton: l.jeton, corps: { adopter: true, redirectUris: ['https://a.b/cb'] } });
     expect(ok).toMatchObject({
       statut: 200,
-      corps: { adoptee: true, emetteur: op.issuer, pkce: 'S256', client: { publicClient: true, implicitFlowEnabled: false } },
+      corps: {
+        adoptee: true,
+        emetteur: op.issuer,
+        pkce: 'S256',
+        client: { publicClient: true, implicitFlowEnabled: false },
+      },
     });
     expect((await get(u, { jeton: l.jeton })).corps).toMatchObject({ adoptee: true, redirectUris: ['https://a.b/cb'] });
     expect((await post(u, { jeton: l.jeton, corps: { adopter: false } })).corps).toMatchObject({ adoptee: false });
@@ -177,7 +232,9 @@ describe('SVC-02, JUR-07 — console « mon compte souverain » de bout en bout'
   async function seConnecter(s = `v-${sfx}-${String(++n)}`) {
     const d = await get('/api/v1/compte-souverain/connexion');
     expect(d.statut).toBe(302);
-    const temoin = cookies(d).map(nom).find((c) => c.startsWith('__Host-souverain-visiteur-connexion='));
+    const temoin = cookies(d)
+      .map(nom)
+      .find((c) => c.startsWith('__Host-souverain-visiteur-connexion='));
     expect(cookies(d).join(';')).toMatch(/HttpOnly; Secure; SameSite=Lax/);
     const a = op.autoriser(String(d.entetes['location']), s);
     if ('refus' in a) throw new Error(a.refus);
@@ -185,7 +242,9 @@ describe('SVC-02, JUR-07 — console « mon compte souverain » de bout en bout'
     return { r, s, temoin: temoin ?? '', params: a.retour };
   }
   const session = (r: { entetes: Record<string, unknown> }): string =>
-    cookies(r).map(nom).find((c) => c.startsWith('__Host-souverain-visiteur='))!;
+    cookies(r)
+      .map(nom)
+      .find((c) => c.startsWith('__Host-souverain-visiteur=')) ?? '';
 
   beforeAll(async () => {
     await activerPourEssai(b.pool, b.proprietaire, 'identite');
@@ -200,7 +259,9 @@ describe('SVC-02, JUR-07 — console « mon compte souverain » de bout en bout'
     const moi = await get('/api/v1/compte-souverain/moi', { cookie: session(c.r) });
     expect(moi).toMatchObject({ statut: 200, corps: { compteId: expect.stringMatching(/^[0-9a-f-]{36}$/) as string } });
     expect((await get('/api/v1/compte-souverain/moi')).statut).toBe(401);
-    expect((await get('/api/v1/compte-souverain/moi', { cookie: '__Host-souverain-visiteur=' + 'a'.repeat(43) })).statut).toBe(401);
+    expect(
+      (await get('/api/v1/compte-souverain/moi', { cookie: '__Host-souverain-visiteur=' + 'a'.repeat(43) })).statut,
+    ).toBe(401);
   });
 
   it('SVC-02 : retour rejoué, état d’un autre navigateur, iss absent ou étranger : refusés (401 générique), aucune session', async () => {
@@ -215,7 +276,9 @@ describe('SVC-02, JUR-07 — console « mon compte souverain » de bout en bout'
     if ('refus' in a1) throw new Error(a1.refus);
     const d2 = await get('/api/v1/compte-souverain/connexion');
     const temoinVictime = cookies(d2).map(nom)[0] ?? '';
-    expect((await get(`/api/v1/compte-souverain/retour?${a1.retour.toString()}`, { cookie: temoinVictime })).statut).toBe(401);
+    expect(
+      (await get(`/api/v1/compte-souverain/retour?${a1.retour.toString()}`, { cookie: temoinVictime })).statut,
+    ).toBe(401);
     // Mix-up : iss absent ou d'un autre émetteur.
     for (const iss of [undefined, 'https://id.attaquant.exemple/realms/visiteurs']) {
       const d = await get('/api/v1/compte-souverain/connexion');
@@ -224,7 +287,10 @@ describe('SVC-02, JUR-07 — console « mon compte souverain » de bout en bout'
       if (iss === undefined) a.retour.delete('iss');
       else a.retour.set('iss', iss);
       const echanges = op.echanges.length;
-      expect((await get(`/api/v1/compte-souverain/retour?${a.retour.toString()}`, { cookie: cookies(d).map(nom)[0] ?? '' })).statut).toBe(401);
+      expect(
+        (await get(`/api/v1/compte-souverain/retour?${a.retour.toString()}`, { cookie: cookies(d).map(nom)[0] ?? '' }))
+          .statut,
+      ).toBe(401);
       expect(op.echanges.length).toBe(echanges);
     }
   });
@@ -250,13 +316,21 @@ describe('SVC-02, JUR-07 — console « mon compte souverain » de bout en bout'
     const ck = session(c.r);
     const u = '/api/v1/compte-souverain/actions/supprimer';
     // CSRF : pas d'en-tête Origin, ou une autre origine.
-    expect((await post(u, { cookie: ck, corps: { confirmation: 'SUPPRIMER' }, origine: null })).corps).toMatchObject({ code: 'CSRF_ORIGIN' });
-    expect((await post(u, { cookie: ck, corps: { confirmation: 'SUPPRIMER' }, origine: 'https://attaquant.exemple' })).statut).toBe(403);
+    expect((await post(u, { cookie: ck, corps: { confirmation: 'SUPPRIMER' }, origine: null })).corps).toMatchObject({
+      code: 'CSRF_ORIGIN',
+    });
+    expect(
+      (await post(u, { cookie: ck, corps: { confirmation: 'SUPPRIMER' }, origine: 'https://attaquant.exemple' }))
+        .statut,
+    ).toBe(403);
     expect((await post(u, { corps: { confirmation: 'SUPPRIMER' } })).statut).toBe(401);
     expect((await post(u, { cookie: ck, corps: {} })).statut).toBe(400);
     // Authentification trop ancienne : reconnexion exigée.
     await b.proprietaire.query("UPDATE sessions_visiteurs SET authentifie_le = now() - interval '1 hour'");
-    expect(await post(u, { cookie: ck, corps: { confirmation: 'SUPPRIMER' } })).toMatchObject({ statut: 401, corps: { code: 'REAUTH_REQUIRED' } });
+    expect(await post(u, { cookie: ck, corps: { confirmation: 'SUPPRIMER' } })).toMatchObject({
+      statut: 401,
+      corps: { code: 'REAUTH_REQUIRED' },
+    });
     expect(admin.utilisateurs.has(s)).toBe(true);
     // Reconnexion, puis suppression.
     const c2 = await seConnecter(s);
@@ -275,7 +349,10 @@ describe('SVC-02, JUR-07 — console « mon compte souverain » de bout en bout'
     const ck = session(c.r);
     expect((await post('/api/v1/compte-souverain/deconnexion', { cookie: ck, origine: null })).statut).toBe(403);
     const d = await post('/api/v1/compte-souverain/deconnexion', { cookie: ck });
-    expect(d).toMatchObject({ statut: 200, corps: { finSession: expect.stringContaining('/protocol/openid-connect/logout') as string } });
+    expect(d).toMatchObject({
+      statut: 200,
+      corps: { finSession: expect.stringContaining('/protocol/openid-connect/logout') as string },
+    });
     expect((await get('/api/v1/compte-souverain/moi', { cookie: ck })).statut).toBe(401);
   });
 });

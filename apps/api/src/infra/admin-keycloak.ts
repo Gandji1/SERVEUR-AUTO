@@ -42,13 +42,18 @@ export class AdminKeycloakHttp implements AdminIdentite {
     const r = await this.f(`${this.o.base}/realms/${this.o.realm}/protocol/openid-connect/token`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ grant_type: 'client_credentials', client_id: this.o.client, client_secret: this.o.secret() }),
+      body: new URLSearchParams({
+        grant_type: 'client_credentials',
+        client_id: this.o.client,
+        client_secret: this.o.secret(),
+      }),
       redirect: 'error',
       signal: AbortSignal.timeout(5000),
     });
     if (!r.ok) throw new Error(`administration Keycloak : jeton ${String(r.status)}`);
     const j = (await r.json()) as { access_token?: unknown; expires_in?: unknown };
-    if (typeof j.access_token !== 'string' || typeof j.expires_in !== 'number') throw new Error('administration Keycloak : jeton illisible');
+    if (typeof j.access_token !== 'string' || typeof j.expires_in !== 'number')
+      throw new Error('administration Keycloak : jeton illisible');
     this.jeton = { valeur: j.access_token, expire: this.maintenant() + j.expires_in * 1000 };
     return j.access_token;
   }
@@ -69,7 +74,9 @@ export class AdminKeycloakHttp implements AdminIdentite {
     return { statut: r.status, json: texte === '' ? null : (JSON.parse(texte) as unknown) };
   }
 
-  private async cherche(clientId: string): Promise<{ id: string; clientId: string; redirectUris: string[] } | undefined> {
+  private async cherche(
+    clientId: string,
+  ): Promise<{ id: string; clientId: string; redirectUris: string[] } | undefined> {
     const r = await this.appeler('GET', `/clients?clientId=${encodeURIComponent(clientId)}&max=2`);
     if (r.statut !== 200) throw new Error(`administration Keycloak : clients ${String(r.statut)}`);
     return (r.json as { id: string; clientId: string; redirectUris: string[] }[]).find((c) => c.clientId === clientId);
@@ -114,7 +121,8 @@ export class AdminKeycloakHttp implements AdminIdentite {
     if (!SUJET.test(sujet)) throw new Error('administration Keycloak : sujet invalide');
     const r = await this.appeler('DELETE', `/users/${encodeURIComponent(sujet)}`);
     // 404 : déjà supprimé (idempotence) ; tout autre échec laisse la suppression « en attente ».
-    if (r.statut !== 204 && r.statut !== 404) throw new Error(`administration Keycloak : suppression ${String(r.statut)}`);
+    if (r.statut !== 204 && r.statut !== 404)
+      throw new Error(`administration Keycloak : suppression ${String(r.statut)}`);
   }
 }
 

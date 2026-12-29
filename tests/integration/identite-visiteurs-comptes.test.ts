@@ -30,7 +30,12 @@ let base: Awaited<ReturnType<typeof baseDeTest>>;
 const sfx = randomBytes(3).toString('hex');
 let n = 0;
 const sujet = (): string => `sujet-${sfx}-${String(++n)}`;
-const cfg = { issuer: 'https://id.essai/realms/visiteurs', client: 'souverain-compte', redirection: 'https://c.essai/r', origine: 'https://c.essai' };
+const cfg = {
+  issuer: 'https://id.essai/realms/visiteurs',
+  client: 'souverain-compte',
+  redirection: 'https://c.essai/r',
+  origine: 'https://c.essai',
+};
 const tx = <T>(f: Parameters<typeof transaction<T>>[1]): Promise<T> => transaction(base.pool, f);
 
 beforeAll(async () => {
@@ -41,7 +46,12 @@ afterAll(async () => {
 });
 
 describe('SVC-02 — adresses de retour : redirection non validée', () => {
-  const BONNES = ['https://a.b/callback', 'https://www.a.b/auth/retour', 'https://a.b', 'https://sous.domaine.a.b/x_y-z.v1'];
+  const BONNES = [
+    'https://a.b/callback',
+    'https://www.a.b/auth/retour',
+    'https://a.b',
+    'https://sous.domaine.a.b/x_y-z.v1',
+  ];
   const MAUVAISES: [string, string][] = [
     ['http://a.b/cb', 'http'],
     ['https://evil.example/cb', 'autre domaine'],
@@ -75,7 +85,7 @@ describe('SVC-02 — adresses de retour : redirection non validée', () => {
     expect(validerRedirection(u, 'a.b')).toBe(u);
   });
   it.each(MAUVAISES)('SVC-02 : %s est refusée (%s)', (u) => {
-    expect(() => validerRedirection(u, 'a.b')).toThrowError(/adresse de retour refusée/);
+    expect(() => validerRedirection(u, 'a.b')).toThrow(/adresse de retour refusée/);
   });
   it('SVC-02 : une valeur qui n’est pas une chaîne est refusée', () => {
     for (const v of [undefined, null, 5, {}, ['https://a.b/cb']]) expect(() => validerRedirection(v, 'a.b')).toThrow();
@@ -83,18 +93,18 @@ describe('SVC-02 — adresses de retour : redirection non validée', () => {
 
   it('SVC-02 : adoption refusée si UNE adresse est mauvaise ; la base le refuse aussi en SQL direct', async () => {
     const a = await creerApplicationEssai(base.proprietaire);
-    await expect(tx((c) => adopterIdentite(c, X, a.organisationId, a.id, ['https://a.b/ok', 'https://evil.example/x']))).rejects.toMatchObject({
+    await expect(
+      tx((c) => adopterIdentite(c, X, a.organisationId, a.id, ['https://a.b/ok', 'https://evil.example/x'])),
+    ).rejects.toMatchObject({
       code: 'REDIRECT_URI_REFUSED',
       statut: 422,
     });
     expect(await lireAdoption(base.pool, a.organisationId, a.id)).toBeNull();
     const sql = (uris: string[]) =>
-      base.pool.query('INSERT INTO adoptions_identite_visiteurs (application_id, client_id, redirect_uris, adopte_par) VALUES ($1, $2, $3, $4)', [
-        a.id,
-        `visiteur-${a.technique}`,
-        uris,
-        'sql',
-      ]);
+      base.pool.query(
+        'INSERT INTO adoptions_identite_visiteurs (application_id, client_id, redirect_uris, adopte_par) VALUES ($1, $2, $3, $4)',
+        [a.id, `visiteur-${a.technique}`, uris, 'sql'],
+      );
     await expect(sql(['https://evil.example/x'])).rejects.toThrow(/hors du domaine/);
     await expect(sql(['https://a.b/*'])).rejects.toThrow(/redirect_uris|adoptions_identite/);
     await expect(sql(['https://a.b:81/x'])).rejects.toThrow(/hors du domaine|redirect_uris|adoptions_identite/);
@@ -110,7 +120,9 @@ describe('SVC-02 — adresses de retour : redirection non validée', () => {
     expect(await lireAdoption(base.pool, a.organisationId, a.id)).toBeNull();
     const ad = await tx((c) => adopterIdentite(c, X, a.organisationId, a.id, ['https://a.b/cb', 'https://a.b/cb']));
     expect(ad).toMatchObject({ etat: 'ACTIVE', redirectUris: ['https://a.b/cb'], clientId: `visiteur-${a.technique}` });
-    await expect(tx((c) => adopterIdentite(c, X, autre.organisationId, a.id, ['https://a.b/cb']))).rejects.toMatchObject({ statut: 404 });
+    await expect(
+      tx((c) => adopterIdentite(c, X, autre.organisationId, a.id, ['https://a.b/cb'])),
+    ).rejects.toMatchObject({ statut: 404 });
     await expect(tx((c) => retirerAdoption(c, X, autre.organisationId, a.id))).rejects.toMatchObject({ statut: 404 });
     await expect(lireAdoption(base.pool, autre.organisationId, a.id)).rejects.toMatchObject({ statut: 404 });
     expect(await tx((c) => retirerAdoption(c, X, a.organisationId, a.id))).toMatchObject({ etat: 'RETIREE' });
@@ -173,7 +185,9 @@ async function occurrences(motif: string): Promise<string[]> {
   );
   const trouves: string[] = [];
   for (const { table_name } of t.rows) {
-    const r = await base.proprietaire.query(`SELECT 1 FROM ${table_name} t WHERE t::text LIKE $1 LIMIT 1`, [`%${motif}%`]);
+    const r = await base.proprietaire.query(`SELECT 1 FROM ${table_name} t WHERE t::text LIKE $1 LIMIT 1`, [
+      `%${motif}%`,
+    ]);
     if ((r.rowCount ?? 0) > 0) trouves.push(table_name);
   }
   return trouves;
@@ -183,20 +197,31 @@ describe('JUR-07 — export du compte souverain', () => {
   it('JUR-07 : l’export contient les données du compte, son journal et le profil Keycloak, et une empreinte recalculable', async () => {
     const admin = new AdminLocal();
     const s = sujet();
-    admin.utilisateurs.set(s, { profil: { username: 'amina', email: 'amina@exemple.test' }, consentements: [{ clientId: 'visiteur-x' }] });
+    admin.utilisateurs.set(s, {
+      profil: { username: 'amina', email: 'amina@exemple.test' },
+      consentements: [{ clientId: 'visiteur-x' }],
+    });
     const { compteId } = await parcourir(s);
     const e = await exporterCompte(base.pool, compteId, admin);
     expect(e.donnees).toMatchObject({
       version: 1,
       compte: { id: compteId },
-      identite: { fournisseur: 'keycloak', disponible: true, profil: { username: 'amina', email: 'amina@exemple.test' } },
+      identite: {
+        fournisseur: 'keycloak',
+        disponible: true,
+        profil: { username: 'amina', email: 'amina@exemple.test' },
+      },
     });
     const d = e.donnees as { sessions: unknown[]; journal: { action: string }[] };
     expect(d.sessions).toHaveLength(1);
     expect(d.journal.map((j) => j.action)).toEqual(['compte_souverain.connexion', 'compte_souverain.export']);
     expect(e.empreinte).toBe(createHash('sha256').update(canonique(e.donnees)).digest('hex'));
     // Altérer une valeur change l'empreinte.
-    expect(createHash('sha256').update(canonique({ ...e.donnees, compte: { id: 'autre' } })).digest('hex')).not.toBe(e.empreinte);
+    expect(
+      createHash('sha256')
+        .update(canonique({ ...e.donnees, compte: { id: 'autre' } }))
+        .digest('hex'),
+    ).not.toBe(e.empreinte);
   });
 
   it('JUR-07 : l’export d’un compte ne contient RIEN d’un autre compte', async () => {
@@ -208,7 +233,8 @@ describe('JUR-07 — export du compte souverain', () => {
     const b = await parcourir(sb);
     await parcourir(sb);
     const texte = JSON.stringify((await exporterCompte(base.pool, a.compteId, admin)).donnees);
-    for (const interdit of [sb, b.compteId, 'b-secret-unique', empreinteSujet(sb)]) expect(texte).not.toContain(interdit);
+    for (const interdit of [sb, b.compteId, 'b-secret-unique', empreinteSujet(sb)])
+      expect(texte).not.toContain(interdit);
     expect((await exporterCompte(base.pool, b.compteId, admin)).donnees).toMatchObject({ sessions: [{}, {}] });
   });
 
@@ -216,12 +242,16 @@ describe('JUR-07 — export du compte souverain', () => {
     const admin = new AdminLocal();
     const { compteId } = await parcourir(sujet());
     admin.panne = true;
-    expect((await exporterCompte(base.pool, compteId, admin)).donnees).toMatchObject({ identite: { fournisseur: 'keycloak', disponible: false } });
+    expect((await exporterCompte(base.pool, compteId, admin)).donnees).toMatchObject({
+      identite: { fournisseur: 'keycloak', disponible: false },
+    });
     expect((await exporterCompte(base.pool, compteId)).donnees).toMatchObject({ identite: { disponible: false } });
   });
 
   it('JUR-07 : un compte inconnu ou supprimé ne s’exporte pas (404)', async () => {
-    await expect(exporterCompte(base.pool, '0190a0b0-0000-7000-8000-0000000000ff')).rejects.toMatchObject({ statut: 404 });
+    await expect(exporterCompte(base.pool, '0190a0b0-0000-7000-8000-0000000000ff')).rejects.toMatchObject({
+      statut: 404,
+    });
     const { compteId } = await parcourir(sujet());
     await supprimerCompte(base.pool, compteId, new AdminLocal());
     await expect(exporterCompte(base.pool, compteId)).rejects.toMatchObject({ statut: 404 });
@@ -243,15 +273,21 @@ describe('JUR-07 — suppression du compte souverain', () => {
     expect(await occurrences(s)).toEqual([]);
     const sess = await base.proprietaire.query('SELECT 1 FROM sessions_visiteurs WHERE compte_id = $1', [compteId]);
     expect(sess.rowCount).toBe(0);
-    await expect(validerSessionVisiteur(base.pool, cfg, temoin, new Date())).rejects.toMatchObject({ code: 'SESSION_EXPIRED' });
-    const l = await base.proprietaire.query<{ etat: string; sujet_oidc: string | null; identite_supprimee_le: Date | null }>(
-      'SELECT etat, sujet_oidc, identite_supprimee_le FROM comptes_souverains WHERE id = $1',
-      [compteId],
-    );
+    await expect(validerSessionVisiteur(base.pool, cfg, temoin, new Date())).rejects.toMatchObject({
+      code: 'SESSION_EXPIRED',
+    });
+    const l = await base.proprietaire.query<{
+      etat: string;
+      sujet_oidc: string | null;
+      identite_supprimee_le: Date | null;
+    }>('SELECT etat, sujet_oidc, identite_supprimee_le FROM comptes_souverains WHERE id = $1', [compteId]);
     expect(l.rows[0]).toMatchObject({ etat: 'SUPPRIME', sujet_oidc: null });
     expect(l.rows[0]?.identite_supprimee_le).toBeInstanceOf(Date);
     // Le jeton valide d'un compte supprimé ne rouvre RIEN : refusé même avec une signature correcte.
-    await expect(ouvrirSessionVisiteur(base.pool, cfg, s)).rejects.toMatchObject({ code: 'ACCOUNT_DELETED', statut: 403 });
+    await expect(ouvrirSessionVisiteur(base.pool, cfg, s)).rejects.toMatchObject({
+      code: 'ACCOUNT_DELETED',
+      statut: 403,
+    });
     await expect(tx((c) => trouverOuCreerCompte(c, s))).rejects.toMatchObject({ code: 'ACCOUNT_DELETED' });
   });
 
@@ -287,24 +323,41 @@ describe('JUR-07 — suppression du compte souverain', () => {
     const a = await parcourir(sa);
     const b = await parcourir(sb);
     await supprimerCompte(base.pool, a.compteId, admin);
-    await expect(validerSessionVisiteur(base.pool, cfg, b.temoin, new Date())).resolves.toMatchObject({ compteId: b.compteId });
-    await expect(supprimerCompte(base.pool, '0190a0b0-0000-7000-8000-0000000000ff', admin)).rejects.toMatchObject({ statut: 404 });
+    await expect(validerSessionVisiteur(base.pool, cfg, b.temoin, new Date())).resolves.toMatchObject({
+      compteId: b.compteId,
+    });
+    await expect(supprimerCompte(base.pool, '0190a0b0-0000-7000-8000-0000000000ff', admin)).rejects.toMatchObject({
+      statut: 404,
+    });
   });
 
   it('JUR-07 : en SQL direct, un compte supprimé ne revient pas, son identifiant ne change pas, et aucune ligne ne s’efface', async () => {
     const { compteId } = await parcourir(sujet());
     await supprimerCompte(base.pool, compteId, new AdminLocal());
-    await expect(base.pool.query("UPDATE comptes_souverains SET etat = 'ACTIF', supprime_le = NULL WHERE id = $1", [compteId])).rejects.toThrow();
-    await expect(base.proprietaire.query("UPDATE comptes_souverains SET etat = 'ACTIF', supprime_le = NULL WHERE id = $1", [compteId])).rejects.toThrow(/ne revient jamais|comptes_souverains/);
+    await expect(
+      base.pool.query("UPDATE comptes_souverains SET etat = 'ACTIF', supprime_le = NULL WHERE id = $1", [compteId]),
+    ).rejects.toThrow();
+    await expect(
+      base.proprietaire.query("UPDATE comptes_souverains SET etat = 'ACTIF', supprime_le = NULL WHERE id = $1", [
+        compteId,
+      ]),
+    ).rejects.toThrow(/ne revient jamais|comptes_souverains/);
     await expect(base.proprietaire.query('DELETE FROM comptes_souverains WHERE id = $1', [compteId])).rejects.toThrow();
-    await expect(base.proprietaire.query("UPDATE comptes_souverains SET sujet_empreinte = repeat('a', 64) WHERE id = $1", [compteId])).rejects.toThrow();
+    await expect(
+      base.proprietaire.query("UPDATE comptes_souverains SET sujet_empreinte = repeat('a', 64) WHERE id = $1", [
+        compteId,
+      ]),
+    ).rejects.toThrow();
   });
 
   it('JUR-07 : la suppression est auditée sous le pseudonyme, sans le sujet', async () => {
     const s = sujet();
     const { compteId } = await parcourir(s);
     await supprimerCompte(base.pool, compteId, new AdminLocal());
-    const r = await base.proprietaire.query<{ action: string }>('SELECT action FROM journal_audit WHERE auteur = $1 ORDER BY date', [`visiteur:${compteId}`]);
+    const r = await base.proprietaire.query<{ action: string }>(
+      'SELECT action FROM journal_audit WHERE auteur = $1 ORDER BY date',
+      [`visiteur:${compteId}`],
+    );
     expect(r.rows.map((l) => l.action)).toEqual([
       'compte_souverain.connexion',
       'compte_souverain.supprime',

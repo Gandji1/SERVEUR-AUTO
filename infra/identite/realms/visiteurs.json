@@ -181,9 +181,7 @@
       "bearerOnly": false,
       "consentRequired": false,
       "fullScopeAllowed": false,
-      "redirectUris": [
-        "https://compte.${DOMAINE_PLATEFORME}/api/v1/compte-souverain/retour"
-      ],
+      "redirectUris": ["https://compte.${DOMAINE_PLATEFORME}/api/v1/compte-souverain/retour"],
       "webOrigins": [],
       "attributes": {
         "pkce.code.challenge.method": "S256",
@@ -191,9 +189,7 @@
         "oauth2.device.authorization.grant.enabled": "false",
         "access.token.lifespan": "300"
       },
-      "defaultClientScopes": [
-        "basic"
-      ],
+      "defaultClientScopes": ["basic"],
       "optionalClientScopes": []
     },
     {
@@ -238,12 +234,7 @@
       "enabled": true,
       "serviceAccountClientId": "souverain-admin-visiteurs",
       "clientRoles": {
-        "realm-management": [
-          "manage-users",
-          "view-users",
-          "manage-clients",
-          "view-clients"
-        ]
+        "realm-management": ["manage-users", "view-users", "manage-clients", "view-clients"]
       }
     }
   ],
@@ -251,12 +242,7 @@
     "realm-management": [
       {
         "client": "souverain-admin-visiteurs",
-        "roles": [
-          "manage-users",
-          "view-users",
-          "manage-clients",
-          "view-clients"
-        ]
+        "roles": ["manage-users", "view-users", "manage-clients", "view-clients"]
       }
     ]
   },

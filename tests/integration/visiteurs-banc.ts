@@ -19,7 +19,11 @@ import { creerApplicationEssai } from './services-banc.js';
 
 const X = { auteur: 'oidc:operateur-essai', correlation: 'essai-visiteurs' };
 
-export async function activerPourEssai(pool: pg.Pool, proprietaire: pg.Pool, code: 'annuaire' | 'identite'): Promise<void> {
+export async function activerPourEssai(
+  pool: pg.Pool,
+  proprietaire: pg.Pool,
+  code: 'annuaire' | 'identite',
+): Promise<void> {
   const app = await creerApplicationEssai(proprietaire, { classe: 'argent' });
   const r = await pool.query<{ region: string }>('SELECT region_locale() AS region');
   const ctx: ContexteServices = {
@@ -54,7 +58,9 @@ export class AdminLocal implements AdminIdentite {
   }
   listerClients(): Promise<readonly { clientId: string; redirectUris: readonly string[] }[]> {
     this.verifier();
-    return Promise.resolve([...this.clients.values()].map((c) => ({ clientId: c.clientId, redirectUris: c.redirectUris })));
+    return Promise.resolve(
+      [...this.clients.values()].map((c) => ({ clientId: c.clientId, redirectUris: c.redirectUris })),
+    );
   }
   enregistrerClient(c: ClientKeycloak): Promise<void> {
     this.verifier();
