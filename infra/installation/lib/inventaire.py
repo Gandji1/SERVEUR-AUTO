@@ -34,6 +34,7 @@ ROLES_ORDRE = [
     "identite",
     "stockage-blocs",
     "stockage-objets",
+    "noeud-stockage-android",
     "bases-postgres",
     "bases-mariadb",
     "admission",
@@ -61,6 +62,9 @@ EXIGENCE = {"objets": "DAT-09", "blocs": "TDR §6.4", "postgres": "DAT-01 et DAT
 # Instances applicatives minimales par classe de service (TDR §8.5) → machines de travail distinctes (CLU-09).
 INSTANCES_CLASSE = {"bronze": 1, "argent": 2, "or": 3}
 ALERTES = []
+# Nœud de stockage Android (INV-06 : un nœud de la couche d'objets Garage, pas un nouveau type de stockage) : seule la carte
+# mémoire reçoit les données ; les volumes internes de l'appareil (« emulated », « self ») sont refusés.
+CARTES_INTERNES = ("/storage/emulated", "/storage/self")
 
 
 def charger(chemin):
@@ -219,6 +223,7 @@ def valider_semantique(inv, erreurs):
     valider_socle(inv, erreurs)
     valider_complements(inv, erreurs)
     valider_donnees(inv, erreurs)
+    valider_android(inv, erreurs)
     sources = inv.get("sources", {})
     if "k3s_sha256" in sources and "binaires" not in sources and "dossier_local" not in sources:
         pass  # la somme déclarée est recoupée avec la publication, source par défaut comprise
@@ -421,6 +426,58 @@ def valider_donnees(inv, erreurs):
             )
 
 
+def valider_android(inv, erreurs):
+    """Nœuds de stockage Android (rôle noeud-stockage-android, ADR-07, INV-06). Un Android REJOINT la grappe d'objets Garage
+    existante : il ne porte ni k3s ni PostgreSQL, ne remplace aucune des trois répliques exigées sur des serveurs en trois
+    zones (DAT-09, CLU-09) et ne peut pas être majoritaire. Les données vont sur la carte mémoire, jamais sur le stockage
+    interne de l'appareil."""
+    machines = inv["machines"]
+    androids = [m for m in machines if "noeud-stockage-android" in m["roles"]]
+    for i, m in enumerate(machines):
+        p = f"machines[{i}] ({m['nom']})"
+        if "android" in m and "noeud-stockage-android" not in m["roles"]:
+            erreurs.append(f"{p} : le bloc « android » exige le rôle noeud-stockage-android")
+    if not androids:
+        return
+    serveurs = [m for m in machines if "objets" in m.get("donnees", {}).get("porte", [])]
+    if not any("stockage-objets" in m["roles"] for m in machines) or "objets" not in inv.get("donnees", {}):
+        erreurs.append(
+            "noeud-stockage-android : aucune grappe d'objets à rejoindre (le rôle stockage-objets et donnees.objets sont obligatoires) ; "
+            "un Android n'est pas un nouveau type de stockage (INV-06)"
+        )
+    for m in androids:
+        i = machines.index(m)
+        p = f"machines[{i}] ({m['nom']})"
+        if "android" not in m:
+            erreurs.append(f"{p} : le rôle noeud-stockage-android exige le bloc « android » (carte, capacite, zone)")
+            continue
+        autres = [r for r in m["roles"] if r != "noeud-stockage-android"]
+        if autres:
+            erreurs.append(
+                f"{p} : un Android ne porte que le rôle noeud-stockage-android (ni k3s ni base de données : {', '.join(autres)})"
+            )
+        if "donnees" in m:
+            erreurs.append(f"{p} : un Android n'a pas de bloc « donnees » (il ne porte aucune des trois répliques de la grappe)")
+        carte = m["android"]["carte"]
+        if any(carte == c or carte.startswith(c + "/") for c in CARTES_INTERNES) or ".." in carte.split("/"):
+            erreurs.append(f"{p}.android.carte : « {carte} » n'est pas une carte mémoire (stockage interne de l'appareil ou chemin relatif refusé)")
+        a = m["android"]
+        if "grappe" in a and a["grappe"].split("@", 1)[1].rsplit(":", 1)[0] == m["adresse"]:
+            erreurs.append(f"{p}.android.grappe : l'adresse d'un pair de la grappe ne peut pas être celle de l'appareil lui-même")
+    if len(androids) > len(serveurs):
+        erreurs.append(
+            f"noeud-stockage-android : {len(androids)} Android pour {len(serveurs)} serveur(s) porteur(s) d'objets ; "
+            "les Android ne doivent jamais être majoritaires (un Android n'est pas un serveur)"
+        )
+    zones_serveurs = {m["donnees"]["zone"] for m in serveurs}
+    zones_android = {m["android"]["zone"] for m in androids if "android" in m}
+    for z in sorted(zones_android - zones_serveurs):
+        ALERTES.append(
+            f"placement objets : la zone « {z} » n'est portée que par des Android (zone fragile : batterie, carte retirable) ; "
+            "elle ne compte pas dans les trois zones de serveurs exigées (DAT-09)"
+        )
+
+
 def valider(inv, schema):
     ALERTES.clear()
     erreurs = []
@@ -473,6 +530,15 @@ def exporter(inv, nom):
         out[f"INV_PORTEURS_{genre.upper()}"] = " ".join(
             f"{x['nom']}={x['donnees']['zone']}" for x in machines if genre in x.get("donnees", {}).get("porte", [])
         )
+    an = m.get("android")
+    out["INV_ANDROID_CARTE"] = an["carte"] if an else ""
+    out["INV_ANDROID_CAPACITE"] = an["capacite"] if an else ""
+    out["INV_ANDROID_ZONE"] = an["zone"] if an else ""
+    out["INV_ANDROID_GRAPPE"] = an.get("grappe", "") if an else ""
+    out["INV_ANDROID_PORT_RPC"] = an.get("port_rpc", 3901) if an else ""
+    out["INV_ANDROID_PORT_S3"] = an.get("port_s3", 3900) if an else ""
+    out["INV_ANDROID_PORT_ADMIN"] = an.get("port_admin", 3903) if an else ""
+    out["INV_ANDROID_NOEUDS"] = " ".join(f"{x['nom']}={x['android']['zone']}" for x in machines if "android" in x)
     out["INV_CLASSES"] = " ".join(cfg.get("classes", []))
     out["INV_OBJETS_REPLIQUES"] = cfg.get("objets", {}).get("repliques", "")
     out["INV_OBJETS_VOLUME"] = cfg.get("objets", {}).get("volume", "")

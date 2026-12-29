@@ -16,6 +16,7 @@
 #   registre-images  souverain-registre actif ; port 5000 ; /v2/ répond 200
 #   stockage-blocs   StorageClass longhorn à N répliques ; gestionnaires Longhorn prêts sur les machines porteuses
 #   stockage-objets  N instances Garage prêtes, toutes en disposition, au moins 3 zones, sur des nœuds distincts
+#   noeud-stockage-android  Garage actif, pairs de la grappe, nœud en disposition, données sur la carte, secrets, démarrage (dans Termux seulement)
 #   bases-postgres   grappe mutualisée : N instances prêtes sur des nœuds distincts, durabilité synchrone
 #   bases-mariadb    grappe Galera : condition Ready, N membres sur des nœuds distincts
 #   admission        contrôleurs Kyverno prêts, politique de signatures présente (clés cosign : signalé, jamais déduit)
@@ -37,6 +38,8 @@ export INSTALL_DIR
 . "$INSTALL_DIR/lib/donnees.sh"
 # shellcheck source=lib/garage.sh
 . "$INSTALL_DIR/lib/garage.sh"
+# shellcheck source=lib/android.sh
+. "$INSTALL_DIR/lib/android.sh"
 
 SS=${SOUVERAIN_SS:-ss}
 CURL=${SOUVERAIN_CURL:-curl}
@@ -246,6 +249,11 @@ sonde_stockage_objets() {
   d=$(donnees_dispersion objets app=garage)
   if [ "${d%% *}" -ge "${INV_OBJETS_REPLIQUES:-3}" ] 2>/dev/null; then ok garage-noeuds "instances sur ${d%% *} nœuds distincts, ${d##* } zones"
   else echec garage-noeuds "${d%% *} nœud(s) distinct(s) pour ${INV_OBJETS_REPLIQUES:-3} instances (CLU-09)"; fi
+}
+
+sonde_noeud_stockage_android() {
+  if ! android_est_termux; then ignore noeud-stockage-android "à exécuter dans Termux sur l'appareil (./installer-android.sh verifier <fiche>) : sondes non exécutées"; return 0; fi
+  android_sondes ok echec ignore
 }
 
 sonde_bases_postgres() {

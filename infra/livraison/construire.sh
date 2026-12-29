@@ -143,6 +143,8 @@ administration() {
     contracts ':(exclude)contracts/src' \
     infra ':(exclude)infra/dev' ':(exclude)infra/essais-longs' ':(exclude)infra/preprod' ':(exclude)infra/trace'
   install -m 0755 "$ICI/installer" "$D/installer"
+  # Point d'entrée Android (Termux, sans accès super-utilisateur) : un seul fichier, à côté de « installer ».
+  install -m 0755 "$ICI/installer-android.sh" "$D/installer-android.sh"
   # Exemples à plat, pour qu'on les trouve sans chercher.
   mkdir -p "$D/exemples"
   cp "$D/infra/installation/inventaire.exemple.yaml" "$D/infra/installation/inventaire.exemple-multipostes.yaml" \

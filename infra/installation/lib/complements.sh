@@ -8,8 +8,11 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034
 
+# shellcheck source=android.sh
+. "$INSTALL_DIR/lib/android.sh"
+
 # Sections de versions.lock que le MOA doit figer avant tout (ADR citée → message). Aucune n'est présente aujourd'hui.
-SECTIONS_A_FIGER_MOA=" squid gvisor "
+SECTIONS_A_FIGER_MOA=" squid gvisor garage-android "
 
 version_a_figer_moa() { # section composant référence
   local v
@@ -26,6 +29,7 @@ controler_section() { # section
     *" $1 "*)
       case "$1" in
         squid) version_a_figer_moa squid "Squid, proxy de sortie" "ADR-49, T5-01" ;;
+        garage-android) android_binaire_verrou >/dev/null ;;
         gvisor) version_a_figer_moa gvisor "gVisor (runsc), classe d'exécution renforcée" "APP-14, T2-10 : aucun ADR ne le désigne" ;;
       esac
       ;;
