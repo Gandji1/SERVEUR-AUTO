@@ -302,7 +302,7 @@ sonde_site_sauvegarde() {
   if command -v zfs >/dev/null 2>&1 && [ -z "$RACINE" ] && [ -n "${INV_SITE_JEUX:-}" ]; then
     local ds
     for ds in $INV_SITE_JEUX; do
-      if zfs allow "$ds" 2>/dev/null | grep -q 'sauv-purge'; then ok "zfs-delegation-$ds" "délégation posée (sauv-purge)"; else echec "zfs-delegation-$ds" "aucune délégation ZFS sur $ds"; fi
+      if grep -q 'sauv-purge' < <(zfs allow "$ds" 2>/dev/null); then ok "zfs-delegation-$ds" "délégation posée (sauv-purge)"; else echec "zfs-delegation-$ds" "aucune délégation ZFS sur $ds"; fi
     done
   else ignore zfs-delegation "zfs absent ou arborescence d'essai : délégation non sondée"; fi
 }

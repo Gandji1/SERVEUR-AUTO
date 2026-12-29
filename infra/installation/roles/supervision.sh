@@ -56,8 +56,8 @@ supervision_configuration() {
   copier_depot infra/supervision/prometheus/regles/alertes.yml $SUP_ETC/prometheus/regles/alertes.yml
   copier_depot infra/supervision/prometheus/regles-autonomie/autonomie.yml $SUP_ETC/prometheus/regles-autonomie/autonomie.yml
   # Alertmanager : seul le destinataire hors bande change (OBS-02 : canal SMS du socle, sur son propre réseau).
-  modele_contient "$SUP/alertmanager/alertmanager.yml" "url: http://sup-passerelle-sms:8080/alerte"
-  sed "s#url: http://sup-passerelle-sms:8080/alerte#url: $sms#" "$SUP/alertmanager/alertmanager.yml" |
+  modele_contient "$SUP/alertmanager/alertmanager.yml" "//sup-passerelle-sms:8080/alerte"
+  sed "s#url: [a-z]*://sup-passerelle-sms:8080/alerte#url: $sms#" "$SUP/alertmanager/alertmanager.yml" |
     ecrire_fichier $SUP_ETC/alertmanager/alertmanager.yml 0644
   # Loki : écoute limitée à la boucle locale (le modèle écoute partout).
   modele_contient "$SUP/loki/loki.yml" "  http_listen_port: 3100"
@@ -65,11 +65,11 @@ supervision_configuration() {
     ecrire_fichier $SUP_ETC/loki/loki.yml 0644
   # Alloy : l'agent de nœud est repris tel quel ; celui des journaux pousse vers Loki sur la boucle locale.
   copier_depot infra/supervision/alloy/noeud.alloy $SUP_ETC/alloy/noeud.alloy
-  modele_contient "$SUP/alloy/journaux.alloy" 'url = "http://sup-loki:3100/loki/api/v1/push"'
-  sed 's#http://sup-loki:3100#http://127.0.0.1:3100#' "$SUP/alloy/journaux.alloy" | ecrire_fichier $SUP_ETC/alloy/journaux.alloy 0644
+  modele_contient "$SUP/alloy/journaux.alloy" '//sup-loki:3100/loki/api/v1/push'
+  sed 's#//sup-loki:3100#//127.0.0.1:3100#' "$SUP/alloy/journaux.alloy" | ecrire_fichier $SUP_ETC/alloy/journaux.alloy 0644
   # Grafana : sources sur la boucle locale ; tableaux repris tels quels.
-  modele_contient "$SUP/grafana/provisioning/datasources/sources.yml" "url: http://sup-prometheus:9090"
-  sed -e 's#http://sup-prometheus:9090#http://127.0.0.1:9090#' -e 's#http://sup-alertmanager:9093#http://127.0.0.1:9093#' \
+  modele_contient "$SUP/grafana/provisioning/datasources/sources.yml" "//sup-prometheus:9090"
+  sed -e 's#//sup-prometheus:9090#//127.0.0.1:9090#' -e 's#//sup-alertmanager:9093#//127.0.0.1:9093#' \
     "$SUP/grafana/provisioning/datasources/sources.yml" | ecrire_fichier $SUP_ETC/grafana/provisioning/datasources/sources.yml 0644
   copier_depot infra/supervision/grafana/provisioning/dashboards/tableaux.yml $SUP_ETC/grafana/provisioning/dashboards/tableaux.yml
   local t

@@ -78,7 +78,7 @@ site_minuteries() {
     service_converger "$f.timer"
   done
   if [ -n "${INV_SITE_DEPOT_RESTIC:-}" ]; then
-    if [ "$SIMULER" != 1 ] && [ -z "$RACINE" ] && ! command -v restic >/dev/null; then
+    if [ "$SIMULER" != 1 ] && ! command -v restic >/dev/null; then
       die "$E_PREREQUIS" "restic absent : la purge restic du site en a besoin et seule son IMAGE est figée dans versions.lock ([restic]) ; fournir le binaire est une décision du MOA (docs/suivi/coordination.md)"
     fi
     copier_depot infra/backup/purge-restic.service /etc/systemd/system/purge-restic.service
