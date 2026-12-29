@@ -93,6 +93,14 @@ export function normaliser(e: unknown): unknown {
   };
   if (o.code === '23514' && typeof o.constraint === 'string' && o.constraint.includes('sans_secret'))
     return new ErreurMetier('SECRET_REFUSED', 422, 'une valeur a la forme d’un secret : elle est refusée (ADM-12)');
+  // CLU-03 : hors de la région d'écriture du registre (région isolée, copie en lecture), la base refuse toute écriture du
+  // registre (SQLSTATE 25006, migration 0012). C'est un refus attendu, pas une panne : 503 stable, lectures inchangées.
+  if (o.code === '25006')
+    return new ErreurMetier(
+      'REGISTRY_READ_ONLY',
+      503,
+      'créations et modifications de noms refusées : le registre n’est pas joignable en écriture depuis cette région (CLU-03)',
+    );
   // Conflit de sérialisation ou interblocage persistant après les reprises : la requête peut être rejouée.
   if (o.code === '40001' || o.code === '40P01')
     return new ErreurMetier('CONFLICT_RETRY', 503, 'conflit d’écriture concurrente : rejouez la requête');
