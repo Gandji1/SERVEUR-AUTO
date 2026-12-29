@@ -247,7 +247,9 @@ export function App(): ReactElement {
                 acces={acces}
                 surAcces={setAcces}
                 titre={<h1>{t('nav.applications')}</h1>}
-                enfants={(a) => <Applications api={a.api} organisation={a.organisation} surJournal={noter} />}
+                enfants={(a) => (
+                  <Applications api={a.api} organisation={a.organisation} surJournal={noter} publication={false} />
+                )}
               />
             ) : null}
             {ecran === 'donnees' ? (

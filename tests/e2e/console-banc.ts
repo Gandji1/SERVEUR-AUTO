@@ -38,6 +38,13 @@ export interface Console {
   readonly navigateur: Browser;
   /** Hôtes externes demandés par le navigateur (refusés) : doit rester vide. */
   readonly externes: string[];
+  /** Requêtes vers un hôte tiers ADMIS par le test (stockage de la plateforme : URL présignée) : méthode, hôte, chemin, en-têtes. */
+  readonly tiers: { methode: string; hote: string; chemin: string; entetes: Record<string, string> }[];
+  /** Admet un hôte tiers : les requêtes qui lui vont sont consignées dans `tiers` et traitées par `traiter`. */
+  admettreHote(
+    hote: string,
+    traiter: (r: { methode: string; chemin: string; corps: Buffer | null }) => { statut: number },
+  ): void;
   /** Requêtes relayées vers l'API : méthode et chemin. */
   readonly appels: string[];
   /** Pannes provoquées : session expirée, ou erreur 500 sur les chemins qui correspondent. */
@@ -113,6 +120,8 @@ export async function demarrerConsole(
   };
   const arreterExecutant = demarrerExecutant(b.pool, options.executants ?? {}, () => undefined, 100);
   const externes: string[] = [];
+  const tiers: Console['tiers'] = [];
+  const hotesTiers = new Map<string, Parameters<Console['admettreHote']>[1]>();
   const appels: string[] = [];
   const pannes: Console['pannes'] = { expiree: false, erreur500: undefined };
   const etat: { double: DoubleApi | undefined } = { double: undefined };
@@ -189,6 +198,10 @@ export async function demarrerConsole(
     origine,
     navigateur,
     externes,
+    tiers,
+    admettreHote(hote, traiter) {
+      hotesTiers.set(hote, traiter);
+    },
     appels,
     pannes,
     get double() {
@@ -214,6 +227,19 @@ export async function demarrerConsole(
       await contexte.route('**/*', (route) => {
         const u = new URL(route.request().url());
         if (u.host === hotesAutorises || u.protocol === 'data:' || u.protocol === 'blob:') return route.continue();
+        const traiter = hotesTiers.get(u.host);
+        if (traiter !== undefined) {
+          const req = route.request();
+          tiers.push({ methode: req.method(), hote: u.host, chemin: u.pathname, entetes: req.headers() });
+          const cors = {
+            'access-control-allow-origin': origine,
+            'access-control-allow-methods': 'PUT, OPTIONS',
+            'access-control-allow-headers': 'content-type',
+          };
+          if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+          const r = traiter({ methode: req.method(), chemin: u.pathname, corps: req.postDataBuffer() });
+          return route.fulfill({ status: r.statut, headers: cors, body: '' });
+        }
         externes.push(u.host);
         return route.abort();
       });

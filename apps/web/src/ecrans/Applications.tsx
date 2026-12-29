@@ -48,6 +48,8 @@ export function Applications(props: {
   readonly organisation: Organisation;
   readonly surJournal: (m: string) => void;
   readonly peut?: Peut;
+  /** Dépôt d'archive : vers le stockage de la plateforme (autre origine) ; la console ne l'autorise pas (CSP), le portail oui. */
+  readonly publication?: boolean;
 }): ReactElement {
   const { api, organisation, surJournal } = props;
   const peut = props.peut ?? ((): boolean => true);
@@ -103,7 +105,8 @@ export function Applications(props: {
         ]}
       />
       <Note cle="applications.non_livre" />
-      {peut('application.deployer') ? (
+      {props.publication === false ? <Note cle="applications.publication_portail" /> : null}
+      {props.publication !== false && peut('application.deployer') ? (
         <PublicationArchive
           api={api}
           organisation={organisation}

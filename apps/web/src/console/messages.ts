@@ -91,6 +91,8 @@ export const frConsole = {
     'Journaux, métriques, variables et versions précédentes n’ont aucune route dans le contrat : non livrés.',
   'applications.journal_action': '{action} : {nom}',
   'applications.journal_publie': 'Site publié : {nom}',
+  'applications.publication_portail':
+    'Publier un site par archive : depuis le portail locataire (portail.html), seul autorisé à déposer vers le stockage de la plateforme (CSP de la console : même origine uniquement).',
   'applications.publier': 'Publier un site par archive',
   'applications.publier_aide':
     'Le contenu part dans la quarantaine de la plateforme, est contrôlé (taille, structure, types, antivirus) puis publié. Rien n’est servi avant le contrôle.',
