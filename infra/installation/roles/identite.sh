@@ -12,7 +12,7 @@
 # shellcheck disable=SC2034
 
 ROLE_IDENTITE_UNITES="souverain-keycloak"
-ROLE_IDENTITE_FICHIERS="/etc/souverain/identite/keycloak.conf /etc/souverain/identite/plateforme.json /etc/souverain/identite/souverainnet-keycloak.jar /etc/souverain/identite/tls/cert.pem /etc/souverain/identite/tls/cle.pem /etc/systemd/system/souverain-keycloak.service"
+ROLE_IDENTITE_FICHIERS="/etc/souverain/identite/keycloak.conf /etc/souverain/identite/plateforme.json /etc/souverain/identite/visiteurs.json /etc/souverain/identite/souverainnet-keycloak.jar /etc/souverain/identite/tls/cert.pem /etc/souverain/identite/tls/cle.pem /etc/systemd/system/souverain-keycloak.service"
 
 identite_image() {
   KC_IMAGE=$(image_figee keycloak "$INV_REGISTRE")
@@ -27,7 +27,7 @@ identite_fichiers() {
   cert=$(secret_fourni kc-cert.pem "certificat HTTPS de Keycloak")
   cle=$(secret_fourni kc-cle.pem "clé privée HTTPS de Keycloak")
   if [ "$SIMULER" = 1 ]; then
-    journal SIMULER "installerait keycloak.conf, le realm plateforme.json, l'extension build/keycloak/souverainnet-keycloak.jar (somme vérifiée) et le certificat HTTPS"
+    journal SIMULER "installerait keycloak.conf, les realms plateforme.json et visiteurs.json, l'extension build/keycloak/souverainnet-keycloak.jar (somme vérifiée) et le certificat HTTPS"
     return 0
   fi
   [ -s "$jar" ] || die "$E_PREREQUIS" "extension Keycloak absente : lancer bash infra/identite/extension/construire.sh (produit $jar)"
@@ -37,6 +37,7 @@ identite_fichiers() {
   creer_dossier /etc/souverain/identite/tls 0750
   ecrire_fichier /etc/souverain/identite/keycloak.conf 0644 <"$DEPOT/infra/identite/keycloak.conf"
   ecrire_fichier /etc/souverain/identite/plateforme.json 0644 <"$DEPOT/infra/identite/realms/plateforme.json"
+  ecrire_fichier /etc/souverain/identite/visiteurs.json 0644 <"$DEPOT/infra/identite/realms/visiteurs.json"
   ecrire_fichier /etc/souverain/identite/souverainnet-keycloak.jar 0644 <"$jar"
   ecrire_fichier /etc/souverain/identite/tls/cert.pem 0644 <"$(chemin "$cert")"
   ecrire_fichier /etc/souverain/identite/tls/cle.pem 0644 <"$(chemin "$cle")"
@@ -61,6 +62,7 @@ ExecStart=$MOTEUR run --rm --pull=never --name souverain-keycloak --network host
   -e SOUVERAIN_KC_HOTE=$INV_KC_HOTE -e SOUVERAIN_KC_MANDATAIRES=$INV_KC_MANDATAIRES -e DOMAINE_PLATEFORME=$INV_DOMAINE \\
   -v /etc/souverain/identite/keycloak.conf:/opt/keycloak/conf/keycloak.conf:ro \\
   -v /etc/souverain/identite/plateforme.json:/opt/keycloak/data/import/plateforme.json:ro \\
+  -v /etc/souverain/identite/visiteurs.json:/opt/keycloak/data/import/visiteurs.json:ro \\
   -v /etc/souverain/identite/souverainnet-keycloak.jar:/opt/keycloak/providers/souverainnet-keycloak.jar:ro \\
   -v /etc/souverain/identite/tls:/etc/souverain/tls:ro $KC_IMAGE start --import-realm
 ExecStop=$MOTEUR stop -t 30 souverain-keycloak
