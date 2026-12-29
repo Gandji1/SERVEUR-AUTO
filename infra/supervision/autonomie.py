@@ -58,7 +58,8 @@ def plus_longue_serie(base: str, a: str, b: str, fenetre: int) -> tuple[float, i
     debut = fin - fenetre
     def serie(expr: str) -> dict[float, float]:
         res = _get(base, "/api/v1/query_range", {"query": expr, "start": debut, "end": fin, "step": pas})["result"]
-        return {float(t): float(v) for t, v in res[0]["values"]} if res else {}
+        # Réponse sans « values » (forme inattendue) : aucune série, jamais 0 par défaut.
+        return {float(t): float(v) for t, v in res[0]["values"]} if res and "values" in res[0] else {}
     sa, sb = serie(a), serie(b)
     if not sa or not sb:
         return None

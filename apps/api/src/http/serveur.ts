@@ -1760,10 +1760,9 @@ class ControleurSauvegardes {
   ): Promise<unknown> {
     const application = await this.application(req, id);
     this.moteur();
+    const sujetPlateforme = req.souverain?.plateforme?.sujet;
     const principal =
-      req.souverain?.plateforme !== undefined
-        ? `oidc:${req.souverain.plateforme.sujet}`
-        : `jeton:${contexteDe(req).principal.id}`;
+      sujetPlateforme !== undefined ? `oidc:${sujetPlateforme}` : `jeton:${contexteDe(req).principal.id}`;
     const tri = `listerSauvegardes:${application}:-id`;
     const d = lirePage(q, {}, this.config.curseurs, principal, tri);
     const r = await this.config.pool.query<{
