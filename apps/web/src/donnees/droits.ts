@@ -40,3 +40,13 @@ export function memoriserRole(r: RolePlateforme): void {
     /* stockage indisponible : le choix vaut pour cette visite */
   }
 }
+
+/** Droits d'un rôle d'après la table (lecture seule, même source que le serveur) : action, portée, conditions. */
+export function droitsDuRole(role: Role): { action: string; portee: string; conditions: readonly string[] }[] {
+  const lignes: { action: string; portee: string; conditions: readonly string[] }[] = [];
+  for (const [action, parRole] of TABLE.actions) {
+    const r = parRole.get(role);
+    if (r !== undefined) lignes.push({ action, portee: r.portee, conditions: r.conditions });
+  }
+  return lignes.sort((a, b) => a.action.localeCompare(b.action));
+}

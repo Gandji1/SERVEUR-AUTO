@@ -10,7 +10,13 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react()],
     base: './',
-    build: { outDir: 'dist', assetsInlineLimit: 0, sourcemap: false },
+    build: {
+      outDir: 'dist',
+      assetsInlineLimit: 0,
+      sourcemap: false,
+      // Deux entrées : la console de la plateforme (session) et le portail locataire (jeton d'API).
+      rollupOptions: { input: { index: 'index.html', portail: 'portail.html' } },
+    },
     // Aperçu local : /api est relayé vers le plan de contrôle (infra/dev/apercu.sh), sur la même origine.
     server: { host: '127.0.0.1', port: 5173, strictPort: true, proxy: { '/api': 'http://127.0.0.1:8080' } },
   };

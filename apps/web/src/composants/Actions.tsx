@@ -46,9 +46,14 @@ export function Actions(props: {
   readonly etat: string;
   readonly nom: string;
   readonly surAction: (evenement: string) => void;
+  /** Ne garde que les événements que la route sert ET que le rôle autorise (le serveur décide en dernier). */
+  readonly filtre?: (evenement: string) => boolean;
+  readonly occupe?: boolean;
 }): ReactElement {
   const [enAttente, setEnAttente] = useState<string | undefined>();
-  const permis = evenementsPermis(props.machine, props.etat).filter((e) => !AUTOMATIQUES.has(e));
+  const permis = evenementsPermis(props.machine, props.etat).filter(
+    (e) => !AUTOMATIQUES.has(e) && (props.filtre?.(e) ?? true),
+  );
   if (permis.length === 0) return <span className="discret">{t('actions.aucune')}</span>;
   return (
     <div className="actions" role="group" aria-label={t('actions.titre_de', { nom: props.nom })}>
@@ -57,6 +62,7 @@ export function Actions(props: {
           key={e}
           type="button"
           className={DESTRUCTIVES.has(e) ? 'danger' : ''}
+          disabled={props.occupe === true}
           onClick={() => {
             if (DESTRUCTIVES.has(e)) setEnAttente(e);
             else props.surAction(e);
