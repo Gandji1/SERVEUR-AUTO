@@ -165,7 +165,7 @@ describe("ENG-08 : aucun doublon, chaque champ de l'inventaire est décrit", () 
     expect(MD()).toBe(genere);
   });
 
-  it('ENG-08 : chaque entrée de l\'API et de l\'installateur a nature, obligatoire, défaut, lieu et renvoi non vides', () => {
+  it("ENG-08 : chaque entrée de l'API et de l'installateur a nature, obligatoire, défaut, lieu et renvoi non vides", () => {
     const json = JSON.parse(lire('infra/installation/reglages.json')) as Record<string, Record<string, string>[]>;
     const vides: string[] = [];
     for (const r of [...(json['api'] ?? []), ...(json['installateur'] ?? [])])
@@ -177,7 +177,7 @@ describe("ENG-08 : aucun doublon, chaque champ de l'inventaire est décrit", () 
       expect(natures.has(r['nature'] ?? ''), `${r['nom'] ?? '?'} : nature ${r['nature'] ?? '?'}`).toBe(true);
   });
 
-  it('ENG-01 : chaque valeur « sans source » cite son renvoi ; aucune décision ni approbation n\'est remplie', () => {
+  it("ENG-01 : chaque valeur « sans source » cite son renvoi ; aucune décision ni approbation n'est remplie", () => {
     const json = JSON.parse(lire('infra/installation/reglages.json')) as { sans_source: Record<string, string>[] };
     expect(json.sans_source.length).toBeGreaterThan(20);
     for (const r of json.sans_source) expect((r['renvoi'] ?? '').length, r['id']).toBeGreaterThan(5);

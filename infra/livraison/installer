@@ -73,7 +73,8 @@ case "$cmd" in
     exec "$IN/installer.sh" --inventaire "$inventaire" --role "$roles" --machine "$machine" --simuler "${labo[@]}" "${reste[@]}" ;;
   preflight)
     somme
-    exec "$IN/preflight.sh" --inventaire "$inventaire" --machine "$machine" --role "$roles" "${labo[@]}" "${reste[@]}" ;;
+    r=(); [ "$roles" = tout ] || r=(--role "$roles")
+    exec "$IN/preflight.sh" --inventaire "$inventaire" --machine "$machine" "${r[@]}" "${labo[@]}" "${reste[@]}" ;;
   poser)
     somme
     exec "$IN/installer.sh" --inventaire "$inventaire" --role "$roles" --machine "$machine" "${labo[@]}" "${reste[@]}" ;;
