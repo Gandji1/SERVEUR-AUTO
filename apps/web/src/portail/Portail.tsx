@@ -4,6 +4,7 @@ import { Alerte } from '../composants/Lecture.js';
 import { messageErreur } from '../donnees/api.js';
 import type { Application } from '../donnees/types-api.js';
 import { Applications } from '../ecrans/Applications.js';
+import { DepotCode } from '../ecrans/DepotCode.js';
 import { Donnees } from '../ecrans/Donnees.js';
 import { Sauvegardes } from '../ecrans/Sauvegardes.js';
 import { t, type Cle } from '../messages.js';
@@ -12,6 +13,7 @@ const ECRANS: readonly { readonly id: string; readonly cle: Cle }[] = [
   { id: 'applications', cle: 'nav.applications' },
   { id: 'sauvegardes', cle: 'nav.sauvegardes' },
   { id: 'donnees', cle: 'nav.donnees' },
+  { id: 'depot', cle: 'nav.depot' },
 ];
 
 const courant = (): string => {
@@ -102,6 +104,9 @@ function Ecran(props: {
       ) : null}
       {props.ecran === 'sauvegardes' ? (
         <Sauvegardes api={api} surJournal={props.surJournal} {...(apps ? { applications: apps } : {})} />
+      ) : null}
+      {props.ecran === 'depot' ? (
+        <DepotCode api={api} organisationId={organisation.id} applications={apps ?? []} surJournal={props.surJournal} />
       ) : null}
       {props.ecran === 'donnees' ? <Donnees api={api} organisation={organisation} /> : null}
     </>

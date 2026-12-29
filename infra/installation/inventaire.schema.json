@@ -110,6 +110,7 @@
                 "bases-mariadb",
                 "admission",
                 "antivirus",
+                "constructeur",
                 "plateforme",
                 "proxy-sortie",
                 "supervision"

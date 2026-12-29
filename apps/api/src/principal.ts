@@ -129,6 +129,7 @@ import {
 } from './domaine/noeuds.js';
 import { grappeKubernetes } from './infra/grappe-k8s.js';
 import { espacesKubernetes } from './infra/espaces-k8s.js';
+import { depotsSourcesDeLEnvironnement } from './infra/depots-sources-env.js';
 import { statiqueDeLEnvironnement } from './infra/statique-env.js';
 import { visiteursDeLEnvironnement } from './infra/visiteurs-env.js';
 import { maintenanceDeLEnvironnement } from './infra/maintenance-env.js';
@@ -798,6 +799,8 @@ export async function demarrer(
   const grappe = grappeDeLEnvironnement(env, dossierServiceAccount);
   const clesConfiguration = clesConfigurationDeLEnvironnement(env, profil);
   const moteur = moteurDeLEnvironnement(env, profil, pool, dossierServiceAccount, sauvegardes);
+  // APP-03, APP-05, APP-06 : dépôt de code et de base (SOUVERAIN_DEPOT_*) ; absent, les routes /depots-sources répondent 501.
+  const depotsSources = depotsSourcesDeLEnvironnement(env, pool, moteur, dossierServiceAccount);
   // T2-08 : routes de médias (stockage Garage, clamd) ; absentes, elles répondent 503 ; la purge démarre avec le serveur.
   const medias = mediasDeLEnvironnement(env, pool);
   // ADM-09 : lue (et refusée si incomplète en prod) avant de démarrer quoi que ce soit.
@@ -811,6 +814,7 @@ export async function demarrer(
     pool,
     ...(grappe !== undefined ? { grappe } : {}),
     ...(moteur !== undefined ? { moteur } : {}),
+    ...(depotsSources !== undefined ? { depotsSources } : {}),
     ...(medias !== undefined ? { medias } : {}),
     ...(sauvegardes !== undefined ? { sauvegardes } : {}),
     ...(clesConfiguration !== undefined ? { clesConfiguration } : {}),

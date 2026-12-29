@@ -24,6 +24,7 @@
 #   supervision      Prometheus, Alertmanager, Loki, Grafana, deux agents Alloy actifs ; ports ; endpoints de disponibilité
 #   antivirus        souverain-clamav actif ; port 3310 ; clamd répond PONG et annonce la version figée de ClamAV
 #   falco            souverain-falco actif (la détection d'un événement réel n'est PAS sondée : SEC-12)
+#   constructeur     espace construction-sources, refus par défaut du réseau, compte de service sans jeton (BuildKit, ADR-55)
 #   proxy-sortie     déploiement proxy-sortie prêt, Secret proxy-sortie-pg et refus par défaut (politique réseau) présents
 #   gvisor           runsc installé (version figée), RuntimeClass gvisor, étiquette de nœud
 # Variables d'essai : SOUVERAIN_RACINE, SOUVERAIN_SS, SOUVERAIN_CURL, SOUVERAIN_DIG, SOUVERAIN_KUBECTL (kubectl d'une grappe d'essai).
@@ -332,6 +333,13 @@ sonde_antivirus() {
 sonde_falco() {
   service_actif souverain-falco
   ignore falco-detection "la détection d'un événement réel exige un noyau réel (SEC-12) : non sondée"
+}
+
+sonde_constructeur() {
+  grappe_joignable || { ignore constructeur "grappe non joignable (k3s ou systemd absent) : sondes non exécutées"; return 0; }
+  if kc get namespace construction-sources >/dev/null 2>&1; then ok constructeur-espace "espace construction-sources présent"; else echec constructeur-espace "espace construction-sources absent"; fi
+  if kc -n construction-sources get networkpolicy refus-par-defaut >/dev/null 2>&1; then ok constructeur-refus "refus par défaut du réseau présent (APP-05)"; else echec constructeur-refus "politique refus-par-defaut absente"; fi
+  if [ "$(kc -n construction-sources get serviceaccount constructeur -o jsonpath='{.automountServiceAccountToken}' 2>/dev/null || true)" = false ]; then ok constructeur-sans-jeton "compte de service sans jeton"; else echec constructeur-sans-jeton "compte de service constructeur absent ou montant un jeton"; fi
 }
 
 sonde_proxy_sortie() {

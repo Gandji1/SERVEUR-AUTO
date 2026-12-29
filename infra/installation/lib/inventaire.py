@@ -38,6 +38,7 @@ ROLES_ORDRE = [
     "bases-mariadb",
     "admission",
     "antivirus",
+    "constructeur",
     "plateforme",
     "proxy-sortie",
     "supervision",
@@ -49,6 +50,7 @@ ROLES_GRAPPE = {
     "bases-postgres": "postgres",
     "bases-mariadb": "mariadb",
     "admission": None,
+    "constructeur": None,
     "proxy-sortie": None,
 }
 # Nombre de répliques exigé par le TDR (§6.4 : une seule couche de réplication, trois copies ; DAT-01, DAT-06, DAT-09).

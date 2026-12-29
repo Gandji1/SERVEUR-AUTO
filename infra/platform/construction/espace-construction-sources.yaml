@@ -1,0 +1,59 @@
+# APP-05, APP-03, ADR-55 — espace des CONSTRUCTIONS d'images depuis un PAQUET DE SOURCES déposé (domaine/construction-sources.ts) par
+# BuildKit sans privilèges. Le code du locataire s'exécute ici : aucun secret, aucun jeton, réseau fermé (DNS, stockage des sources
+# en lecture par URL présignée, registre interne en écriture), limites de l'espace entier.
+# DÉROGATION à la norme « restricted » des pods, ASSUMÉE et à ratifier (ADR-55) : BuildKit sans privilèges exige seccomp et AppArmor
+# non confinés et l'élévation pour newuidmap. Elle est compensée par gVisor (APP-14), l'absence de secret et ce réseau fermé.
+# NON VÉRIFIÉ : application sur la grappe, comportement sous gVisor. Étiquettes `souverain.internal/role` des espaces de Garage
+# (« objets ») et du registre : celles posées par l'installation ; si elles diffèrent, c'est CE fichier qui s'adapte.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: construction-sources
+  labels:
+    souverain.internal/role: construction-sources
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: constructeur, namespace: construction-sources }
+automountServiceAccountToken: false
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: refus-par-defaut, namespace: construction-sources }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: sorties-de-construction, namespace: construction-sources }
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { 'kubernetes.io/metadata.name': kube-system }
+          podSelector:
+            matchLabels: { 'k8s-app': kube-dns }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - namespaceSelector:
+            matchLabels: { 'kubernetes.io/metadata.name': objets }
+    - to:
+        - namespaceSelector:
+            matchLabels: { 'souverain.internal/role': registre }
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: { name: quota, namespace: construction-sources }
+spec:
+  hard:
+    pods: '4'
+    limits.cpu: '8'
+    limits.memory: 16Gi
+    limits.ephemeral-storage: 80Gi

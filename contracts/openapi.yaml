@@ -502,6 +502,384 @@ paths:
         '422': { $ref: '#/components/responses/Probleme' }
         '503': { $ref: '#/components/responses/Probleme' }
         default: { $ref: '#/components/responses/Probleme' }
+  /depots-sources:
+    post:
+      tags: [applications]
+      operationId: demanderDepotSources
+      description: >-
+        APP-03, APP-06 — demande un dépôt de CODE (zip, tar, tar.gz : un dossier, une archive ou des fichiers, assemblés par le
+        client en un seul paquet) ou de BASE (sql, sql.gz, dump). AUCUNE limite de taille fonctionnelle : le garde-fou est le quota
+        de disque de l'organisation (413 `ORGANIZATION_DISK_QUOTA`) et la détection de bombe de compression ; les plafonds se
+        règlent par les variables SOUVERAIN_DEPOT_* et peuvent être ABAISSÉS par la demande (`limites`). L'envoi est MULTIPARTIE et
+        REPRENABLE : la même demande (même organisation, nature, empreinte) rend le même dépôt et les parts déjà reçues. Étapes :
+        `urlsPartsDepotSources`, envoi direct des parts au stockage, `declarerPartsDepotSources`, `finaliser`, `verifier`, puis
+        `construire` et `deployer` (code) ou `appliquer-base` (base). Refus : 403 `ORGANIZATION_SUSPENDED` ; 413
+        `ARCHIVE_TOO_LARGE` ou `ORGANIZATION_DISK_QUOTA` ; 422 `SOURCE_FORMAT_INVALID`, `LIMITS_INVALID`, `LIMITS_ABOVE_PLATFORM` ;
+        501 `SOURCE_DEPOSIT_NOT_CONFIGURED`.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [organisationId, nature, format, sha256, taille]
+              properties:
+                organisationId: { $ref: '#/components/schemas/Uuid' }
+                nature: { enum: [code, base] }
+                format: { enum: [zip, tar, tar.gz, sql, sql.gz, dump] }
+                sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+                taille: { type: integer, minimum: 1 }
+                applicationId: { $ref: '#/components/schemas/Uuid' }
+                limites:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    totalMax: { type: integer, minimum: 1 }
+                    fichierMax: { type: integer, minimum: 1 }
+                    fichiersMax: { type: integer, minimum: 1 }
+                    rapportMax: { type: integer, minimum: 1 }
+      responses:
+        '201':
+          description: Dépôt ouvert (ou repris)
+          headers: { Location: { $ref: '#/components/headers/Location' } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DepotSources' }
+        '403': { $ref: '#/components/responses/Probleme' }
+        '413': { $ref: '#/components/responses/Probleme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        '501': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /depots-sources/{depotId}:
+    parameters:
+      - name: depotId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    get:
+      tags: [applications]
+      operationId: lireDepotSources
+      description: >-
+        État du dépôt ; en cours d'envoi, `partiesDeposees` dit quelles parts sont déjà là (reprise).
+      responses:
+        '200':
+          description: Dépôt
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DepotSources' }
+        '404': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /depots-sources/{depotId}/parts/urls:
+    parameters:
+      - name: depotId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    post:
+      tags: [applications]
+      operationId: urlsPartsDepotSources
+      description: >-
+        URL présignées (PUT, au plus 15 minutes, taille signée) des parts demandées, 200 parts au plus par appel. Aucun état n'est
+        modifié et la réponse n'est JAMAIS conservée pour le rejeu : l'en-tête Idempotency-Key est accepté, sans effet. Refus : 409
+        `SOURCE_NOT_OPEN` ; 410 `SOURCE_UPLOAD_EXPIRED` ; 422 `SOURCE_INVALID`.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [numeros]
+              properties:
+                numeros: { type: array, minItems: 1, maxItems: 200, items: { type: integer, minimum: 1 } }
+      responses:
+        '200':
+          description: URL de parts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [parts]
+                properties:
+                  parts:
+                    type: array
+                    items:
+                      type: object
+                      required: [numero, taille, url]
+                      properties:
+                        numero: { type: integer }
+                        taille: { type: integer }
+                        url: { type: string }
+        '409': { $ref: '#/components/responses/Probleme' }
+        '410': { $ref: '#/components/responses/Probleme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /depots-sources/{depotId}/parts:
+    parameters:
+      - name: depotId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    post:
+      tags: [applications]
+      operationId: declarerPartsDepotSources
+      description: >-
+        Déclare les parts envoyées (numéro, taille, SHA-256 facultatif, ETag facultatif). Chaque déclaration est contrôlée contre
+        le plan et contre le stockage ; les sommes sont relues à la vérification. Rend `manquantes` : les parts à (r)envoyer.
+        Refus : 409 `SOURCE_NOT_OPEN` ; 422 `PART_SIZE_MISMATCH`, `PART_ETAG_MISMATCH`, `PART_MISSING`.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [parts]
+              properties:
+                parts:
+                  type: array
+                  minItems: 1
+                  maxItems: 10000
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [numero, taille]
+                    properties:
+                      numero: { type: integer, minimum: 1 }
+                      taille: { type: integer, minimum: 1 }
+                      sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+                      etag: { type: string, maxLength: 200 }
+      responses:
+        '200':
+          description: Parts déclarées
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [declarees, manquantes]
+                properties:
+                  declarees: { type: integer }
+                  manquantes: { type: array, items: { type: integer } }
+        '409': { $ref: '#/components/responses/Probleme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /depots-sources/{depotId}/actions/finaliser:
+    parameters:
+      - name: depotId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    post:
+      tags: [applications]
+      operationId: finaliserDepotSources
+      description: >-
+        Assemble les parts (état `ENVOYE`). Refus 422 `PARTS_MISSING` tant qu'une part manque ou n'a pas la taille du plan : rien
+        n'est assemblé « à moitié » et le message nomme les parts manquantes. Rejouable.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      responses:
+        '200':
+          description: Dépôt assemblé
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DepotSources' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /depots-sources/{depotId}/actions/verifier:
+    parameters:
+      - name: depotId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    post:
+      tags: [applications]
+      operationId: verifierDepotSources
+      description: >-
+        Vérifie EN FLUX (jamais en mémoire) : somme SHA-256 totale et par part, structure (chemins sûrs, liens, bombes, doublons,
+        ZIP64, pièges Unicode), antivirus par fenêtres (SEC-13, refus par défaut). Succès : `VERIFIE` et inventaire. Refus sur le
+        fond : `REFUSE`, rejoué à l'identique (422 `ARCHIVE_INVALID`, `ARCHIVE_BOMB`, `ARCHIVE_INFECTED`, `CHECKSUM_MISMATCH`,
+        `BASE_REFUSED`, 413 `ARCHIVE_TOO_LARGE`). 503 `ANTIVIRUS_UNAVAILABLE` : reprenable, aucun état modifié.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      responses:
+        '200':
+          description: Dépôt vérifié
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DepotSources' }
+        '413': { $ref: '#/components/responses/Probleme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        '503': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /depots-sources/{depotId}/actions/abandonner:
+    parameters:
+      - name: depotId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    post:
+      tags: [applications]
+      operationId: abandonnerDepotSources
+      description: >-
+        Abandonne un dépôt non lié (l'envoi est annulé côté stockage). 409 `SOURCE_LINKED` si une version l'utilise.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      responses:
+        '200':
+          description: Dépôt abandonné
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DepotSources' }
+        '409': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /depots-sources/{depotId}/actions/construire:
+    parameters:
+      - name: depotId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    post:
+      tags: [applications]
+      operationId: construireDepotSources
+      description: >-
+        APP-05, ADR-55 — construit l'image du dépôt de code VÉRIFIÉ par BuildKit sans privilèges, dans un Job isolé sans secret.
+        Rejouable : fait avancer la construction (`EN_COURS`, `A_PUBLIER` : image construite, publication par l'opérateur, `PRETE` :
+        image analysée, signée, par empreinte). Sans Dockerfile dans le paquet, `modele` (node, php) choisit un gabarit. Refus : 409
+        `SOURCE_NOT_VERIFIED` ; 422 `BUILD_FAILED`, `BUILD_NO_DOCKERFILE`, `BUILD_NO_IMAGE`, `SOURCE_NOT_CODE` ; 501
+        `BUILDER_NOT_CONFIGURED` (« version à figer par le MOA »).
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                nomImage: { type: string, pattern: '^[a-z0-9]+([._-][a-z0-9]+)*$', maxLength: 64 }
+                modele: { enum: [node, php] }
+                tentative: { type: integer, minimum: 1, maximum: 99 }
+      responses:
+        '200':
+          description: Avancement de la construction
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [etat, depot]
+                properties:
+                  etat: { enum: [EN_COURS, A_PUBLIER, PRETE] }
+                  depot: { $ref: '#/components/schemas/DepotSources' }
+                  image:
+                    type: object
+                    properties:
+                      depot: { type: string }
+                      empreinte: { type: string }
+                      reference: { type: string }
+                  commande: { type: string }
+        '409': { $ref: '#/components/responses/Probleme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        '501': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /depots-sources/{depotId}/actions/deployer:
+    parameters:
+      - name: depotId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    post:
+      tags: [applications]
+      operationId: deployerDepotSources
+      description: >-
+        APP-06 — déploie l'image construite sur une application : nouvelle version du code, avec sa migration de base éventuelle.
+        Code ET base forment une PAIRE : sauvegarde avant migration (BAK-02), migration, démarrage avec sonde, et, en cas d'échec,
+        retour arrière du code et de la base à la paire précédente. `retourBase: restauration` autorise une migration NON
+        compatible avec la version précédente (retour par restauration de la sauvegarde ; écritures postérieures perdues, INV-04).
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [applicationId]
+              properties:
+                applicationId: { $ref: '#/components/schemas/Uuid' }
+                migration:
+                  type: object
+                  additionalProperties: false
+                  required: [id, compatiblePrecedente]
+                  properties:
+                    id: { type: string, maxLength: 200 }
+                    compatiblePrecedente: { type: boolean }
+                retourBase: { const: restauration }
+      responses:
+        '202': { $ref: '#/components/responses/TacheAcceptee' }
+        '404': { $ref: '#/components/responses/Probleme' }
+        '409': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /depots-sources/{depotId}/actions/appliquer-base:
+    parameters:
+      - name: depotId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    post:
+      tags: [applications]
+      operationId: appliquerBaseDepotSources
+      description: >-
+        APP-06 — applique un dépôt de BASE vérifié à une application (PostgreSQL ou MariaDB), SOUS son code en service : nouvelle
+        paire (même code, nouveau schéma), sauvegarde avant, Job d'import isolé en une transaction, sonde, retour à la sauvegarde
+        en cas d'échec. Rejouable. Refus : 409 `NO_ACTIVE_CODE`, `SOURCE_NOT_VERIFIED`, `SOURCE_LINKED` ; 422 `BASE_REFUSED`,
+        `SOURCE_NOT_BASE` ; 501 `BASE_IMPORT_NOT_CONFIGURED` (outils « à figer par le MOA »).
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [applicationId]
+              properties:
+                applicationId: { $ref: '#/components/schemas/Uuid' }
+      responses:
+        '200':
+          description: Base appliquée
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [depot, paire, dejaAppliquee]
+                properties:
+                  depot: { $ref: '#/components/schemas/DepotSources' }
+                  paire: { type: integer }
+                  dejaAppliquee: { type: boolean }
+        '409': { $ref: '#/components/responses/Probleme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        '501': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /applications/{applicationId}/paire:
+    parameters: [{ $ref: '#/components/parameters/ApplicationId' }]
+    get:
+      tags: [applications]
+      operationId: lirePaireApplication
+      description: >-
+        APP-06 — la paire (version du code, version du schéma de base) en service et la précédente remplacée.
+      responses:
+        '200':
+          description: Paires
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [active, precedente]
+                properties:
+                  active: { oneOf: [{ $ref: '#/components/schemas/PaireDeploiement' }, { type: 'null' }] }
+                  precedente: { oneOf: [{ $ref: '#/components/schemas/PaireDeploiement' }, { type: 'null' }] }
+        '404': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
   /applications/{applicationId}/media/uploads:
     parameters: [{ $ref: '#/components/parameters/ApplicationId' }]
     post:
@@ -3097,6 +3475,56 @@ components:
           required: [id]
           properties:
             id: { $ref: '#/components/schemas/Uuid' }
+    DepotSources:
+      type: object
+      required: [id, nature, format, sha256, taille, partieOctets, parties, etat, expireLe]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        nature: { enum: [code, base] }
+        format: { enum: [zip, tar, tar.gz, sql, sql.gz, dump] }
+        sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        taille: { type: integer, minimum: 1 }
+        partieOctets: { type: integer }
+        parties: { type: integer }
+        etat: { enum: [DEMANDE, ENVOYE, VERIFIE, REFUSE, LIE, ABANDONNE, EXPIRE] }
+        expireLe: { type: string, format: date-time }
+        partiesDeposees: { type: array, items: { type: integer } }
+        refus:
+          type: object
+          required: [code]
+          properties:
+            code:
+              enum:
+                [
+                  ARCHIVE_INVALID,
+                  ARCHIVE_TOO_LARGE,
+                  ARCHIVE_BOMB,
+                  ARCHIVE_INFECTED,
+                  CHECKSUM_MISMATCH,
+                  BASE_REFUSED,
+                  SOURCE_REFUSED,
+                ]
+            partie: { type: integer }
+        inventaire: { type: object }
+        applicationId: { $ref: '#/components/schemas/Uuid' }
+        image:
+          type: object
+          required: [depot, empreinte]
+          properties:
+            depot: { type: string }
+            empreinte: { type: string }
+    PaireDeploiement:
+      type: object
+      required: [id, numero, etat, code, schema]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        numero: { type: integer }
+        etat: { enum: [PREPAREE, MIGREE, ACTIVE, REMPLACEE, ECHEC, RETOUR_EN_COURS] }
+        code: { type: string, description: Empreinte du code (image ou archive). }
+        schema: { type: string, description: Dernière migration jouée ou empreinte de l'export importé. }
+        sauvegardeId: { type: [string, 'null'] }
+        deploiementNumero: { type: [integer, 'null'] }
+        echecCode: { type: [string, 'null'] }
     DepotArchiveSite:
       type: object
       required: [id, sha256, taille, etat, expireLe]

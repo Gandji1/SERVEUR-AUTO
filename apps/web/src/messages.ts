@@ -1,10 +1,12 @@
 // ADM-07 : interface en français, prête à la traduction — tout libellé passe par ce catalogue.
 import { frConsole } from './console/messages.js';
 import { frMaintenance } from './console/maintenance/messages.js';
+import { frDepot } from './portail/messages.js';
 
 const fr = {
   ...frConsole,
   ...frMaintenance,
+  ...frDepot,
   'app.titre': 'SouverainNet — Administration',
   'app.evitement': 'Aller au contenu',
   'app.demo':

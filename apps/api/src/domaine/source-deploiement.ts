@@ -85,7 +85,7 @@ export async function controlerArchiveDeposee(
  * Clé d'unicité d'un nom d'entrée : NFKC, pliage de la casse (majuscules puis minuscules : « ß » et « SS » se
  * rejoignent), NFKC de nouveau, sans barre finale.
  */
-function cleUnicite(nom: string): string {
+export function cleUnicite(nom: string): string {
   return nom.normalize('NFKC').toUpperCase().toLowerCase().normalize('NFKC').replace(/\/$/, '');
 }
 
@@ -97,22 +97,28 @@ export interface LimitesArchive {
   /** Rapport maximal taille décompressée / taille compressée (bombe de décompression). */
   readonly rapportMax: number;
 }
+/**
+ * Décision de l'utilisateur du 2026-12-29 (à signer par le MOA) : AUCUNE limite fonctionnelle de taille. Les valeurs
+ * ci-dessous sont des plafonds de SÉCURITÉ très élevés, réglables (variables SOUVERAIN_DEPOT_*, voir limites-depot.ts) ;
+ * le vrai garde-fou est le quota de disque de l'organisation et le rapport de compression (bombe).
+ */
+export const GIO = 1024 * 1024 * 1024;
 export const LIMITES_ARCHIVE_DEFAUT: LimitesArchive = {
-  tailleMax: 256 * 1024 * 1024,
-  fichiersMax: 10_000,
-  fichierMax: 128 * 1024 * 1024,
-  totalMax: 1024 * 1024 * 1024,
+  tailleMax: 20 * GIO,
+  fichiersMax: 1_000_000,
+  fichierMax: 20 * GIO,
+  totalMax: 200 * GIO,
   rapportMax: 100,
 };
 
 const refus = (m: string): ErreurMetier => new ErreurMetier('ARCHIVE_INVALID', 422, `APP-03 : ${m}`);
 
 /** Nom d'entrée sûr : relatif, sans « .. », sans barre inverse, sans octet nul ni lettre de lecteur. */
-export function nomEntreeSur(nom: string): boolean {
+export function nomEntreeSur(nom: string, longueurMax = 255): boolean {
   // La forme NFKC est jugée AUSSI : « ．． » (pleine chasse) ou « ／ » deviennent « .. » et « / » à la normalisation.
   const n = nom.normalize('NFKC');
-  if (n !== nom && !nomEntreeSur(n)) return false;
-  if (nom.length === 0 || nom.length > 255 || nom.includes('\0') || nom.includes('\\')) return false;
+  if (n !== nom && !nomEntreeSur(n, longueurMax)) return false;
+  if (nom.length === 0 || nom.length > longueurMax || nom.includes('\0') || nom.includes('\\')) return false;
   if (nom.startsWith('/') || /^[A-Za-z]:/.test(nom)) return false;
   return !nom.split('/').some((seg, i, a) => seg === '..' || seg === '.' || (seg === '' && i !== a.length - 1));
 }

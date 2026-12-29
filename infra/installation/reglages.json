@@ -1169,6 +1169,384 @@
       "defaut": "aucun : version de l'API lue du paquet, panneau « non déclarée »",
       "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/back-office-maintenance.md",
       "note": "objet JSON api, panneau, commit (facultatif) affiché au tableau de maintenance"
+    },
+    {
+      "nom": "SOUVERAIN_DEPOT_S3",
+      "nature": "config",
+      "obligatoire": "oui si le dépôt de code est activé (tout ou rien : S3, région, compartiment, clé)",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "adresse interne du stockage d'objets (Garage) du dépôt de sources ; absent : routes /depots-sources en 501"
+    },
+    {
+      "nom": "SOUVERAIN_DEPOT_S3_PUBLIQUE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "la valeur de SOUVERAIN_DEPOT_S3",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "adresse HTTPS que le navigateur et le client atteignent pour déposer les parts (URL présignées)"
+    },
+    {
+      "nom": "SOUVERAIN_DEPOT_REGION",
+      "nature": "config",
+      "obligatoire": "oui si le dépôt de code est activé (tout ou rien : S3, région, compartiment, clé)",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "région S3 du stockage de dépôt"
+    },
+    {
+      "nom": "SOUVERAIN_DEPOT_COMPARTIMENT",
+      "nature": "config",
+      "obligatoire": "oui si le dépôt de code est activé (tout ou rien : S3, région, compartiment, clé)",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "compartiment (bucket) de quarantaine des sources déposées"
+    },
+    {
+      "nom": "SOUVERAIN_DEPOT_CLE",
+      "nature": "fichier",
+      "obligatoire": "oui si le dépôt de code est activé (tout ou rien : S3, région, compartiment, clé)",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "chemin d'un fichier JSON secret (identifiant GK… et secret) fourni à l'exécution, jamais dans le dépôt"
+    },
+    {
+      "nom": "SOUVERAIN_DEPOT_CLAMD",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "adresse hôte:port de clamd ; absent : tout dépôt est refusé à la vérification (échec fermé, SEC-13)"
+    },
+    {
+      "nom": "SOUVERAIN_DEPOT_TAILLE_MAX_OCTETS",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "21474836480 (20 Gio)",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "taille maximale d'une archive déposée ; garde-fou réel : le quota de disque de l'organisation"
+    },
+    {
+      "nom": "SOUVERAIN_DEPOT_TOTAL_MAX_OCTETS",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "214748364800 (200 Gio)",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "total décompressé maximal d'une archive"
+    },
+    {
+      "nom": "SOUVERAIN_DEPOT_FICHIER_MAX_OCTETS",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "21474836480 (20 Gio)",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "taille maximale d'un fichier de l'archive"
+    },
+    {
+      "nom": "SOUVERAIN_DEPOT_FICHIERS_MAX",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "1000000",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "nombre maximal de fichiers dans l'archive"
+    },
+    {
+      "nom": "SOUVERAIN_DEPOT_RAPPORT_MAX",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "100",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "rapport de décompression au-delà duquel l'archive est une bombe (réglable)"
+    },
+    {
+      "nom": "SOUVERAIN_DEPOT_RAPPORT_PLAFOND",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "1000",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "plafond que SOUVERAIN_DEPOT_RAPPORT_MAX ne peut dépasser"
+    },
+    {
+      "nom": "SOUVERAIN_DEPOT_PART_OCTETS",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "67108864 (64 Mio)",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "taille d'une part de l'envoi multipartie (5 Mio au moins, 10 000 parts au plus)"
+    },
+    {
+      "nom": "SOUVERAIN_DEPOT_MEMOIRE_FICHIER_MAX_OCTETS",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "536870912 (512 Mio)",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "taille au-delà de laquelle un fichier de l'archive est lu en flux et non gardé en mémoire"
+    },
+    {
+      "nom": "SOUVERAIN_DEPOT_QUOTA_ORGANISATION_OCTETS",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "quota de disque du moteur",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "quota de disque d'une organisation quand elle n'a pas le sien (`quotas.disqueOctets`)"
+    },
+    {
+      "nom": "SOUVERAIN_DEPOT_RETENTION_H",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "168 (7 jours)",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "durée de conservation d'un dépôt non lié à une application, en heures"
+    },
+    {
+      "nom": "SOUVERAIN_BUILDKIT_IMAGE",
+      "nature": "config",
+      "obligatoire": "non (la construction est refusée en 501 sans elle)",
+      "defaut": "aucune : valeur à figer par le MOA",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "image BuildKit sans privilèges, DÉSIGNÉE PAR EMPREINTE (ADR-55, `versions.lock` [buildkit])"
+    },
+    {
+      "nom": "SOUVERAIN_BUILDKIT_ESPACE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "construction-sources",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "espace de noms isolé des Jobs de construction"
+    },
+    {
+      "nom": "SOUVERAIN_BUILDKIT_COMPTE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "constructeur",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "compte de service du Job (sans jeton Kubernetes, sans secret)"
+    },
+    {
+      "nom": "SOUVERAIN_BUILDKIT_DELAI_S",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "1800",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "délai maximal d'une construction, en secondes (60 à 14400)"
+    },
+    {
+      "nom": "SOUVERAIN_BUILDKIT_MEMOIRE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "4Gi",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "mémoire limite du Job de construction"
+    },
+    {
+      "nom": "SOUVERAIN_BUILDKIT_PROCESSEUR",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "2",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "processeurs limites du Job de construction"
+    },
+    {
+      "nom": "SOUVERAIN_BUILDKIT_DISQUE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "20Gi",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "disque temporaire limite du Job de construction"
+    },
+    {
+      "nom": "SOUVERAIN_BUILDKIT_REGISTRE_HTTP",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "non",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "`oui` : le registre interne est joint en HTTP (essais seulement)"
+    },
+    {
+      "nom": "SOUVERAIN_IMPORT_BASE_IMAGE_POSTGRESQL",
+      "nature": "config",
+      "obligatoire": "non (l'import est refusé en 501 sans elle)",
+      "defaut": "aucune : valeur à figer par le MOA",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "image des outils PostgreSQL de l'import de base, PAR EMPREINTE"
+    },
+    {
+      "nom": "SOUVERAIN_IMPORT_BASE_IMAGE_MARIADB",
+      "nature": "config",
+      "obligatoire": "non (l'import est refusé en 501 sans elle)",
+      "defaut": "aucune : valeur à figer par le MOA",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "image des outils MariaDB de l'import de base, PAR EMPREINTE"
+    },
+    {
+      "nom": "SOUVERAIN_IMPORT_BASE_DELAI_S",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "14400",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "délai maximal d'un import, en secondes (60 à 86400)"
+    },
+    {
+      "nom": "SOUVERAIN_IMPORT_BASE_DISQUE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "50Gi",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "disque temporaire limite du Job d'import"
+    },
+    {
+      "nom": "SOUVERAIN_IMPORT_BASE_MEMOIRE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "1Gi",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "mémoire limite du Job d'import"
+    },
+    {
+      "nom": "SOUVERAIN_IMPORT_BASE_PROCESSEUR",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "1",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "processeurs limites du Job d'import"
+    },
+    {
+      "nom": "SOUVERAIN_SOURCE_URL",
+      "nature": "config",
+      "obligatoire": "écrite par la plateforme",
+      "defaut": "aucun",
+      "lieu": "Job de construction (écrit par la plateforme)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "adresse présignée de l'archive de sources, écrite dans le Job de construction ; ne pas la fournir"
+    },
+    {
+      "nom": "SOUVERAIN_SOURCE_SHA256",
+      "nature": "config",
+      "obligatoire": "écrite par la plateforme",
+      "defaut": "aucun",
+      "lieu": "Job de construction (écrit par la plateforme)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "somme attendue de l'archive de sources ; le Job s'arrête avant toute construction si elle diffère"
+    },
+    {
+      "nom": "SOUVERAIN_SOURCE_FORMAT",
+      "nature": "config",
+      "obligatoire": "écrite par la plateforme",
+      "defaut": "aucun",
+      "lieu": "Job de construction (écrit par la plateforme)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "format de l'archive de sources (zip, tar, tar.gz)"
+    },
+    {
+      "nom": "SOUVERAIN_DOCKERFILE",
+      "nature": "config",
+      "obligatoire": "écrite par la plateforme",
+      "defaut": "Dockerfile",
+      "lieu": "Job de construction (écrit par la plateforme)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "chemin du Dockerfile dans l'archive"
+    },
+    {
+      "nom": "SOUVERAIN_DOCKERFILE_GABARIT",
+      "nature": "config",
+      "obligatoire": "écrite par la plateforme",
+      "defaut": "aucun",
+      "lieu": "Job de construction (écrit par la plateforme)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "Dockerfile d'un modèle technique (node, php) quand le paquet n'en a pas"
+    },
+    {
+      "nom": "SOUVERAIN_SORTIE_OPTIONS",
+      "nature": "config",
+      "obligatoire": "écrite par la plateforme",
+      "defaut": "aucun",
+      "lieu": "Job de construction (écrit par la plateforme)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "options de sortie de l'image du Job de construction (registre en HTTP en essai seulement)"
+    },
+    {
+      "nom": "SOUVERAIN_EXPORT_URL",
+      "nature": "config",
+      "obligatoire": "écrite par la plateforme",
+      "defaut": "aucun",
+      "lieu": "Job d'import de base (écrit par la plateforme)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "adresse présignée de l'export de base, écrite dans le Job d'import ; ne pas la fournir"
+    },
+    {
+      "nom": "SOUVERAIN_EXPORT_SHA256",
+      "nature": "config",
+      "obligatoire": "écrite par la plateforme",
+      "defaut": "aucun",
+      "lieu": "Job d'import de base (écrit par la plateforme)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "somme attendue de l'export de base"
+    },
+    {
+      "nom": "SOUVERAIN_EXPORT_FORMAT",
+      "nature": "config",
+      "obligatoire": "écrite par la plateforme",
+      "defaut": "aucun",
+      "lieu": "Job d'import de base (écrit par la plateforme)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/depot-de-code.md",
+      "note": "format de l'export de base (sql, sql.gz, dump)"
+    },
+    {
+      "nom": "SOUVERAIN_API",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "poste du locataire (variable d'environnement ou option -api)",
+      "renvoi": "docs/exploitation/depot-de-code.md",
+      "note": "client `souverain-agent publier` : adresse de l'API (https://…/api/v1)"
+    },
+    {
+      "nom": "SOUVERAIN_ORGANISATION",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "poste du locataire (variable d'environnement ou option -organisation)",
+      "renvoi": "docs/exploitation/depot-de-code.md",
+      "note": "client `souverain-agent publier` : identifiant de l'organisation"
+    },
+    {
+      "nom": "SOUVERAIN_JETON",
+      "nature": "secret",
+      "obligatoire": "oui pour `publier`",
+      "defaut": "aucun",
+      "lieu": "poste du locataire (variable d'environnement, jamais écrite dans un fichier du dépôt)",
+      "renvoi": "docs/exploitation/depot-de-code.md",
+      "note": "client `souverain-agent publier` : jeton d'API du locataire, lu de l'environnement et JAMAIS d'un argument de ligne de commande"
     }
   ],
   "installateur": [

@@ -57,7 +57,7 @@ command -v python3 >/dev/null || die "$E_PREREQUIS" "python3 absent"
 
 charger_inventaire "$INVENTAIRE" "$MACHINE"
 
-ORDRE="socle dhcp registre-images pki site-sauvegarde serveur-controle noeud-travail gvisor falco dns passerelle identite stockage-blocs stockage-objets bases-postgres bases-mariadb admission antivirus plateforme proxy-sortie supervision"
+ORDRE="socle dhcp registre-images pki site-sauvegarde serveur-controle noeud-travail gvisor falco dns passerelle identite stockage-blocs stockage-objets bases-postgres bases-mariadb admission antivirus constructeur plateforme proxy-sortie supervision"
 ROLES_DEMANDES=${ROLES_DEMANDES//,/ }
 if [[ " $ROLES_DEMANDES " == *" tout "* ]]; then ROLES_DEMANDES=$INV_ROLES; fi
 A_INSTALLER=""
@@ -93,6 +93,7 @@ sections_du_role() {
     falco) echo "falco" ;;
     supervision) echo "prometheus alertmanager loki grafana alloy" ;;
     proxy-sortie) echo "squid" ;;
+    constructeur) echo "buildkit" ;;
     gvisor) echo "gvisor" ;;
   esac
 }

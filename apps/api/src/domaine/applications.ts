@@ -51,6 +51,7 @@ import {
   type SourceAnalysee,
 } from './source-deploiement.js';
 import { creerTache, type Executant } from './taches.js';
+import { activerPaire, ouvrirPaire, paireActive } from './paire-code-base.js';
 
 /**
  * T2-11 — moteur de déploiement (APP-01, APP-02, APP-03, APP-05, APP-06). Tranche verticale : création,
@@ -371,6 +372,12 @@ export interface DemandeMiseAJour {
   readonly source: unknown;
   /** Migration de base : étape explicite, précédée d'une sauvegarde ; doit rester compatible avec la version antérieure. */
   readonly migration?: { readonly id: string; readonly compatiblePrecedente: boolean };
+  /**
+   * APP-06 : « restauration » autorise une migration NON compatible avec la version antérieure, parce que le retour arrière
+   * remet alors la base à la sauvegarde faite juste avant (paire code + base). RISQUE (INV-04) : les écritures faites depuis
+   * la sauvegarde sont perdues ; décision du MOA à signer. Sans cette option, l'expansion/contraction reste exigée.
+   */
+  readonly retourBase?: 'restauration';
 }
 
 export async function demanderMiseAJour(
@@ -407,7 +414,8 @@ export async function demanderMiseAJour(
   }
   if (
     d.migration !== undefined &&
-    (!/^[A-Za-z0-9._-]{1,200}$/.test(d.migration.id) || !d.migration.compatiblePrecedente)
+    (!/^[A-Za-z0-9._-]{1,200}$/.test(d.migration.id) ||
+      (!d.migration.compatiblePrecedente && d.retourBase !== 'restauration'))
   )
     throw new ErreurMetier(
       'MIGRATION_INCOMPATIBLE',
@@ -847,6 +855,15 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
         [app.id, numero],
       );
       await changerEtatApplication(c, x, app.id, 'terminer', nouveau);
+      // APP-06 : la paire (code, base) est enregistrée avec le déploiement (décision de l'utilisateur du 2026-12-29).
+      const prec = await paireActive(m.pool, { applicationId: app.id });
+      const paire = await ouvrirPaire(
+        m.pool,
+        { organisationId: app.organisation_id, applicationId: app.id },
+        { code: d.empreinte_image, schema: migration?.id ?? prec?.schema ?? 'aucune' },
+        { deploiementNumero: numero },
+      );
+      await activerPaire(m.pool, { applicationId: app.id }, paire.id);
     },
     async compenser(c, x, _t, p) {
       const app = await lireApp(m.pool, texte(p['applicationId']));
@@ -875,6 +892,25 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
         await m.grappe.appliquer(objetsCharge(app.identifiant_technique, app.manifeste, prec.image, opt));
         if (!(await pret(app.identifiant_technique, prec.image)))
           throw new ErreurMetier('ROLLBACK_NOT_READY', 500, 'la version précédente n’est pas redevenue disponible');
+        // APP-06 : le retour arrière est celui de la PAIRE : si la migration jouée n'est pas compatible avec la version
+        // précédente du code, la base revient à la sauvegarde faite avant elle (sinon le code précédent lirait un schéma
+        // qu'il ne connaît pas). Une migration compatible ne se défait pas : restaurer perdrait des écritures (INV-04).
+        const mig = p['migration'] as { id: string; compatiblePrecedente: boolean } | undefined;
+        const jouee = (
+          await m.pool.query<{ sauvegarde_id: string | null; migration_jouee: string | null }>(
+            'SELECT sauvegarde_id, migration_jouee FROM deploiements WHERE application_id = $1 AND numero = $2',
+            [app.id, numero],
+          )
+        ).rows[0];
+        if (mig?.compatiblePrecedente === false && jouee !== undefined && jouee.migration_jouee !== null) {
+          if (jouee.sauvegarde_id === null || m.donnees?.restaurer === undefined)
+            throw new ErreurMetier(
+              'ROLLBACK_BASE_UNAVAILABLE',
+              500,
+              'APP-06 : le code précédent est remis, mais la base ne peut pas revenir à la sauvegarde (service absent) : intervention de l’opérateur',
+            );
+          await m.donnees.restaurer(app.identifiant_technique, jouee.sauvegarde_id);
+        }
       } catch (e) {
         await transaction(m.pool, (t) => changerEtatApplication(t, x, app.id, 'echouer'));
         throw e;
