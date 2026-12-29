@@ -14,6 +14,10 @@ export default tseslint.config(
       'tests/kit/**',
       // Scénarios k6 : exécutés par k6, pas par Node.
       'lab/mesure/**',
+      // Copies de travail des agents (git worktree) : jamais livrées.
+      'wt/**',
+      // Sorties de construction générées (Gradle, installateurs) : jamais du code source.
+      '**/build/**',
     ],
   },
   js.configs.recommended,

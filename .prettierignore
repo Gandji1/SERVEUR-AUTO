@@ -18,3 +18,5 @@ infra/platform/mariadb/crds-26.10.2.yaml
 infra/platform/mariadb/operateur-26.10.2.yaml
 infra/platform/admission/kyverno/kyverno-1.20.0.yaml
 infra/platform/longhorn/longhorn-v1.12.2.yaml
+wt/
+build/
