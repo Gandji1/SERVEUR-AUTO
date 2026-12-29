@@ -28,6 +28,8 @@ tags:
   - name: audit
   - name: identite
   - name: changements
+  - name: sorties
+  - name: services
 paths:
   /organizations:
     get:
@@ -1876,6 +1878,198 @@ paths:
                 properties:
                   id: { $ref: '#/components/schemas/Uuid' }
         default: { $ref: '#/components/responses/Probleme' }
+  /egress/rules:
+    get:
+      tags: [sorties]
+      operationId: listerReglesSortie
+      description: SVC-11 — règles de sortie du proxy (déclarations des manifestes, approbations des opérateurs).
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Limite'
+        - name: etat
+          in: query
+          schema: { enum: [DEMANDEE, APPROUVEE, REFUSEE, REVOQUEE] }
+        - name: applicationId
+          in: query
+          schema: { $ref: '#/components/schemas/Uuid' }
+      responses:
+        '200':
+          description: Page de règles de sortie
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    required: [elements]
+                    properties:
+                      elements: { type: array, items: { $ref: '#/components/schemas/RegleSortie' } }
+        default: { $ref: '#/components/responses/Probleme' }
+  /egress/rules/{regleId}:
+    parameters:
+      - name: regleId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    get:
+      tags: [sorties]
+      operationId: lireReglesSortie
+      description: SVC-11 — une règle de sortie.
+      responses:
+        '200':
+          description: La règle
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RegleSortie' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /egress/rules/{regleId}/actions/{action}:
+    parameters:
+      - name: regleId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+      - name: action
+        in: path
+        required: true
+        schema:
+          enum: [approuver, refuser, revoquer]
+    post:
+      tags: [sorties]
+      operationId: agirSurRegleSortie
+      description: >-
+        SVC-11 — la demande est approuvée par un opérateur (droit `sortie.approuver`). Approuver exige que la destination
+        soit toujours déclarée au manifeste et l'application en service ; l'approbation a une expiration (365 jours au
+        plus) et des quotas. Refuser exige un motif. Révoquer retire la destination de la configuration du proxy.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DecisionSortie' }
+      responses:
+        '200':
+          description: Règle après décision
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RegleSortie' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /egress/journal:
+    get:
+      tags: [sorties]
+      operationId: listerJournalSorties
+      description: SVC-11 — journal de tout sortant vu par le proxy, autorisé ou refusé ; destination et volume, jamais le chemin d'une URL.
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Limite'
+        - name: applicationId
+          in: query
+          schema: { $ref: '#/components/schemas/Uuid' }
+        - name: decision
+          in: query
+          schema: { enum: [AUTORISEE, REFUSEE] }
+      responses:
+        '200':
+          description: Page d'entrées du journal, de la plus récente à la plus ancienne
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    required: [elements]
+                    properties:
+                      elements: { type: array, items: { $ref: '#/components/schemas/EntreeJournalSortie' } }
+        default: { $ref: '#/components/responses/Probleme' }
+  /services:
+    get:
+      tags: [services]
+      operationId: listerServicesTransverses
+      description: SVC-12, SVC-13 — catalogue des services transverses et état de chacun dans la région servie.
+      parameters:
+        - $ref: '#/components/parameters/Curseur'
+        - $ref: '#/components/parameters/Limite'
+      responses:
+        '200':
+          description: Services du catalogue (une seule page)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    required: [elements]
+                    properties:
+                      elements: { type: array, items: { $ref: '#/components/schemas/VueServiceTransverse' } }
+        default: { $ref: '#/components/responses/Probleme' }
+    post:
+      tags: [services]
+      operationId: enregistrerServiceTransverse
+      description: >-
+        SVC-12 — désigne l'application d'un service dans la région servie : classe Argent au minimum, sauvegarde
+        quotidienne déclarée, limites de ressources. Le service naît INACTIF.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NouveauServiceTransverse' }
+      responses:
+        '201':
+          description: Service enregistré
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServiceTransverse' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /services/{code}/tests:
+    parameters:
+      - $ref: '#/components/parameters/CodeService'
+    post:
+      tags: [services]
+      operationId: enregistrerEssaisService
+      description: >-
+        SVC-13 — résultat des essais du service dans la région, avec la référence et l'empreinte SHA-256 du rapport
+        conservé. Un résultat REUSSI qui ne couvre pas tous les essais requis (TST-46 et les exigences du service) est refusé.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RapportEssaisService' }
+      responses:
+        '200':
+          description: Service après enregistrement des essais
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServiceTransverse' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /services/{code}/actions/{action}:
+    parameters:
+      - $ref: '#/components/parameters/CodeService'
+      - name: action
+        in: path
+        required: true
+        schema:
+          enum: [activer, desactiver]
+    post:
+      tags: [services]
+      operationId: agirSurServiceTransverse
+      description: >-
+        SVC-13 — activer n'est permis qu'après réussite des essais dans la région ; désactiver n'a d'autre effet que
+        l'arrêt de l'application du service. `bridge` est refusé tant que le MOA n'a pas fourni les modalités de D33
+        (409 BRIDGE_MODALITIES_MISSING).
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Motif' }
+      responses:
+        '200':
+          description: Service après action
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServiceTransverse' }
+        default: { $ref: '#/components/responses/Probleme' }
 components:
   securitySchemes:
     identiteNoeud:
@@ -1937,6 +2131,11 @@ components:
       in: path
       required: true
       schema: { $ref: '#/components/schemas/Uuid' }
+    CodeService:
+      name: code
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[a-z][a-z0-9-]{1,39}$' }
     SauvegardeId:
       name: sauvegardeId
       in: path
@@ -2424,3 +2623,88 @@ components:
         debut: { $ref: '#/components/schemas/Horodatage' }
         fin: { $ref: '#/components/schemas/Horodatage' }
         motif: { type: string, minLength: 3, maxLength: 500 }
+    RegleSortie:
+      type: object
+      required: [id, applicationId, hote, port, motif, etat, demandeLe, quotaRequetesHeure, quotaOctetsJour]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        applicationId: { $ref: '#/components/schemas/Uuid' }
+        hote: { type: string }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+        motif: { type: string }
+        etat: { enum: [DEMANDEE, APPROUVEE, REFUSEE, REVOQUEE] }
+        demandeLe: { $ref: '#/components/schemas/Horodatage' }
+        decidePar: { type: string }
+        decideLe: { $ref: '#/components/schemas/Horodatage' }
+        motifDecision: { type: string }
+        expireLe: { $ref: '#/components/schemas/Horodatage' }
+        quotaRequetesHeure: { type: integer, minimum: 1 }
+        quotaOctetsJour: { type: integer, minimum: 1 }
+        portProxy: { type: integer, minimum: 1024, maximum: 65535 }
+    DecisionSortie:
+      type: object
+      additionalProperties: false
+      properties:
+        motif: { type: string, minLength: 1, maxLength: 500 }
+        dureeJours: { type: integer, minimum: 1, maximum: 365 }
+        quotaRequetesHeure: { type: integer, minimum: 1, maximum: 1000000 }
+        quotaOctetsJour: { type: integer, minimum: 1, maximum: 1099511627776 }
+    EntreeJournalSortie:
+      type: object
+      required: [id, instant, hote, methode, decision, octetsEnvoyes, octetsRecus, region]
+      properties:
+        id: { type: string }
+        instant: { $ref: '#/components/schemas/Horodatage' }
+        applicationId: { $ref: '#/components/schemas/Uuid' }
+        hote: { type: string }
+        port: { type: integer }
+        methode: { type: string }
+        decision: { enum: [AUTORISEE, REFUSEE] }
+        motif: { enum: [NON_AUTORISEE, QUOTA, PORT_INCONNU, ADRESSE_INTERNE, ERREUR] }
+        octetsEnvoyes: { type: integer, minimum: 0 }
+        octetsRecus: { type: integer, minimum: 0 }
+        region: { type: string }
+    NouveauServiceTransverse:
+      type: object
+      additionalProperties: false
+      required: [code, applicationId]
+      properties:
+        code: { type: string, pattern: '^[a-z][a-z0-9-]{1,39}$' }
+        applicationId: { $ref: '#/components/schemas/Uuid' }
+    RapportEssaisService:
+      type: object
+      additionalProperties: false
+      required: [resultat, couverts, reference, empreinte]
+      properties:
+        resultat: { enum: [REUSSI, ECHEC] }
+        couverts:
+          type: array
+          maxItems: 50
+          items: { type: string, pattern: '^[A-Z]{2,5}-[0-9]{1,3}$' }
+        reference: { type: string, minLength: 3, maxLength: 200 }
+        empreinte: { type: string, pattern: '^[0-9a-f]{64}$' }
+    ServiceTransverse:
+      type: object
+      required: [code, region, applicationId, etat, testsCouverts]
+      properties:
+        code: { type: string }
+        region: { type: string }
+        applicationId: { $ref: '#/components/schemas/Uuid' }
+        etat: { enum: [INACTIF, ACTIF] }
+        resultatTests: { enum: [REUSSI, ECHEC] }
+        testsLe: { $ref: '#/components/schemas/Horodatage' }
+        testsReference: { type: string }
+        testsEmpreinte: { type: string }
+        testsCouverts: { type: array, items: { type: string } }
+        activeLe: { $ref: '#/components/schemas/Horodatage' }
+        desactiveLe: { $ref: '#/components/schemas/Horodatage' }
+    VueServiceTransverse:
+      type: object
+      required: [code, titre, ticket, essaisRequis, etat]
+      properties:
+        code: { type: string }
+        titre: { type: string }
+        ticket: { type: string }
+        essaisRequis: { type: array, items: { type: string } }
+        etat: { enum: [NON_ENREGISTRE, INACTIF, ACTIF] }
+        service: { $ref: '#/components/schemas/ServiceTransverse' }

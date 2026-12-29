@@ -130,6 +130,8 @@ export function objetsCharge(id: string, m: Manifeste, image: string, o: Options
     [ETIQUETTE_APPLICATION]: id,
     ...(o.bancSansGvisor === true ? {} : { 'souverain.internal/code': 'non-verifie' }),
   };
+  const declareDesSorties =
+    ((m.spec['network'] as { egress?: readonly unknown[] } | undefined)?.egress?.length ?? 0) > 0;
   const sonde = (chemin: string, periode: number): Record<string, unknown> => ({
     httpGet: { path: chemin, port },
     periodSeconds: periode,
@@ -171,6 +173,9 @@ export function objetsCharge(id: string, m: Manifeste, image: string, o: Options
               image,
               imagePullPolicy: 'IfNotPresent',
               ports: [{ containerPort: port }],
+              // SVC-11 : une application qui déclare des sorties lit l'adresse du proxy de sa région (écrite par le
+              // réconciliateur du proxy une fois la sortie approuvée) ; facultative : sans elle, l'application démarre.
+              ...(declareDesSorties ? { envFrom: [{ configMapRef: { name: 'proxy-sortie', optional: true } }] } : {}),
               resources: gabarit.resources,
               readinessProbe: { ...sonde(sante.readiness, 2), successThreshold: 1 },
               livenessProbe: { ...sonde(sante.liveness, 10), initialDelaySeconds: 5 },

@@ -36,7 +36,7 @@ export class ErreurSortie extends Error {
 }
 
 /** RFC 6890 et registres IANA des adresses spéciales, plus les préfixes qui embarquent une adresse IPv4. */
-const RESERVEES_V4 = [
+export const RESERVEES_V4 = [
   ['0.0.0.0', 8],
   ['10.0.0.0', 8],
   ['100.64.0.0', 10],
@@ -53,7 +53,7 @@ const RESERVEES_V4 = [
   ['224.0.0.0', 4],
   ['240.0.0.0', 4],
 ] as const;
-const RESERVEES_V6 = [
+export const RESERVEES_V6 = [
   ['::', 128],
   ['::1', 128],
   ['::', 96], // IPv4 compatible (dépréciée), ex. ::7f00:1
