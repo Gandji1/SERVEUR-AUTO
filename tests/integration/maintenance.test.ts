@@ -117,8 +117,12 @@ describe('ADM-01, ENG-10 — droits des routes de maintenance, confirmation expl
       expect(api.statut, `${m} ${url} jeton d’API`).toBe(401);
       for (const [role, sujet] of Object.entries(ROLES)) {
         const r = await (m === 'GET' ? get(sujet, url) : post(sujet, url, corps));
-        if (admis.includes(role)) expect([403, 401], `${role} ${url}`).not.toContain(r.statut);
-        else expect(r.statut, `${role} ${m} ${url}`).toBe(403);
+        if (admis.includes(role)) {
+          expect([403, 401], `${role} ${url}`).not.toContain(r.statut);
+          // 503 : le redémarrage n'est pas configuré dans ce banc (refus net, rien de simulé) ; toute autre panne est un défaut.
+          if (!url.endsWith('/redemarrer'))
+            expect(r.statut, `${role} ${url} : jamais de panne derrière la garde`).toBeLessThan(500);
+        } else expect(r.statut, `${role} ${m} ${url}`).toBe(403);
         await b.viderDebit();
       }
     }
