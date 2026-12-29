@@ -168,7 +168,7 @@ describe('ENG-08 ENG-01 : construction des deux archives', () => {
     // fichiers lus par les scripts : $DEPOT/chemin (sans variable ni dossier de construction du MOA)
     const manquants: string[] = [];
     for (const f of fichiersDe(d, 'infra/installation').filter((x) => /\.(sh|py)$/.test(x))) {
-      for (const m of readFileSync(join(d, 'infra/installation', f), 'utf8').matchAll(/\$DEPOT\/([A-Za-z0-9_./-]+)/g)) {
+      for (const m of readFileSync(join(d, f), 'utf8').matchAll(/\$DEPOT\/([A-Za-z0-9_./-]+)/g)) {
         const c = (m[1] as string).replace(/[.]$/, '');
         if (c.startsWith('build/') || c.endsWith('-') || c === 'versions.lock}') continue;
         if (!existsSync(join(d, c))) manquants.push(`${c} (lu par ${f})`);
