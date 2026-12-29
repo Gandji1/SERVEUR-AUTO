@@ -313,7 +313,7 @@ func lancerAgent(t *testing.T, p *poste, ecoute string, env ...string) (*exec.Cm
 	journal := &tampon{}
 	cmd.Stdout, cmd.Stderr = journal, journal
 	if os.Geteuid() == 0 { // CLI-14 : l'essai lance l'agent comme un utilisateur sans privilège
-		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+		cmd.SysProcAttr = sansPrivilege()
 		_ = os.Chmod(filepath.Dir(bin), 0o755)
 		_ = os.Chmod(p.c.Donnees, 0o777)
 	}

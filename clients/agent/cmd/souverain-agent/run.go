@@ -152,7 +152,7 @@ func cmdRun(args []string) error {
 
 	adresse := *ecoute
 	if adresse == "" {
-		adresse = net.JoinHostPort(am.Adresse, "53")
+		adresse = net.JoinHostPort(am.Adresse, strconv.Itoa(am.Port))
 	}
 	chaine := &amont.Chaine{
 		Points:        func() amont.Points { return *d.points.Load() },

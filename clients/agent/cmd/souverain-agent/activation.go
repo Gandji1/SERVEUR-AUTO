@@ -109,7 +109,7 @@ func cmdActiver(args []string) error {
 		return errors.New("activation refusée : rien n'a été modifié")
 	}
 	pl, err := systeme.ParPlateforme(runtime.GOOS, systeme.Params{
-		Extensions: cfg.Extensions, Adresse: am.Adresse, Racines: racinesDe(cfg), Binaire: c.Binaire, Prefixe: c.Prefixe,
+		Extensions: cfg.Extensions, Adresse: am.Adresse, Port: am.Port, Racines: racinesDe(cfg), Binaire: c.Binaire, Prefixe: c.Prefixe,
 	})
 	if err != nil {
 		return err

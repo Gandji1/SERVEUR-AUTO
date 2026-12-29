@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Activer SouverainNet
+Comment=Active l'accès direct aux sites SouverainNet sur cet appareil (demande votre accord)
+Exec=pkexec /usr/lib/souverain-agent/souverain-agent activer
+Terminal=true
+Categories=Network;

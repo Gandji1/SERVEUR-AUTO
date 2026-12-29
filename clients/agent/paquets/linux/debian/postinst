@@ -1,0 +1,15 @@
+#!/bin/sh
+# Installer le paquet ne modifie ni la résolution, ni les certificats, ni les services (INV-03) :
+# l'activation est un geste explicite de la personne (souverain-agent activer).
+set -e
+if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
+  systemctl daemon-reload || true
+  # Mise à niveau d'un agent déjà activé : le service est relancé sur le nouvel exécutable.
+  if systemctl is-active --quiet souverain-agent.service 2>/dev/null; then
+    systemctl restart souverain-agent.service || true
+  fi
+fi
+if [ "$1" = configure ] && [ -z "$2" ]; then
+  echo "SouverainNet est installé mais pas activé. Pour l'activer : sudo souverain-agent activer" >&2
+fi
+exit 0

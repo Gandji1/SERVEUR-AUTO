@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -24,6 +25,7 @@ type Racine struct {
 type Params struct {
 	Extensions []string
 	Adresse    string // adresse de bouclage de l'agent, ex. 127.0.53.1
+	Port       int    // port de l'agent ; 53 par défaut (macOS : port non privilégié)
 	Racines    []Racine
 	Binaire    string // chemin du binaire installé
 	Prefixe    string // préfixe des fichiers système (essais) ; vide en production
@@ -136,12 +138,15 @@ func RoutageLinux(extensions []string, adresse string) (appliquer, retirer [][]s
 }
 
 func planMacOS(p Params) Plan {
+	if p.Port == 0 {
+		p.Port = 53
+	}
 	pl := Plan{Plateforme: "darwin", Surveillees: []string{p.Prefixe + "/etc/resolv.conf", p.Prefixe + "/etc/hosts"}}
 	for _, e := range p.Extensions {
 		pl.Ops = append(pl.Ops, Op{
 			Desc:    "résolution sélective de ." + e,
 			Fichier: p.Prefixe + "/etc/resolver/" + e,
-			Contenu: []byte("# " + Marque + " : fichier géré par souverain-agent\nnameserver " + p.Adresse + "\nport 53\n"),
+			Contenu: []byte("# " + Marque + " : fichier géré par souverain-agent\nnameserver " + p.Adresse + "\nport " + strconv.Itoa(p.Port) + "\n"),
 			Mode:    0o644,
 		})
 	}
@@ -158,10 +163,12 @@ func planMacOS(p Params) Plan {
 				Annulation: []string{"security", "remove-trusted-cert", "-d", f},
 			})
 	}
-	pl.Ops = append(pl.Ops, Op{
-		Desc: "démarrage du service", Argv: []string{"launchctl", "bootstrap", "system", "/Library/LaunchDaemons/net.souverain.agent.plist"},
-		Annulation: []string{"launchctl", "bootout", "system/net.souverain.agent"}, Optionnelle: true,
-	})
+	for _, nom := range []string{"net.souverain.agent.lo", "net.souverain.agent"} {
+		pl.Ops = append(pl.Ops, Op{
+			Desc: "démon système " + nom, Argv: []string{"launchctl", "bootstrap", "system", "/Library/LaunchDaemons/" + nom + ".plist"},
+			Annulation: []string{"launchctl", "bootout", "system/" + nom}, Optionnelle: true,
+		})
+	}
 	return pl
 }
 

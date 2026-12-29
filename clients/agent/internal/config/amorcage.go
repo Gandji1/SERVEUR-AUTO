@@ -24,6 +24,8 @@ type Amorcage struct {
 	IntervalleHeures     int    `json:"intervalle_heures,omitempty"`
 	MiseAJourAutomatique bool   `json:"mise_a_jour_automatique"`
 	Adresse              string `json:"adresse,omitempty"`
+	// Port d\'écoute ; 53 par défaut. macOS réserve les ports privilégiés : le paquet macOS emploie un port élevé.
+	Port int `json:"port,omitempty"`
 }
 
 // IntervalleMinHeures est la borne imposée par CLI-08.
@@ -63,6 +65,12 @@ func DecoderAmorcage(b []byte) (*Amorcage, error) {
 	}
 	if a.Adresse == "" {
 		a.Adresse = AdresseDefaut
+	}
+	if a.Port == 0 {
+		a.Port = 53
+	}
+	if a.Port < 1 || a.Port > 65535 {
+		return nil, errors.New("amorçage : port invalide")
 	}
 	ip, err := netip.ParseAddr(a.Adresse)
 	if err != nil || !ip.IsLoopback() {

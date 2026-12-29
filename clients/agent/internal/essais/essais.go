@@ -19,12 +19,19 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"testing"
 	"time"
 
 	"souverainnet/clients/agent/internal/config"
 	"souverainnet/clients/agent/internal/signature"
 )
+
+// TB est ce que les outils d'essai exigent de leur appelant : *testing.T, ou le banc des conteneurs.
+type TB interface {
+	Helper()
+	Fatal(args ...any)
+	Fatalf(format string, args ...any)
+	Cleanup(func())
+}
 
 // Cle est une paire d'essai.
 type Cle struct {
@@ -33,7 +40,7 @@ type Cle struct {
 }
 
 // NouvelleCle fabrique une clé Ed25519 d'essai.
-func NouvelleCle(t testing.TB) Cle {
+func NouvelleCle(t TB) Cle {
 	t.Helper()
 	s, pub, err := signature.NouveauSignataire()
 	if err != nil {
@@ -43,7 +50,7 @@ func NouvelleCle(t testing.TB) Cle {
 }
 
 // Signer rend la signature (base64) de contenu par les clés données, une ligne par clé.
-func Signer(t testing.TB, contenu []byte, cles ...Cle) string {
+func Signer(t TB, contenu []byte, cles ...Cle) string {
 	t.Helper()
 	var l []string
 	for _, c := range cles {
@@ -57,7 +64,7 @@ func Signer(t testing.TB, contenu []byte, cles ...Cle) string {
 }
 
 // Racine fabrique une racine d'essai avec les contraintes de noms de E-18.
-func Racine(t testing.TB, extensions []string, modifier func(*x509.Certificate)) string {
+func Racine(t TB, extensions []string, modifier func(*x509.Certificate)) string {
 	t.Helper()
 	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -97,7 +104,7 @@ type Options struct {
 }
 
 // Config fabrique les octets d'une configuration valide.
-func Config(t testing.TB, o Options) []byte {
+func Config(t TB, o Options) []byte {
 	t.Helper()
 	if o.Serie == 0 {
 		o.Serie = 1
@@ -185,7 +192,7 @@ type ServeurDoH struct {
 }
 
 // NouveauServeurDoH démarre un serveur DoH qui répond à tout par un enregistrement A.
-func NouveauServeurDoH(t testing.TB) *ServeurDoH {
+func NouveauServeurDoH(t TB) *ServeurDoH {
 	t.Helper()
 	s := &ServeurDoH{Noms: make(chan string, 1024)}
 	s.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -22,6 +22,7 @@ import (
 const aide = `souverain-signer
   cle-essai -essai -sortie PREFIXE          paire de clés Ed25519 D'ESSAI (PREFIXE.pem privée, PREFIXE.pub.pem)
   valider-configuration -fichier F          contrôle un document de configuration avant signature
+  valider-amorcage -fichier F               contrôle un amorcage.json (adresses https, bouclage, intervalle ≥ 1 h)
   signer -fichier F -cle K.pem [-cle K2.pem]   écrit F.sig (une ligne par clé : double signature pendant une rotation)
   verifier -fichier F -cles PUB.pem         vérifie F contre F.sig
   manifeste -serie N -version V -url-base U -produit-plateforme P=FICHIER [-revoquee V]... -sortie M
@@ -44,6 +45,8 @@ func main() {
 		err = cleEssai(os.Args[2:])
 	case "valider-configuration":
 		err = validerConfiguration(os.Args[2:])
+	case "valider-amorcage":
+		err = validerAmorcage(os.Args[2:])
 	case "signer":
 		err = signer(os.Args[2:])
 	case "verifier":
@@ -201,4 +204,22 @@ func manifeste(args []string) error {
 		return err
 	}
 	return os.WriteFile(*sortie, out, 0o644)
+}
+
+func validerAmorcage(args []string) error {
+	fs := flag.NewFlagSet("valider-amorcage", flag.ContinueOnError)
+	f := fs.String("fichier", "", "amorcage.json")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	b, err := os.ReadFile(*f)
+	if err != nil {
+		return err
+	}
+	a, err := config.DecoderAmorcage(b)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("amorçage valide : %s, toutes les %d h, port %d\n", a.URLConfiguration, a.IntervalleHeures, a.Port)
+	return nil
 }

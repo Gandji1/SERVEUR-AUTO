@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Désactiver SouverainNet
+Comment=Désactive SouverainNet et rétablit l'état antérieur de l'appareil (deux actions : ce lanceur, puis la confirmation)
+Exec=pkexec /usr/lib/souverain-agent/souverain-agent desactiver
+Terminal=true
+Categories=Network;
