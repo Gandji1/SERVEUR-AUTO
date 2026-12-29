@@ -971,6 +971,186 @@
       "lieu": "automatique (posée par Kubernetes dans le pod)",
       "renvoi": "docs/exploitation/variables-api.md §2",
       "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_PONT_DOMAINE_RELAIS",
+      "nature": "config",
+      "obligatoire": "oui (pour ouvrir le pont ; sinon le pont reste fermé)",
+      "defaut": "aucun : le pont échoue fermé sans eux",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`)",
+      "renvoi": "docs/exploitation/pont-courriel.md ; docs/errata/E-36.md ; D33",
+      "note": "domaine du relais de sortie : à fournir par le MOA"
+    },
+    {
+      "nom": "SOUVERAIN_PONT_MACHINE_RELAIS",
+      "nature": "config",
+      "obligatoire": "oui (pour ouvrir le pont ; sinon le pont reste fermé)",
+      "defaut": "aucun : le pont échoue fermé sans eux",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`)",
+      "renvoi": "docs/exploitation/pont-courriel.md ; docs/errata/E-36.md ; D33",
+      "note": "`hôte:port` du relais : à fournir par le MOA"
+    },
+    {
+      "nom": "SOUVERAIN_PONT_RELAIS_MEDIA",
+      "nature": "config",
+      "obligatoire": "oui (pour ouvrir le pont ; sinon le pont reste fermé)",
+      "defaut": "aucun : le pont échoue fermé sans eux",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`)",
+      "renvoi": "docs/exploitation/pont-courriel.md ; docs/errata/E-36.md ; D33",
+      "note": "relais média : à fournir par le MOA"
+    },
+    {
+      "nom": "SOUVERAIN_PONT_DKIM_SELECTEUR",
+      "nature": "config",
+      "obligatoire": "oui (pour ouvrir le pont ; sinon le pont reste fermé)",
+      "defaut": "aucun : le pont échoue fermé sans eux",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`)",
+      "renvoi": "docs/exploitation/pont-courriel.md ; docs/errata/E-36.md ; D33",
+      "note": "sélecteur DKIM"
+    },
+    {
+      "nom": "SOUVERAIN_PONT_DKIM_CLE",
+      "nature": "fichier",
+      "obligatoire": "oui (pour ouvrir le pont ; sinon le pont reste fermé)",
+      "defaut": "aucun : le pont échoue fermé sans eux",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`)",
+      "renvoi": "docs/exploitation/pont-courriel.md ; docs/errata/E-36.md ; D33",
+      "note": "chemin du fichier de clé privée DKIM, fourni à l'exécution, jamais dans le dépôt"
+    },
+    {
+      "nom": "SOUVERAIN_PONT_PROXY",
+      "nature": "config",
+      "obligatoire": "oui (pour ouvrir le pont ; sinon le pont reste fermé)",
+      "defaut": "aucun : le pont échoue fermé sans eux",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`)",
+      "renvoi": "docs/exploitation/pont-courriel.md ; docs/errata/E-36.md ; D33",
+      "note": "`hôte:port` du proxy de sortie (SVC-11)"
+    },
+    {
+      "nom": "SOUVERAIN_PONT_RELAIS_CA",
+      "nature": "fichier",
+      "obligatoire": "oui (pour ouvrir le pont ; sinon le pont reste fermé)",
+      "defaut": "aucun : le pont échoue fermé sans eux",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`)",
+      "renvoi": "docs/exploitation/pont-courriel.md ; docs/errata/E-36.md ; D33",
+      "note": "chaîne de confiance du relais"
+    },
+    {
+      "nom": "SOUVERAIN_PONT_RELAIS_IDENTIFIANTS",
+      "nature": "secret",
+      "obligatoire": "oui (pour ouvrir le pont ; sinon le pont reste fermé)",
+      "defaut": "aucun : le pont échoue fermé sans eux",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`)",
+      "renvoi": "docs/exploitation/pont-courriel.md ; docs/errata/E-36.md ; D33",
+      "note": "identifiants du relais, fournis à l'exécution"
+    },
+    {
+      "nom": "SOUVERAIN_PONT_DMARC_POLITIQUE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "`quarantine` (valeur posée par l'agent, à confirmer par le MOA)",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`)",
+      "renvoi": "docs/exploitation/pont-courriel.md",
+      "note": "`none`, `quarantine` ou `reject`"
+    },
+    {
+      "nom": "SOUVERAIN_PONT_DMARC_RAPPORTS",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`)",
+      "renvoi": "docs/exploitation/pont-courriel.md",
+      "note": "adresse des rapports DMARC"
+    },
+    {
+      "nom": "SOUVERAIN_PONT_RELAIS_TLS",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "`starttls`",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`)",
+      "renvoi": "docs/exploitation/pont-courriel.md",
+      "note": "`starttls` ou `implicite`"
+    },
+    {
+      "nom": "SOUVERAIN_PONT_INTERVALLE_S",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "voir docs/exploitation/pont-courriel.md",
+      "lieu": "environnement de l'outil `pont-courriel servir`",
+      "renvoi": "docs/exploitation/pont-courriel.md",
+      "note": "intervalle des tours de la file sortante"
+    },
+    {
+      "nom": "SOUVERAIN_CONSTRUCTEUR",
+      "nature": "fichier",
+      "obligatoire": "oui (outil construire-depuis-git)",
+      "defaut": "aucun : composant non fixé (ENG-11)",
+      "lieu": "environnement de l'outil `construire-depuis-git`",
+      "renvoi": "docs/exploitation/sites-dynamiques.md",
+      "note": "JSON du constructeur d'images (image par empreinte, commande, espace, limites)"
+    },
+    {
+      "nom": "SOUVERAIN_REGISTRE_ECRITURE",
+      "nature": "fichier",
+      "obligatoire": "oui (outils publier-image et construire-depuis-git)",
+      "defaut": "aucun",
+      "lieu": "environnement des outils de publication",
+      "renvoi": "docs/exploitation/sites-dynamiques.md",
+      "note": "secret d'écriture dans le registre interne"
+    },
+    {
+      "nom": "SOUVERAIN_CLE_PUBLICATION",
+      "nature": "fichier",
+      "obligatoire": "oui (outils de publication)",
+      "defaut": "aucun",
+      "lieu": "environnement des outils de publication",
+      "renvoi": "docs/exploitation/sites-dynamiques.md",
+      "note": "clé privée ECDSA P-256 de publication des images : fournie par le MOA, jamais dans le dépôt"
+    },
+    {
+      "nom": "SOUVERAIN_MIGRATION",
+      "nature": "config",
+      "obligatoire": "non (écrite par la plateforme)",
+      "defaut": "aucun",
+      "lieu": "écrite par la plateforme dans les Jobs : ne pas la fournir",
+      "renvoi": "docs/exploitation/sites-dynamiques.md",
+      "note": "commande de migration de l'application"
+    },
+    {
+      "nom": "SOUVERAIN_GIT_URL",
+      "nature": "config",
+      "obligatoire": "non (écrite par la plateforme)",
+      "defaut": "aucun",
+      "lieu": "écrite par la plateforme dans les Jobs : ne pas la fournir",
+      "renvoi": "docs/exploitation/sites-dynamiques.md",
+      "note": "source Git de l'application"
+    },
+    {
+      "nom": "SOUVERAIN_GIT_COMMIT",
+      "nature": "config",
+      "obligatoire": "non (écrite par la plateforme)",
+      "defaut": "aucun",
+      "lieu": "écrite par la plateforme dans les Jobs : ne pas la fournir",
+      "renvoi": "docs/exploitation/sites-dynamiques.md",
+      "note": "commit à construire"
+    },
+    {
+      "nom": "SOUVERAIN_BUILD_FILE",
+      "nature": "config",
+      "obligatoire": "non (écrite par la plateforme)",
+      "defaut": "aucun",
+      "lieu": "écrite par la plateforme dans les Jobs : ne pas la fournir",
+      "renvoi": "docs/exploitation/sites-dynamiques.md",
+      "note": "fichier de construction"
+    },
+    {
+      "nom": "SOUVERAIN_IMAGE_CIBLE",
+      "nature": "config",
+      "obligatoire": "non (écrite par la plateforme)",
+      "defaut": "aucun",
+      "lieu": "écrite par la plateforme dans les Jobs : ne pas la fournir",
+      "renvoi": "docs/exploitation/sites-dynamiques.md",
+      "note": "image cible de la construction"
     }
   ],
   "installateur": [
@@ -1198,6 +1378,24 @@
       "lieu": "environnement de l'opérateur (reproductibilité des archives)",
       "renvoi": "infra/livraison/construire.sh",
       "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_ZFS_DATASETS",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "écrite par l'installateur depuis l'inventaire (rôle `site-sauvegarde`)",
+      "renvoi": "infra/installation/roles/site-sauvegarde.sh ; docs/exploitation/installation.md",
+      "note": "jeux de données ZFS déjà créés par le MOA (inventaire `site_sauvegarde.zfs_jeux`)"
+    },
+    {
+      "nom": "SOUVERAIN_RESTIC_DEPOT",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "écrite par l'installateur depuis l'inventaire (rôle `site-sauvegarde`)",
+      "renvoi": "infra/installation/roles/site-sauvegarde.sh ; docs/exploitation/installation.md",
+      "note": "dépôt restic à purger (inventaire `site_sauvegarde.depot_restic`)"
     }
   ],
   "fichiers_moa": [
@@ -1734,6 +1932,84 @@
       "defaut": "à décider par le MOA",
       "renvoi": "docs/exploitation/installation.md §2",
       "note": "empreinte `sha256:…` de l'image du panneau"
+    },
+    {
+      "chemin": "machines[].supervision",
+      "defaut": "facultatif",
+      "renvoi": "docs/exploitation/installation.md §7",
+      "note": "Supervision (ADR-18) : Prometheus, Alertmanager, Loki, Grafana, Alloy"
+    },
+    {
+      "chemin": "machines[].supervision.passerelle_sms",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md §7",
+      "note": "adresse de la passerelle SMS des alertes"
+    },
+    {
+      "chemin": "machines[].pki",
+      "defaut": "facultatif",
+      "renvoi": "docs/exploitation/installation.md §7",
+      "note": "step-ca (ADR-11) : intermédiaire de la région ; clés et certificats déposés par le MOA"
+    },
+    {
+      "chemin": "machines[].pki.hote",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md §7",
+      "note": "nom d'hôte de l'autorité"
+    },
+    {
+      "chemin": "machines[].site_sauvegarde",
+      "defaut": "facultatif",
+      "renvoi": "docs/exploitation/installation.md §7",
+      "note": "site de sauvegarde, hors grappe (BAK-05, E-25)"
+    },
+    {
+      "chemin": "machines[].site_sauvegarde.zfs_jeux",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md §7",
+      "note": "jeux de données ZFS déjà créés par le MOA"
+    },
+    {
+      "chemin": "machines[].site_sauvegarde.garage_donnees",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md §7",
+      "note": "dossier de données de Garage"
+    },
+    {
+      "chemin": "machines[].site_sauvegarde.garage_capacite",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md §7",
+      "note": "capacité de Garage"
+    },
+    {
+      "chemin": "machines[].site_sauvegarde.ecoute",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md §7",
+      "note": "adresse d'écoute"
+    },
+    {
+      "chemin": "machines[].site_sauvegarde.depot_restic",
+      "defaut": "aucun",
+      "renvoi": "docs/exploitation/installation.md §7",
+      "note": "dépôt restic à purger (facultatif)"
+    },
+    {
+      "chemin": "machines[].antivirus",
+      "defaut": "facultatif",
+      "renvoi": "docs/exploitation/installation.md §7",
+      "note": "ClamAV (ADR-34, SEC-13)"
+    },
+    {
+      "chemin": "machines[].antivirus.ecoute",
+      "defaut": "adresse de la machine",
+      "renvoi": "docs/exploitation/installation.md §7",
+      "note": "adresse d'écoute de clamd"
+    },
+    {
+      "chemin": "machines[].antivirus.miroir_signatures",
+      "defaut": "aucun",
+      "renvoi": "docs/exploitation/installation.md §7",
+      "note": "miroir interne de signatures (sinon mises à jour coupées avec alerte)"
     }
   ],
   "sans_source": [
