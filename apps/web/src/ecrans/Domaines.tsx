@@ -72,7 +72,7 @@ export function Domaines(props: {
     executer(async () => {
       const r = await api.ecrire<Domaine>(`/domains/${d.id}/actions/${evenement}`, {});
       surJournal(
-        t('etat.envoye', {
+        t('domaines.journal_action', {
           action: tSi(`machine.${evenement}`) ?? evenement,
           nom: `${d.etiquette}.${d.extension}`,
           etat: tSi(`etat.${r.etat}`) ?? r.etat,

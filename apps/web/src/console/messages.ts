@@ -63,6 +63,7 @@ export const frConsole = {
   'domaines.motif.RESERVE_PLATEFORME': 'nom réservé de la plateforme',
   'domaines.motif.MARQUE_NOTOIRE': 'marque notoire',
   'domaines.motif.GRAMMAIRE': 'forme invalide',
+  'domaines.journal_action': 'Action effectuée : {action} · {nom} → {etat}',
   'domaines.journal_reserve': 'Nom réservé : {nom}',
   'domaines.journal_enregistrement': 'Enregistrement créé : {nom}',
   'domaines.enregistrements': 'Enregistrements',
