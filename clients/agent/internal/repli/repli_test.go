@@ -492,3 +492,17 @@ func TestCLI28_ResolutionChiffreeRendLesAdressesA(t *testing.T) {
 		t.Fatal("REFUSED n'est pas une réponse exploitable")
 	}
 }
+
+// Une passerelle qui répond mais n'est pas un relais (503, 404) n'est pas atteinte : seule la réponse attendue compte.
+func TestCLI28_PasserelleEnDefautNEstPasUnRelais(t *testing.T) {
+	g := essais.NouvellePasserelle(t, [2]string{domA.Amorcage, domA.Contenus}, [2]string{domB.Amorcage, domB.Contenus})
+	g.Statut = http.StatusServiceUnavailable
+	plan := &config.Repli{Passerelles: []string{g.Adresse, adresseMorte(t)}, Domaines: []config.DomaineRepli{domA, domB}}
+	res, err := chaine(plan, g.Racines).Atteindre(context.Background(), "boutique.bni")
+	if !errors.Is(err, ErrBloque) {
+		t.Fatalf("une passerelle qui répond 503 ne doit pas être prise pour un relais : %+v %v", res, err)
+	}
+	if !strings.Contains(res.Essais[0].Detail, "503") {
+		t.Fatalf("%+v", res.Essais[0])
+	}
+}

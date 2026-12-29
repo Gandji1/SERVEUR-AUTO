@@ -68,3 +68,16 @@ func TestCLI21_RepliInvalideRefuseLeDocumentEntier(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+func TestCLI21_UnSeulDomaineDAmorcageNommeLeMinimum(t *testing.T) {
+	r := repliValide()
+	r.Domaines = r.Domaines[:1]
+	if err := confRepli(r).ExigerRepli(); err == nil || !strings.Contains(err.Error(), "au moins deux domaines d'amorçage") {
+		t.Fatalf("le refus doit nommer le minimum de CLI-21 : %v", err)
+	}
+	r = repliValide()
+	r.Passerelles = r.Passerelles[:1]
+	if err := confRepli(r).ExigerRepli(); err == nil || !strings.Contains(err.Error(), "au moins deux adresses de passerelle") {
+		t.Fatalf("le refus doit nommer le minimum de CLI-21 : %v", err)
+	}
+}

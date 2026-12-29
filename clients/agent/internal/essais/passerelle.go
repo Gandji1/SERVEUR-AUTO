@@ -21,6 +21,8 @@ import (
 type Passerelle struct {
 	Adresse string
 	Racines *x509.CertPool
+	// Statut, s'il est non nul, remplace toute réponse (une passerelle en défaut : 503...).
+	Statut  int
 	ln      net.Listener
 	srv     *http.Server
 	mu      sync.Mutex
@@ -77,6 +79,10 @@ func NouvellePasserelle(t TB, paires ...[2]string) *Passerelle {
 	}
 	p.Adresse = p.ln.Addr().String()
 	p.srv = &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p.Statut != 0 {
+			w.WriteHeader(p.Statut)
+			return
+		}
 		switch {
 		case strings.HasPrefix(r.Host, "acces.") && r.URL.Path == "/amorcage.json.sha256":
 			_, _ = w.Write([]byte("00  amorcage.json\n"))
