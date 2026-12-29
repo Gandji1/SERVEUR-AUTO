@@ -443,3 +443,78 @@ describe('APP-09, APP-10 — cohérence des exemples avec les modèles', () => {
       );
   });
 });
+
+describe('APP-09, APP-10 — les IMAGES des exemples Node : construites, exécutées en profil restreint, migrées, prêtes', () => {
+  const NODE_MODELES = ['web-avec-base', 'api-taches', 'temps-reel', 'media', 'donnees-sensibles'];
+  const conteneurs: string[] = [];
+  afterAll(() => {
+    for (const c of conteneurs) spawnSync('docker', ['rm', '-f', c]);
+  });
+
+  it('APP-10 : chaque image démarre en utilisateur 65532, racine en lecture seule, sans capacité, applique ses migrations et devient prête', async () => {
+    for (const m of NODE_MODELES) {
+      const image = `h39-essai-${m}`;
+      const b = spawnSync('docker', ['build', '-q', '-f', join(EX, m, 'Dockerfile'), '-t', image, EX], {
+        encoding: 'utf8',
+      });
+      expect(b.status, `${m} : ${b.stderr}`).toBe(0);
+      const base = await nouvelleBase();
+      const port = await portLibre();
+      const nom = `h39-essai-${m}-${String(port)}`;
+      conteneurs.push(nom);
+      const r = spawnSync(
+        'docker',
+        [
+          'run',
+          '-d',
+          '--name',
+          nom,
+          '--network',
+          'host',
+          '--read-only',
+          '--tmpfs',
+          '/tmp',
+          '--user',
+          '65532',
+          '--cap-drop',
+          'ALL',
+          '--security-opt',
+          'no-new-privileges',
+          '-e',
+          `PORT=${String(port)}`,
+          '-e',
+          `DATABASE_URL=${urlBase(base)}?sslmode=disable`,
+          '-e',
+          `CLE_DONNEES=${randomBytes(32).toString('base64')}`,
+          image,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(r.status, `${m} : ${r.stderr}`).toBe(0);
+      const url = `http://127.0.0.1:${String(port)}`;
+      // Prête sans base migrée : la sonde de disponibilité ne dépend pas du schéma (le pod n'est pas tué pour autant).
+      for (let i = 0; i < 100 && (await fetch(`${url}/sante/vive`).catch(() => undefined))?.status !== 200; i++)
+        await new Promise((ok) => setTimeout(ok, 100));
+      const mig = spawnSync('docker', ['exec', nom, 'migrations/appliquer'], { encoding: 'utf8' });
+      expect(mig.status, `${m} : ${mig.stdout}${mig.stderr}`).toBe(0);
+      expect(mig.stdout, m).toMatch(/migration 001_/);
+      expect((await fetch(`${url}/sante/prete`)).status, m).toBe(200);
+      expect(spawnSync('docker', ['exec', nom, 'id', '-u'], { encoding: 'utf8' }).stdout.trim(), m).toBe('65532');
+      expect(
+        spawnSync('docker', ['exec', nom, 'sh', '-c', 'touch /racine 2>&1; echo $?'], { encoding: 'utf8' }).stdout,
+        m,
+      ).toMatch(/1\s*$/);
+      // Rejouer l'étape ne refait rien (idempotence, INV-07).
+      expect(spawnSync('docker', ['exec', nom, 'migrations/appliquer'], { encoding: 'utf8' }).stdout, m).not.toMatch(
+        /appliquée\s*$/m,
+      );
+    }
+  }, 600_000);
+
+  it('APP-10 : le Dockerfile de chaque exemple Node donne à l’application les modules « ../commun/ » qu’elle importe', () => {
+    for (const m of NODE_MODELES) {
+      expect(readFileSync(join(EX, m, 'app.mjs'), 'utf8'), m).toContain("'../commun/");
+      expect(readFileSync(join(EX, m, 'Dockerfile'), 'utf8'), m).toContain('RUN ln -s /app/commun /commun');
+    }
+  });
+});

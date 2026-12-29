@@ -8,6 +8,8 @@ WORKDIR /app
 COPY commun/ /app/commun/
 COPY temps-reel/ /app/
 ENV MODELE=temps-reel ETAPE_SCHEMA=${ETAPE} SANTE_EXEMPLE=${SANTE} NODE_ENV=production
+# Les modules de l'exemple importent « ../commun/ » : à la racine de l'image, /commun pointe sur /app/commun.
+RUN ln -s /app/commun /commun
 USER 65532
 EXPOSE 8080
 CMD ["node", "/app/commun/serveur.mjs"]
