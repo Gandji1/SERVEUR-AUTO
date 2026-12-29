@@ -1,0 +1,46 @@
+Name:           souverain-agent
+Version:        @VERSION@
+Release:        1
+Summary:        SouverainNet, client de bureau (résolveur local des extensions signées)
+License:        Proprietary
+BuildArch:      x86_64
+AutoReqProv:    no
+%global debug_package %{nil}
+%global __os_install_post %{nil}
+
+%description
+Petit service local, sans interface ni icône, qui ne résout que les extensions de la configuration signée ;
+tout autre nom suit le réseau habituel de l'appareil. Aucune télémétrie. Installer le paquet ne modifie pas
+la résolution : « souverain-agent activer » demande l'accord de la personne ; « souverain-agent desactiver »
+ou la désinstallation rétablit l'état antérieur de l'appareil.
+
+%install
+mkdir -p %{buildroot}
+cp -a @STAGING@/. %{buildroot}/
+
+%post
+if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi
+if [ "$1" -eq 1 ]; then echo "SouverainNet est installé mais pas activé. Pour l'activer : sudo souverain-agent activer" >&2; fi
+
+%preun
+# Retrait définitif seulement ($1 = 0) : l'état antérieur est rétabli ; en cas d'échec, le retrait s'arrête.
+if [ "$1" -eq 0 ]; then /usr/lib/souverain-agent/souverain-agent desinstaller -oui; fi
+
+%postun
+if [ "$1" -eq 0 ]; then
+  rm -rf /var/lib/souverain-agent /var/lib/private/souverain-agent
+  rmdir /var/lib/souverain-agent-systeme 2>/dev/null || true
+  if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi
+fi
+
+%files
+%attr(0755,root,root) /usr/lib/souverain-agent/souverain-agent
+%attr(0644,root,root) /usr/lib/systemd/system/souverain-agent.service
+%attr(0644,root,root) /usr/share/applications/souverain-agent-activer.desktop
+%attr(0644,root,root) /usr/share/applications/souverain-agent-desactiver.desktop
+%attr(0755,root,root) %dir /etc/souverain-agent
+%attr(0644,root,root) /etc/souverain-agent/amorcage.json
+%attr(0644,root,root) /etc/souverain-agent/cles-configuration.pem
+%attr(0644,root,root) /etc/souverain-agent/configuration-initiale.json
+%attr(0644,root,root) /etc/souverain-agent/configuration-initiale.json.sig
+%dir /usr/lib/souverain-agent

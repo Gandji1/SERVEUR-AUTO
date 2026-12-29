@@ -1,0 +1,5 @@
+#!/bin/sh
+# Installer le paquet ne modifie ni la résolution, ni le trousseau, ni les démons (INV-03) :
+# l'activation est un geste explicite (sudo souverain-agent activer).
+echo "SouverainNet est installé mais pas activé. Pour l'activer : sudo /usr/local/lib/souverain-agent/souverain-agent activer" >&2
+exit 0

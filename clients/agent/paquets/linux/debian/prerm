@@ -1,0 +1,10 @@
+#!/bin/sh
+# Retrait : l'état antérieur de l'appareil est rétabli, certificat compris (CLI-10, CLI-16). Si le rétablissement
+# échoue, le retrait s'arrête : le journal de sauvegarde et l'exécutable restent pour rejouer l'opération.
+set -e
+case "$1" in
+  remove|purge|deconfigure)
+    /usr/lib/souverain-agent/souverain-agent desinstaller -oui
+    ;;
+esac
+exit 0

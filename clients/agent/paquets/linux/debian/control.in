@@ -1,0 +1,13 @@
+Package: souverain-agent
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: SouverainNet <support@souverain.invalid>
+Installed-Size: @TAILLE@
+Section: net
+Priority: optional
+Description: SouverainNet, client de bureau (résolveur local des extensions signées)
+ Petit service local, sans interface ni icône, qui ne résout que les extensions
+ de la configuration signée (.bni, .afriq, ...) ; tout autre nom suit le réseau
+ habituel de l'appareil. Aucune télémétrie. Installer le paquet ne modifie pas la
+ résolution : « souverain-agent activer » demande l'accord de la personne, et
+ « souverain-agent desactiver » ou la désinstallation rétablit l'état antérieur.
