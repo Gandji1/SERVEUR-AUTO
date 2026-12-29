@@ -185,7 +185,10 @@ export function creerControleursMaintenance(o: OutilsServeur): (new (config: Con
     @Plateforme('noeud.lire')
     async fenetres(@Query() q: Record<string, unknown>): Promise<unknown> {
       const etat = q['etat'];
-      if (etat !== undefined && !['PLANIFIEE', 'EN_COURS', 'TERMINEE', 'ANNULEE'].includes(String(etat)))
+      if (
+        etat !== undefined &&
+        (typeof etat !== 'string' || !['PLANIFIEE', 'EN_COURS', 'TERMINEE', 'ANNULEE'].includes(etat))
+      )
         throw new ErreurMetier('VALIDATION_FAILED', 400, 'etat : PLANIFIEE, EN_COURS, TERMINEE ou ANNULEE');
       const l = await listerFenetres(this.config.pool, etat === undefined ? {} : { etat: etat as EtatFenetre });
       return {

@@ -385,7 +385,7 @@ export function Maintenance(props: {
         )}
         <TableDonnees<{ nom: string; description: string }>
           nom="maint.services"
-          lignes={services.valeur?.elements as { nom: string; description: string }[] | undefined}
+          lignes={services.valeur?.elements}
           cle={(s) => s.nom}
           vide="maint.services_aucun"
           occupe={occupe}
@@ -442,7 +442,7 @@ export function Maintenance(props: {
         <h3>{t('maint.quotas')}</h3>
         <TableDonnees<{ cle: string; valeur: number }>
           nom="maint.quotas"
-          lignes={v?.quotas as { cle: string; valeur: number }[] | undefined}
+          lignes={v?.quotas}
           cle={(k) => k.cle}
           vide="maint.quotas_aucun"
           colonnes={[

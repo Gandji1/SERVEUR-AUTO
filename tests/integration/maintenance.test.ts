@@ -251,11 +251,13 @@ describe('EXP-05, PKI-07 — fenêtres de maintenance : effets réels', () => {
   it('EXP-05 : suspension des alertes — le niveau « alerte » est retenu pendant la fenêtre, le niveau « erreur » passe toujours, et tout repasse après l’annulation', async () => {
     const envoyes: string[] = [];
     const retenues: string[] = [];
+    const champsVus: (Record<string, unknown> | undefined)[] = [];
     let t = 0;
     const filtre = filtreAlertesMaintenance(
       b.pool,
-      (n: 'info' | 'alerte' | 'erreur', m: string, _c?: Record<string, unknown>) => {
+      (n: 'info' | 'alerte' | 'erreur', m: string, champs?: Record<string, unknown>) => {
         envoyes.push(`${n}:${m}`);
+        champsVus.push(champs);
       },
       {
         ttlMs: 0,
@@ -282,6 +284,7 @@ describe('EXP-05, PKI-07 — fenêtres de maintenance : effets réels', () => {
     filtre('alerte', 'apres-1', {});
     await attendre();
     filtre('alerte', 'apres-2', {});
+    expect(champsVus.length).toBe(envoyes.length);
     expect(retenues).toContain('pendant-2');
     expect(envoyes).toContain('erreur:grave');
     expect(envoyes).toContain('alerte:avant');
@@ -495,7 +498,7 @@ describe('EXP-08, ADM-12 — tableau de maintenance et paquet de diagnostic', ()
       'postgres://admin:s3cr3tpass@db.interne:5432/x',
       'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.signaturesignature',
       PEM_ESSAI,
-    ];
+    ] as const;
     journal.ajouter('alerte', `connexion échouée password=${SECRETS[0]} ${SECRETS[1]}`, {
       jeton: SECRETS[2],
       url: SECRETS[5],

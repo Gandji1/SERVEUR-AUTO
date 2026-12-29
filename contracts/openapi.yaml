@@ -2574,7 +2574,14 @@ paths:
               required: [nom, portees, confirmer, motif]
               properties:
                 nom: { type: string, minLength: 1, maxLength: 100 }
-                portees: { type: array, minItems: 1, maxItems: 2, uniqueItems: true, items: { enum: [poste:lire, poste:proposer] } }
+                portees:
+                  {
+                    type: array,
+                    minItems: 1,
+                    maxItems: 2,
+                    uniqueItems: true,
+                    items: { enum: [poste:lire, poste:proposer] },
+                  }
                 dureeHeures: { type: integer, minimum: 1, maximum: 168 }
                 confirmer: { type: boolean }
                 motif: { type: string, minLength: 3, maxLength: 500 }
@@ -3566,7 +3573,7 @@ components:
       additionalProperties: false
       required: [confirmer, motif]
       properties:
-        confirmer: { type: boolean, description: "Confirmation explicite : doit valoir true (422 sinon)." }
+        confirmer: { type: boolean, description: 'Confirmation explicite : doit valoir true (422 sinon).' }
         motif: { type: string, minLength: 3, maxLength: 500 }
     PlanificationFenetreMaintenance:
       type: object
@@ -3601,7 +3608,22 @@ components:
         etat: { enum: [PLANIFIEE, EN_COURS, TERMINEE, ANNULEE] }
     TableauMaintenance:
       type: object
-      required: [genereLe, versions, noeuds, services, applications, taches, constructions, pontCourriel, alertes, sauvegardes, certificats, quotas, fenetres]
+      required:
+        [
+          genereLe,
+          versions,
+          noeuds,
+          services,
+          applications,
+          taches,
+          constructions,
+          pontCourriel,
+          alertes,
+          sauvegardes,
+          certificats,
+          quotas,
+          fenetres,
+        ]
       properties:
         genereLe: { $ref: '#/components/schemas/Horodatage' }
         versions: { type: object }

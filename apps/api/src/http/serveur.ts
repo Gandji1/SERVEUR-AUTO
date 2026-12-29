@@ -2574,7 +2574,14 @@ const CONTROLEURS = [
   ControleurChangements,
   ControleurMesuresMontantes,
   ControleurRemediations,
-  ...creerControleursMaintenance({ CONFIG, Plateforme, contextePlateforme, idempotentPlateforme, envoyer, identifiant }),
+  ...creerControleursMaintenance({
+    CONFIG,
+    Plateforme,
+    contextePlateforme,
+    idempotentPlateforme,
+    envoyer,
+    identifiant,
+  }),
 ] as const;
 
 export interface RoutePlateforme {

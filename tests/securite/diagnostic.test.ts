@@ -10,6 +10,7 @@ import {
   assemblerDiagnostic,
   empreintePaquet,
   purgerTexte,
+  type PaquetDiagnostic,
   type SourceDiagnostic,
 } from '../../apps/api/src/domaine/diagnostic.js';
 import { canonique } from '../../apps/api/src/donnees/json.js';
@@ -20,7 +21,7 @@ const PEM = [
   ['-----END', 'PRIVATE', 'KEY-----'].join(' '),
 ].join('\n');
 const JWT = ['eyJhbGciOiJSUzI1NiJ9', 'eyJzdWIiOiJ4eXoifQ', 'c2lnbmF0dXJlc2lnbmF0dXJl'].join('.');
-const SECRETS: Readonly<Record<string, string>> = {
+const SECRETS = {
   motDePasse: 'hunter2-tres-secret',
   bearer: 'Bearer abcdefghijklmnopqrstuvwxyz0123456789',
   snk: `snk_${'a1'.repeat(32)}${'0'.repeat(8)}`,
@@ -29,7 +30,7 @@ const SECRETS: Readonly<Record<string, string>> = {
   url: 'postgres://admin:s3cr3tpass@db.interne:5432/x',
   jwt: JWT,
   pem: PEM,
-};
+} as const;
 const FRAGMENTS = [
   'hunter2-tres-secret',
   'abcdefghijklmnopqrstuvwxyz0123456789',
@@ -48,30 +49,29 @@ const O = { masquerAdressesPrivees: true } as const;
 const sourcesPiegees = (): SourceDiagnostic[] => [
   {
     nom: 'cle_secrete',
-    lire: () => Promise.resolve({ password: SECRETS['motDePasse'], api_key: SECRETS['sec'], token: SECRETS['pst'] }),
+    lire: () => Promise.resolve({ password: SECRETS.motDePasse, api_key: SECRETS.sec, token: SECRETS.pst }),
   },
   {
     nom: 'valeur_forme_secret',
-    lire: () => Promise.resolve([{ note: SECRETS['snk'] }, { note: SECRETS['jwt'] }, { note: SECRETS['pem'] }]),
+    lire: () => Promise.resolve([{ note: SECRETS.snk }, { note: SECRETS.jwt }, { note: SECRETS.pem }]),
   },
   {
     nom: 'texte_libre',
     lire: () =>
       Promise.resolve({
-        message: `échec password=${SECRETS['motDePasse']} puis ${SECRETS['bearer']} ${SECRETS['url']}`,
+        message: `échec password=${SECRETS.motDePasse} puis ${SECRETS.bearer} ${SECRETS.url}`,
       }),
   },
   {
     nom: 'imbrique',
-    lire: () =>
-      Promise.resolve({ a: { b: { c: [{ authorization: SECRETS['bearer'], texte: `x ${SECRETS['pst']} y` }] } } }),
+    lire: () => Promise.resolve({ a: { b: { c: [{ authorization: SECRETS.bearer, texte: `x ${SECRETS.pst} y` }] } } }),
   },
   {
     nom: 'en_tete',
     lire: () =>
-      Promise.resolve({ ligne: `Authorization: ${SECRETS['bearer']}`, cookie: 'Cookie: session=abc123def456ghi789' }),
+      Promise.resolve({ ligne: `Authorization: ${SECRETS.bearer}`, cookie: 'Cookie: session=abc123def456ghi789' }),
   },
-  { nom: 'cle_hors_jeu', lire: () => Promise.resolve({ [`clé avec ${SECRETS['motDePasse']}`]: 'valeur', ok: 1 }) },
+  { nom: 'cle_hors_jeu', lire: () => Promise.resolve({ [`clé avec ${SECRETS.motDePasse}`]: 'valeur', ok: 1 }) },
   {
     nom: 'adresses',
     lire: () =>
@@ -99,7 +99,7 @@ describe('ADM-12, ENG-10 — aucun secret dans le paquet de diagnostic', () => {
         {
           nom: 's',
           lire: () =>
-            Promise.resolve({ password: { profond: SECRETS['motDePasse'] }, client_secret: ['x'], ok: 'visible' }),
+            Promise.resolve({ password: { profond: SECRETS.motDePasse }, client_secret: ['x'], ok: 'visible' }),
         },
       ],
       O,
@@ -143,7 +143,7 @@ describe('ADM-12, ENG-10 — aucun secret dans le paquet de diagnostic', () => {
     expect(r.paquet.genereLe).toBe('2026-12-29T10:00:00.000Z');
     expect(r.paquet.format).toBe('souverainnet-diagnostic/1');
     expect(r.empreinte).toBe(`sha256:${createHash('sha256').update(canonique(r.paquet), 'utf8').digest('hex')}`);
-    expect(r.empreinte).toBe(empreintePaquet(JSON.parse(r.contenu)));
+    expect(r.empreinte).toBe(empreintePaquet(JSON.parse(r.contenu) as PaquetDiagnostic));
     expect(r.octets).toBe(Buffer.byteLength(r.contenu, 'utf8'));
     const autre = await assemblerDiagnostic(sourcesPiegees(), O, new Date(MAINTENANT.getTime() + 1000));
     expect(autre.empreinte).not.toBe(r.empreinte);
@@ -152,7 +152,7 @@ describe('ADM-12, ENG-10 — aucun secret dans le paquet de diagnostic', () => {
   it('ADM-12 : une source illisible est listée par son nom seul, sans le détail de l’erreur (qui pourrait citer un secret)', async () => {
     const r = await assemblerDiagnostic(
       [
-        { nom: 'casse', lire: () => Promise.reject(new Error(`connexion ${SECRETS['url']} refusée`)) },
+        { nom: 'casse', lire: () => Promise.reject(new Error(`connexion ${SECRETS.url} refusée`)) },
         { nom: 'bon', lire: () => Promise.resolve({ ok: 1 }) },
       ],
       O,
@@ -165,7 +165,7 @@ describe('ADM-12, ENG-10 — aucun secret dans le paquet de diagnostic', () => {
 
   it('ADM-12 : purgerTexte masque chaque forme de secret de la plateforme', () => {
     const n = { masque: 0 };
-    for (const s of [SECRETS['snk'], SECRETS['pst'], SECRETS['sec'], SECRETS['pem'], SECRETS['jwt']] as string[]) {
+    for (const s of [SECRETS.snk, SECRETS.pst, SECRETS.sec, SECRETS.pem, SECRETS.jwt]) {
       expect(purgerTexte(`avant ${s} après`, O, n), s.slice(0, 8)).not.toContain(s.slice(0, 16));
     }
     expect(n.masque).toBeGreaterThanOrEqual(5);
