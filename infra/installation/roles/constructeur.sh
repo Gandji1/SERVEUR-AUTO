@@ -27,6 +27,7 @@ constructeur_prerequis() {
 
 constructeur_espace() {
   local f=$DEPOT/infra/platform/construction/espace-construction-sources.yaml
+  # shellcheck disable=SC2153 # E_VERSION est défini dans lib/commun.sh (BK_VERSION est une variable distincte)
   [ -f "$f" ] || die "$E_VERSION" "manifeste $f absent du dépôt"
   if [ "$SIMULER" = 1 ]; then journal SIMULER "appliquerait $f (espace $NS_CONSTRUCTION : réseau fermé, aucun secret, limites)"; return 0; fi
   kc apply -f "$f" >/dev/null
