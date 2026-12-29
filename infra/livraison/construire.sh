@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Construit les DEUX archives de livraison de SouverainNet, reproductibles, dans build/livraison/ (hors dépôt) :
 #   souverainnet-administration-<version>.tar.gz   plateforme, console, API, rôles d'infrastructure, réglages
-#   souverainnet-client-<version>.tar.gz           agent de bureau (binaires, paquets d'ESSAI, signer), repli, accès sans installation
+#   souverainnet-client-<version>.tar.gz           KIT DU MOA : agent de bureau (binaires, paquets d'ESSAI, signer), sources, publication,
+#                                                  repli, accès sans installation (poste du MOA ; pas ce que reçoit l'utilisateur final)
+#   utilisateur/                                   LIVRAISON UTILISATEUR : un installateur léger par système (moins d'un Mio chacun),
+#                                                  GÉNÉRIQUES (adresse non renseignée : refus net) ; publier.sh les remplit pour un paquet
 # Chacune porte SHA256SUMS (somme de chaque fichier) et MANIFESTE (liste de chaque fichier). build/livraison/SHA256SUMS
 # porte les sommes des deux archives. Rien n'est signé ici : la signature appartient au MOA, avec SA clé (ENG-10).
 #
@@ -201,7 +204,7 @@ client() {
   extraire "$D" versions.lock clients/agent \
     docs/exploitation/client-agent.md docs/exploitation/client-repli.md docs/exploitation/client-android.md \
     docs/exploitation/acces-sans-installation.md docs/exploitation/hors-connexion.md docs/exploitation/reglages.md \
-    docs/exploitation/livraison.md
+    docs/exploitation/livraison.md docs/exploitation/client-installateur-leger.md
   install -m 0755 "$ICI/installer-client" "$D/installer-client"
 
   # Outil de signature (poste du MOA) pour les quatre plateformes de bureau : la clé privée n'est JAMAIS dans l'archive.
@@ -282,6 +285,30 @@ PY
   figer "$D"
   archiver "$TMP" "$nom-$ver" "$SORTIE/$nom-$ver.tar.gz"
   echo "   $SORTIE/$nom-$ver.tar.gz (paquets d'essai construits :${construits:- aucun} ; Go $GO_REEL, versions.lock fige $GO_ATTENDU)" >&2
+  utilisateur
+}
+
+# =====================================================================================================================
+# LIVRAISON UTILISATEUR : un installateur léger par système, GÉNÉRIQUE (adresse et somme à renseigner à la publication)
+# =====================================================================================================================
+utilisateur() {
+  local src=$TMP/utilisateur-src out=$SORTIE/utilisateur f taille
+  rm -rf "$src" "${out:?}"
+  extraire "$src" clients/agent/installateur-leger
+  mkdir -p "$out"
+  for f in installer-linux.sh installer-macos.sh installer-windows.ps1 LISEZMOI-UTILISATEUR.md; do
+    cp "$src/clients/agent/installateur-leger/$f" "$out/$f"
+  done
+  chmod 0755 "$out"/installer-linux.sh "$out"/installer-macos.sh
+  chmod 0644 "$out"/installer-windows.ps1 "$out"/LISEZMOI-UTILISATEUR.md
+  for f in "$out"/*; do
+    taille=$(stat -c %s "$f")
+    [ "$taille" -lt 1048576 ] || die "installateur léger de plus d'un Mio : $f ($taille octets)"
+  done
+  controler_contenu "$out"
+  (cd "$out" && sha256sum installer-linux.sh installer-macos.sh installer-windows.ps1 LISEZMOI-UTILISATEUR.md >SHA256SUMS)
+  find "$out" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+  echo "   $out (installateurs légers génériques : $(du -sb "$out" | cut -f1) octets au total)" >&2
 }
 
 case "$CIBLE" in
