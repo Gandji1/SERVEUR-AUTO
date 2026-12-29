@@ -363,7 +363,7 @@ export function creerControleursMaintenance(o: OutilsServeur): (new (config: Con
       const r = await this.config.pool.query<{
         id: string;
         changement_id: string;
-        jeton_id: string;
+        poste_ref: string;
         origine: string;
         diagnostic_empreinte: string | null;
         cree_le: Date;
@@ -371,14 +371,14 @@ export function creerControleursMaintenance(o: OutilsServeur): (new (config: Con
         etat: string;
         cible: string;
       }>(
-        `SELECT p.id, p.changement_id, p.jeton_id, p.origine, p.diagnostic_empreinte, p.cree_le, c.titre, c.etat, c.cible
+        `SELECT p.id, p.changement_id, p.poste_ref, p.origine, p.diagnostic_empreinte, p.cree_le, c.titre, c.etat, c.cible
            FROM propositions_poste p JOIN changements c ON c.id = p.changement_id ORDER BY p.id DESC LIMIT 200`,
       );
       return {
         elements: r.rows.map((l) => ({
           id: l.id,
           changementId: l.changement_id,
-          jetonId: l.jeton_id,
+          jetonId: l.poste_ref,
           origine: l.origine,
           diagnosticEmpreinte: l.diagnostic_empreinte,
           creeLe: l.cree_le.toISOString(),
@@ -582,7 +582,7 @@ export function creerControleursMaintenance(o: OutilsServeur): (new (config: Con
             empreinte: n.empreinte,
           });
           const p = await c.query<{ id: string }>(
-            `INSERT INTO propositions_poste (changement_id, jeton_id, diagnostic_empreinte) VALUES ($1, $2, $3) RETURNING id`,
+            `INSERT INTO propositions_poste (changement_id, poste_ref, diagnostic_empreinte) VALUES ($1, $2, $3) RETURNING id`,
             [changementId, poste.id, n.diagnosticEmpreinte ?? null],
           );
           await auditer(c, {

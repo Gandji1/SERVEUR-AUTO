@@ -145,9 +145,9 @@ describe('ADM-01, ENG-10 — droits des routes de maintenance, confirmation expl
     expect(rejeu.corps['id']).toBe(a.corps['id']);
     expect(rejeu.entetes['idempotent-replayed']).toBe('true');
     expect(await dansAudit('maintenance.fenetre_planifiee')).toBe(avant + 1);
-    expect((await post(S.chef, `/api/v1/maintenance/fenetres/${String(a.corps['id'])}/actions/annuler`, OK)).statut).toBe(
-      200,
-    );
+    expect(
+      (await post(S.chef, `/api/v1/maintenance/fenetres/${String(a.corps['id'])}/actions/annuler`, OK)).statut,
+    ).toBe(200);
   });
 });
 
@@ -300,7 +300,9 @@ describe('EXP-05, PKI-07 — fenêtres de maintenance : effets réels', () => {
   it('ADM-12 : la base refuse de modifier ou de supprimer une fenêtre, et un secret dans un texte', async () => {
     const f = await fenetre({ pageMaintenance: true, sites: [NOM_B] });
     const id = String(f.corps['id']);
-    await expect(b.pool.query('UPDATE fenetres_maintenance SET titre = $2 WHERE id = $1', [id, 'autre'])).rejects.toThrow();
+    await expect(
+      b.pool.query('UPDATE fenetres_maintenance SET titre = $2 WHERE id = $1', [id, 'autre']),
+    ).rejects.toThrow();
     await expect(b.proprietaire.query('DELETE FROM fenetres_maintenance WHERE id = $1', [id])).rejects.toThrow(
       /ne se supprime pas/,
     );
@@ -335,9 +337,9 @@ describe('AUT-09, CLU-05 — opérations guidées : relance de tâche, reprise d
     expect(r.statut, JSON.stringify(r.corps)).toBe(200);
     expect(r.corps['etat']).toBe('EN_FILE');
     expect(await etatTache(id)).toBe('EN_FILE');
-    expect((await post(S.op, `/api/v1/maintenance/taches/${id}/actions/relancer`, OK, k)).entetes['idempotent-replayed']).toBe(
-      'true',
-    );
+    expect(
+      (await post(S.op, `/api/v1/maintenance/taches/${id}/actions/relancer`, OK, k)).entetes['idempotent-replayed'],
+    ).toBe('true');
     const encore = await post(S.op, `/api/v1/maintenance/taches/${id}/actions/relancer`, OK);
     expect(encore.statut).toBe(409);
     expect(encore.corps['code']).toBe('MAINTENANCE_TASK_NOT_FAILED');
@@ -348,7 +350,8 @@ describe('AUT-09, CLU-05 — opérations guidées : relance de tâche, reprise d
       (await post(S.op, `/api/v1/maintenance/taches/${id}/actions/relancer`, { motif: 'sans confirmation' })).statut,
     ).toBe(400); // champ `confirmer` requis par le contrat
     expect(
-      (await post(S.op, `/api/v1/maintenance/taches/${id}/actions/relancer`, { motif: 'refus', confirmer: false })).statut,
+      (await post(S.op, `/api/v1/maintenance/taches/${id}/actions/relancer`, { motif: 'refus', confirmer: false }))
+        .statut,
     ).toBe(422);
     expect(await dansAudit('maintenance.tache_relancee', `tache/${id}`)).toBe(1);
   });
@@ -364,7 +367,11 @@ describe('AUT-09, CLU-05 — opérations guidées : relance de tâche, reprise d
     expect(etats.filter((e) => e === 'EN_FILE')).toHaveLength(2);
     expect(etats.filter((e) => e === 'ECHOUEE')).toHaveLength(1);
     expect(await dansAudit('maintenance.file_reprise', `taches/${type}`)).toBe(1);
-    const sans = await post(S.op, '/api/v1/maintenance/files/actions/reprendre', { type, confirmer: false, motif: 'x y z' });
+    const sans = await post(S.op, '/api/v1/maintenance/files/actions/reprendre', {
+      type,
+      confirmer: false,
+      motif: 'x y z',
+    });
     expect(sans.statut).toBe(422);
     expect((await post(S.op, '/api/v1/maintenance/files/actions/reprendre', { ...OK, max: 51 })).statut).toBe(400);
   });
@@ -412,7 +419,9 @@ describe('AUT-09, CLU-05 — opérations guidées : relance de tâche, reprise d
     });
     expect((await get(S.op, '/api/v1/maintenance/services')).corps['configure']).toBe(true);
     expect((await post(S.op, url('inconnu'), OK)).statut).toBe(404);
-    expect((await post(S.op, url(`svc-a-${suffixe}`), { motif: 'sans confirmation', confirmer: false })).statut).toBe(422);
+    expect((await post(S.op, url(`svc-a-${suffixe}`), { motif: 'sans confirmation', confirmer: false })).statut).toBe(
+      422,
+    );
     expect(appels).toEqual([]);
     const ok = await post(S.op, url(`svc-a-${suffixe}`), OK);
     expect(ok.statut, JSON.stringify(ok.corps)).toBe(200);
@@ -605,7 +614,9 @@ describe('ENG-10, ADM-01 — postes d’amélioration : jeton à portée réduit
     }
     expect((await creer({ confirmer: false })).statut).toBe(422);
     // Seul un super-administrateur gère les postes.
-    expect((await post(S.op, '/api/v1/maintenance/postes', { ...OK, nom: 'p', portees: ['poste:lire'] })).statut).toBe(403);
+    expect((await post(S.op, '/api/v1/maintenance/postes', { ...OK, nom: 'p', portees: ['poste:lire'] })).statut).toBe(
+      403,
+    );
     expect(await dansAudit('poste.jeton_cree')).toBeGreaterThanOrEqual(1);
   });
 
@@ -696,14 +707,15 @@ describe('ENG-10, ADM-01 — postes d’amélioration : jeton à portée réduit
     expect(a.rows[0]?.auteur).toMatch(/^poste:/);
     const liste = await get(S.op, '/api/v1/maintenance/propositions');
     expect(
-      (liste.corps['elements'] as { changementId: string; origine: string }[]).find((p) => p.changementId === changementId)
-        ?.origine,
+      (liste.corps['elements'] as { changementId: string; origine: string }[]).find(
+        (p) => p.changementId === changementId,
+      )?.origine,
     ).toBe('poste_amelioration');
     // Le poste ne conclut rien ; un humain ne peut pas non plus sauter l'évaluation et la préproduction.
     for (const ev of ['approuver', 'declencher', 'terminer', 'revenir'])
-      expect((await avec(jeton, 'POST', `/api/v1/changes/${changementId}/actions/${ev}`, { motif: 'poste' })).statut).toBe(
-        401,
-      );
+      expect(
+        (await avec(jeton, 'POST', `/api/v1/changes/${changementId}/actions/${ev}`, { motif: 'poste' })).statut,
+      ).toBe(401);
     const humain = await post(S.op, `/api/v1/changes/${changementId}/actions/approuver`);
     expect([403, 409]).toContain(humain.statut);
     const dec = await post(S.chef, `/api/v1/changes/${changementId}/actions/declencher`);
@@ -719,7 +731,9 @@ describe('ENG-10, ADM-01 — postes d’amélioration : jeton à portée réduit
         [changementId],
       ),
     ).rejects.toThrow();
-    await expect(b.pool.query("UPDATE changements SET etat = 'APPROUVEE' WHERE id = $1", [changementId])).rejects.toThrow();
+    await expect(
+      b.pool.query("UPDATE changements SET etat = 'APPROUVEE' WHERE id = $1", [changementId]),
+    ).rejects.toThrow();
   });
 
   it('ENG-10 : une proposition invalide (urgence, champ inconnu, empreinte) est refusée ; un secret dans la description est refusé', async () => {

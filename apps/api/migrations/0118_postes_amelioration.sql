@@ -42,7 +42,7 @@ GRANT UPDATE (revoque_le, revoque_par, dernier_usage) ON jetons_poste TO souvera
 CREATE TABLE propositions_poste (
   id uuid PRIMARY KEY DEFAULT uuidv7() CHECK (coalesce(uuid_extract_version(id), 0) = 7),
   changement_id uuid NOT NULL UNIQUE REFERENCES changements (id),
-  jeton_id uuid NOT NULL REFERENCES jetons_poste (id),
+  poste_ref uuid NOT NULL REFERENCES jetons_poste (id),
   origine text NOT NULL DEFAULT 'poste_amelioration' CHECK (origine = 'poste_amelioration'),
   diagnostic_empreinte text CHECK (diagnostic_empreinte IS NULL OR diagnostic_empreinte ~ '^sha256:[0-9a-f]{64}$'),
   cree_le timestamptz NOT NULL DEFAULT now()
