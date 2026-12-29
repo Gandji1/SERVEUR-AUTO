@@ -62,7 +62,7 @@ const repli = (nom: string): { code: number | null; sortie: Record<string, unkno
   return { code: r.status, sortie: JSON.parse(ligne) as Record<string, unknown> };
 };
 const etapes = (s: Record<string, unknown>): string[] => {
-  const es = (s.essais as { etape: string }[] | undefined) ?? [];
+  const es = (s['essais'] as { etape: string }[] | undefined) ?? [];
   return es.map((e) => e.etape).filter((e, i, t) => i === 0 || e !== t[i - 1]);
 };
 
@@ -193,7 +193,7 @@ describe('CLI-28 CLI-21 : blocage simulé, chaîne de repli observée côté ser
     const { code, sortie } = repli('boutique.bni');
     expect(code).toBe(0);
     expect(sortie).toMatchObject({ atteint: true, etape: 'dns_chiffre_443' });
-    expect(sortie.adresses).toEqual(['192.0.2.1']);
+    expect(sortie['adresses']).toEqual(['192.0.2.1']);
     expect(etapes(sortie)).toEqual(['relais_passerelle', 'dns_chiffre_443']);
     const e = evenements();
     const refus = e.filter((x) => x.source === 'passerelle' && x.detail.includes(`acces.${DOM.A.amorcage}`) && x.detail.endsWith('refuse'));
@@ -229,7 +229,7 @@ describe('CLI-28 CLI-21 : blocage simulé, chaîne de repli observée côté ser
       const { code, sortie } = repli('boutique.bni');
       expect(code).toBe(0);
       expect(sortie).toMatchObject({ atteint: true, etape: 'relais_passerelle' });
-      const es = sortie.essais as { cible: string; succes: boolean }[];
+      const es = sortie['essais'] as { cible: string; succes: boolean }[];
       expect(es[0]?.cible).toContain(IP.p1);
       expect(es[0]?.succes).toBe(false);
       expect(es.at(-1)?.cible).toContain(IP.p2);
@@ -247,8 +247,8 @@ describe('CLI-28 CLI-21 : blocage simulé, chaîne de repli observée côté ser
     try {
       const { code, sortie } = repli('boutique.bni');
       expect(code).toBe(1);
-      expect(sortie.atteint).toBe(false);
-      expect(String(sortie.erreur)).toMatch(/distribution hors ligne requise/);
+      expect(sortie['atteint']).toBe(false);
+      expect(String(sortie['erreur'])).toMatch(/distribution hors ligne requise/);
       expect(etapes(sortie)).toEqual(['relais_passerelle', 'dns_chiffre_443', 'second_domaine', 'distribution_hors_ligne']);
     } finally {
       docker(['start', C.amont]);
@@ -282,8 +282,8 @@ describe('CLI-28 CLI-21 : blocage simulé, chaîne de repli observée côté ser
       expect(imp.status, imp.stderr).toBe(0);
       const { code, sortie } = repli('boutique.bni');
       expect(code, JSON.stringify(sortie)).toBe(0);
-      expect(sortie.etape).toBe('distribution_hors_ligne');
-      expect(String(sortie.url)).toMatch(/^https:\/\/acces\.amorcage-c\.info\/ouvrir\/boutique\.bni$/);
+      expect(sortie['etape']).toBe('distribution_hors_ligne');
+      expect(String(sortie['url'])).toMatch(/^https:\/\/acces\.amorcage-c\.info\/ouvrir\/boutique\.bni$/);
       expect(etapes(sortie)).toEqual(['relais_passerelle', 'dns_chiffre_443', 'second_domaine', 'distribution_hors_ligne']);
       const e = evenements().filter((x) => x.source === 'passerelle');
       const dernierB = Math.max(...e.filter((x) => x.detail.includes('amorcage-b.org')).map((x) => x.t));
