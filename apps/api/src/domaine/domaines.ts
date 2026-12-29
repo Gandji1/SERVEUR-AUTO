@@ -336,9 +336,9 @@ export interface NouvelEnregistrementDomaine {
 /**
  * DNS-08, DNS-09, E-14, E-21 : écrit un enregistrement du titulaire. Les contrôles de forme et de plusieurs lignes
  * (exclusivité du CNAME, boucles, quota, MX vers un nom, `_acme-challenge`) sont ceux de la base ; ceux d'adresse (plages
- * publiques du MOA) et de sous-domaine notoire sont ceux de `ajouterEnregistrement`. S'y ajoutent deux refus qui évitent un
- * enregistrement accepté puis écarté en silence de la zone : A/AAAA à l'apex (géré par la plateforme, E-14) et TXT portant
- * un guillemet ou une barre oblique inverse (non représentables par le serveur de noms).
+ * publiques du MOA) et de sous-domaine notoire sont ceux de `ajouterEnregistrement`. S'y ajoute un refus qui évite un
+ * enregistrement accepté puis écarté en silence de la zone : TXT portant un guillemet ou une barre oblique inverse (non
+ * représentable par le serveur de noms). A/AAAA à l'apex : refusé par la base (0021, E-14).
  */
 export async function creerEnregistrementDomaine(
   c: Client,
@@ -355,8 +355,6 @@ export async function creerEnregistrementDomaine(
       `les enregistrements ne s’écrivent pas sur un domaine à l’état ${domaine.etat}`,
     );
   const sousDomaine = e.nom === '@' ? '' : e.nom;
-  if (sousDomaine === '' && (e.type === 'A' || e.type === 'AAAA'))
-    throw new ErreurMetier('RECORD_INVALID', 422, 'A et AAAA à l’apex : adresse gérée par la plateforme (E-14)');
   if (e.type === 'TXT' && /["\\]/.test(e.valeur))
     throw new ErreurMetier('RECORD_INVALID', 422, 'TXT : guillemet et barre oblique inverse non représentables');
   // Les noms et adresses se comparent en minuscules (E-21) ; un TXT garde sa casse.

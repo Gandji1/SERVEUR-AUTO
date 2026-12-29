@@ -6,6 +6,7 @@
  */
 import { createSign, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { reserver as reserverNom } from '../../apps/api/src/domaine/noms.js';
 import { changerEtatOrganisation } from '../../apps/api/src/domaine/organisations.js';
 import { lireRegistre } from '../../apps/api/src/domaine/reconciliation-dns.js';
 import { transaction } from '../../apps/api/src/donnees/base.js';
@@ -542,6 +543,20 @@ describe('DNS-05 — POST /domains/{id}/actions/{evenement} : machine « nom » 
     expect(att.corps).toMatchObject({ etat: 'ACTIF', organisationId: B.organisationId });
     expect((await action(d.id, 'renouveler', B.jeton)).corps['etat']).toBe('ACTIF');
     expect((await action(d.id, 'supprimer', B.jeton)).corps['etat']).toBe('RETENTION');
+  });
+
+  it('DNS-06 : une réservation faite hors de l’API (création d’une application) après libération n’est le domaine de personne : l’ancienne ligne de réservation ne lui est pas rattachée', async () => {
+    const d = await reserver(A);
+    expect((await action(d.id, 'liberer', A.jeton)).corps['etat']).toBe('DISPONIBLE');
+    const ext = await b.pool.query<{ id: string }>('SELECT id FROM extensions WHERE nom = $1', [EXT]);
+    await transaction(b.pool, (c) =>
+      reserverNom(c, { auteur: 'essai:application', correlation: 'essai' }, d.etiquette, ext.rows[0]?.id ?? ''),
+    );
+    expect((await b.pool.query('SELECT etat FROM noms WHERE id = $1', [d.id])).rows[0]).toEqual({ etat: 'RESERVE' });
+    expect(code(await api('GET', `/api/v1/domains/${d.id}`, A.jeton))).toEqual([404, 'DOMAIN_NOT_FOUND']);
+    expect(code(await action(d.id, 'attribuer', A.jeton))).toEqual([404, 'DOMAIN_NOT_FOUND']);
+    const liste = await api('GET', '/api/v1/domains?limite=200', A.jeton);
+    expect((liste.corps['elements'] as { id: string }[]).map((e) => e.id)).not.toContain(d.id);
   });
 
   it('APP-02 : un domaine porté par une application vivante ne se supprime pas (409 DOMAIN_IN_USE) ; rien n’est modifié', async () => {
