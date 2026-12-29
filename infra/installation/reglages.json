@@ -1081,6 +1081,51 @@
       "note": "intervalle des tours de la file sortante"
     },
     {
+      "nom": "SOUVERAIN_PONT_ENTRANT_ECOUTE",
+      "nature": "config",
+      "obligatoire": "oui (outil `pont-courriel recevoir`)",
+      "defaut": "aucun : le récepteur ne démarre pas sans elle",
+      "lieu": "environnement de l'outil `pont-courriel recevoir`",
+      "renvoi": "docs/exploitation/pont-courriel.md ; docs/errata/E-36.md ; D33",
+      "note": "`hôte:port` d'écoute du récepteur SMTP entrant (port 25 du MX publié, choisi par le MOA)"
+    },
+    {
+      "nom": "SOUVERAIN_PONT_ENTRANT_LIVRAISON",
+      "nature": "config",
+      "obligatoire": "oui (outil `pont-courriel recevoir`)",
+      "defaut": "aucun : le récepteur ne démarre pas sans elle",
+      "lieu": "environnement de l'outil `pont-courriel recevoir`",
+      "renvoi": "docs/exploitation/pont-courriel.md ; docs/errata/E-36.md ; D33",
+      "note": "`hôte:port` LMTP du serveur de courriel interne (T5-03, ADR-48) qui reçoit les messages routés"
+    },
+    {
+      "nom": "SOUVERAIN_PONT_ENTRANT_TLS_CERT",
+      "nature": "fichier",
+      "obligatoire": "non",
+      "defaut": "aucun : sans certificat, STARTTLS n'est pas offert",
+      "lieu": "environnement de l'outil `pont-courriel recevoir`",
+      "renvoi": "docs/exploitation/pont-courriel.md ; docs/errata/E-36.md ; D33",
+      "note": "chemin du certificat PEM du MX ; avec la clé, STARTTLS devient obligatoire avant MAIL"
+    },
+    {
+      "nom": "SOUVERAIN_PONT_ENTRANT_TLS_CLE",
+      "nature": "fichier",
+      "obligatoire": "non (avec le certificat)",
+      "defaut": "aucun",
+      "lieu": "environnement de l'outil `pont-courriel recevoir`",
+      "renvoi": "docs/exploitation/pont-courriel.md ; docs/errata/E-36.md ; D33",
+      "note": "chemin de la clé privée du certificat du MX, fournie à l'exécution, jamais dans le dépôt"
+    },
+    {
+      "nom": "SOUVERAIN_PONT_ENTRANT_AUTHENTICITE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "`marquer` (valeur posée par l'agent, à confirmer par le MOA)",
+      "lieu": "environnement de l'outil `pont-courriel recevoir`",
+      "renvoi": "docs/exploitation/pont-courriel.md ; docs/errata/E-36.md ; D33",
+      "note": "politique SPF/DKIM du courrier entrant : `none`, `marquer` (en-tête Authentication-Results) ou `refuser`"
+    },
+    {
       "nom": "SOUVERAIN_CONSTRUCTEUR",
       "nature": "fichier",
       "obligatoire": "oui (outil construire-depuis-git)",
