@@ -1,5 +1,8 @@
 // Libellés des écrans de la console (A4) : même catalogue que messages.ts (ADM-07), réuni dans `fr` par spread.
+import { frReglages } from './messages-reglages.js';
+
 export const frConsole = {
+  ...frReglages,
   'nav.donnees': 'Données',
   'nav.sauvegardes': 'Sauvegardes',
   'nav.securite': 'Sécurité et audit',

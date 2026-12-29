@@ -172,3 +172,40 @@ export function demarrerConsommation(c: ConfigConsommation, alerter: Alerter): (
     });
   }, c.intervalleMs);
 }
+
+/** Pas de la minuterie réglable : l'intervalle est relu à chaque pas, un changement s'applique donc en une seconde au plus. */
+const PAS_REGLABLE_MS = 1000;
+
+/**
+ * P0-1 : collecte périodique dont la période est lue à chaud (réglage `consommation.intervalle_s`) : un tour à la fois,
+ * un tour dès que le temps écoulé depuis le début du précédent atteint la période courante. Sans redémarrage.
+ */
+export function demarrerConsommationReglable(
+  c: ConfigConsommation,
+  alerter: Alerter,
+  intervalleMs: () => Promise<number>,
+  horloge: () => number = Date.now,
+): () => Promise<void> {
+  let enCours: Promise<void> | undefined;
+  let arrete = false;
+  let dernier = horloge();
+  const minuterie = setInterval(() => {
+    if (arrete || enCours !== undefined) return;
+    enCours = (async () => {
+      const periode = await intervalleMs().catch(() => c.intervalleMs);
+      if (horloge() - dernier < periode) return;
+      dernier = horloge();
+      await tourConsommation(c, alerter).catch((e: unknown) => {
+        alerter('consommation : tour en échec (ADM-09)', { nom: nomErreur(e) });
+      });
+    })().finally(() => {
+      enCours = undefined;
+    });
+  }, PAS_REGLABLE_MS);
+  minuterie.unref();
+  return async () => {
+    arrete = true;
+    clearInterval(minuterie);
+    await enCours;
+  };
+}
