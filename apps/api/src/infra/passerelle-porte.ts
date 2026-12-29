@@ -10,6 +10,7 @@
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import type pg from 'pg';
+import { controlerOptionsAcces } from '../domaine/passerelles-acces.js';
 import {
   demarrerPlanificateurPasserelles,
   genererConfiguration,
@@ -106,7 +107,7 @@ export interface RegionPasserelles {
 
 /**
  * SOUVERAIN_PASSERELLES_CONFIG : fichier JSON `{ "regions": [{ "region", "cibles", "acme", "socketAdmin"?,
- * "dossierJournal"?, "dossierDonnees"? }] }`. OBLIGATOIRE en production, comme SOUVERAIN_DNS_CONFIG : sans lui, aucune
+ * "dossierJournal"?, "dossierDonnees"?, "acces"? }] }` (acces : { amontApi, urlPowerDns? }, T4-01 et T4-02). OBLIGATOIRE en production, comme SOUVERAIN_DNS_CONFIG : sans lui, aucune
  * passerelle ne serait jamais régénérée (ni J+14 ni changement du registre), en silence. En dev, absent : aucune passerelle
  * pilotée. Les répertoires ACME INTERNES viennent de PASSERELLE_ACME_INTERNES (DNS-18 : une autorité non déclarée interne
  * est publique, et les noms des extensions alignées y sont alors écartés). Les extensions alignées viennent du registre,
@@ -132,6 +133,7 @@ export function passerellesDeLEnvironnement(
       socketAdmin?: string;
       dossierJournal?: string;
       dossierDonnees?: string;
+      acces?: unknown;
     }[];
   };
   if (!Array.isArray(brut.regions) || brut.regions.length === 0)
@@ -146,6 +148,8 @@ export function passerellesDeLEnvironnement(
       dossierDonnees: r.dossierDonnees ?? '/data',
       ...(r.acme !== undefined ? { acme: r.acme } : {}),
       repertoiresAcmeInternes: internes,
+      // T4-01, T4-02 : amont de l'API pour le domaine d'amorçage, API PowerDNS du certificat générique des contenus.
+      ...(r.acces !== undefined ? { acces: controlerOptionsAcces(r.acces) } : {}),
     };
     try {
       genererConfiguration([], [], { ...options, maintenant: new Date(), extensionsAlignees: new Set() });

@@ -12,6 +12,8 @@
 import { isIP } from 'node:net';
 import { certificatPublicInterdit } from '@souverainnet/contracts';
 import type pg from 'pg';
+import { lireConfigurationActive } from './acces.js';
+import { genererBlocsAcces, nomEnregistre, type OptionsAcces, type SiteRelaye } from './passerelles-acces.js';
 import { extensionsAlignees as lireExtensionsAlignees } from './extensions.js';
 import { CSP_SITE_STATIQUE } from './site-statique.js';
 import { directivesCorps, empreinteRegistre, lignesCleDebit, nomZoneLimitation } from './passerelles-limites.js';
@@ -118,6 +120,8 @@ export interface OptionsPasserelle {
   readonly extensionsAlignees?: ReadonlySet<string>;
   /** Test seulement : certificats internes de Caddy, sans autorité. */
   readonly certificatsInternes?: boolean;
+  /** T4-01, T4-02 : accès sans installation (domaine d'amorçage, origines N0) ; sans amont d'API ni configuration, rien n'est généré. */
+  readonly acces?: OptionsAcces;
 }
 
 export interface NiveauxWaf {
@@ -254,7 +258,7 @@ export function niveauxWaf(r: RoutePasserelle, derogations: readonly DerogationW
 }
 
 /** Lignes `tls` d'un site (TLS 1.2 minimum, autorité de la région ou certificats internes d'essai). */
-function lignesTls(o: OptionsPasserelle): string[] {
+export function lignesTls(o: OptionsPasserelle): string[] {
   const i = '\t';
   const tls = [`${i}${i}protocols ${PROTOCOLES_TLS.join(' ')}`];
   if (o.certificatsInternes === true) tls.push(`${i}${i}issuer internal`);
@@ -271,7 +275,7 @@ function lignesTls(o: OptionsPasserelle): string[] {
 }
 
 /** Lignes `log` d'un site : journal d'accès JSON, sans cookie ni autorisation (PKI-08). */
-function lignesJournal(o: OptionsPasserelle): string[] {
+export function lignesJournal(o: OptionsPasserelle): string[] {
   const i = '\t';
   return [
     `${i}log {`,
@@ -305,7 +309,7 @@ export const PAGE_SUSPENSION =
 export const STATUT_SUSPENSION = 503;
 
 /** ADM-08 : bloc d'un site suspendu — mêmes TLS, en-têtes de sécurité et journal ; aucun amont, aucune WAF utile. */
-function blocSuspendu(r: RoutePasserelle, o: OptionsPasserelle): string {
+export function blocSuspendu(r: RoutePasserelle, o: OptionsPasserelle): string {
   const i = '\t';
   return [
     `${r.nom} {`,
@@ -326,6 +330,74 @@ function blocSuspendu(r: RoutePasserelle, o: OptionsPasserelle): string {
     `${i}}`,
     `}`,
   ].join('\n');
+}
+
+/**
+ * T4-02 : ajouts propres à un relais N0 dans le `reverse_proxy` d'un site (réécriture des en-têtes, E-01 §4 et §5).
+ * `hote` remplace le nom d'hôte présenté à l'amont (par défaut celui du compartiment d'un site statique, sinon l'hôte
+ * public d'origine).
+ */
+export interface ExtrasProxy {
+  readonly hote?: string;
+  readonly enTetesHaut?: readonly string[];
+  readonly enTetesBas?: readonly string[];
+}
+
+/**
+ * Intérieur d'une route de site (lecture seule d'un site statique, WebSocket, limitation de débit, pare-feu applicatif,
+ * relais) à l'indentation `p`. Partagé par le bloc d'un nom (`bloc`) et par les origines N0 (passerelles-acces.ts) : une
+ * seule logique de protection (INV-05) ; la zone de limitation est celle du nom `zone`.
+ */
+export function interieurRoute(
+  r: RoutePasserelle,
+  n: NiveauxWaf,
+  o: OptionsPasserelle,
+  p: string,
+  zone: string = r.nom,
+  extras: ExtrasProxy = {},
+): string[] {
+  const i = '\t';
+  const hote = extras.hote ?? r.hoteAmont;
+  return [
+    ...(r.hoteAmont !== undefined
+      ? [`${p}@ecriture not method GET HEAD OPTIONS`, `${p}respond @ecriture "Site statique : lecture seule" 405`]
+      : []),
+    ...(r.websocket
+      ? []
+      : [`${p}@upgrade header Upgrade *websocket*`, `${p}respond @upgrade "WebSocket non déclaré pour ce site" 400`]),
+    // PKI-08 : clé de limitation = l'adresse (IPv6 : son /64) ; zone propre au site, nom injectif.
+    ...lignesCleDebit('{remote_host}', p),
+    `${p}rate_limit {`,
+    `${p}${i}zone ${nomZoneLimitation(zone)} {`,
+    `${p}${i}${i}key {cle_debit}`,
+    `${p}${i}${i}events ${String(r.debitParMinute)}`,
+    `${p}${i}${i}window 1m`,
+    `${p}${i}}`,
+    `${p}}`,
+    `${p}coraza_waf {`,
+    `${p}${i}load_owasp_crs`,
+    `${p}${i}directives \``,
+    `${p}${i}${i}Include @coraza.conf-recommended`,
+    // PKI-08 : la borne de corps du pare-feu suit celle du site (la recommandée plafonne à 13 107 200 octets).
+    ...directivesCorps(r.corpsMaxOctets).map((x) => `${p}${i}${i}${x}`),
+    `${p}${i}${i}Include @crs-setup.conf.example`,
+    `${p}${i}${i}SecAction "id:900000,phase:1,pass,t:none,nolog,setvar:tx.blocking_paranoia_level=${String(n.blocage)}"`,
+    `${p}${i}${i}SecAction "id:900001,phase:1,pass,t:none,nolog,setvar:tx.detection_paranoia_level=${String(n.detection)}"`,
+    `${p}${i}${i}Include @owasp_crs/*.conf`,
+    `${p}${i}${i}SecRuleEngine On`,
+    `${p}${i}\``,
+    `${p}}`,
+    `${p}reverse_proxy ${r.amont} {`,
+    ...(hote !== undefined ? [`${p}${i}header_up Host ${hote}`] : []),
+    ...(extras.enTetesHaut ?? []).map((x) => `${p}${i}${x}`),
+    ...(extras.enTetesBas ?? []).map((x) => `${p}${i}${x}`),
+    `${p}${i}stream_close_delay 5m`,
+    `${p}${i}transport http {`,
+    `${p}${i}${i}dial_timeout 5s`,
+    `${p}${i}${i}response_header_timeout 60s`,
+    `${p}${i}}`,
+    `${p}}`,
+  ];
 }
 
 function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
@@ -349,48 +421,7 @@ function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
     `${i}}`,
     ...lignesJournal(o),
     `${i}route {`,
-    ...(r.hoteAmont !== undefined
-      ? [
-          `${i}${i}@ecriture not method GET HEAD OPTIONS`,
-          `${i}${i}respond @ecriture "Site statique : lecture seule" 405`,
-        ]
-      : []),
-    ...(r.websocket
-      ? []
-      : [
-          `${i}${i}@upgrade header Upgrade *websocket*`,
-          `${i}${i}respond @upgrade "WebSocket non déclaré pour ce site" 400`,
-        ]),
-    // PKI-08 : clé de limitation = l'adresse (IPv6 : son /64) ; zone propre au site, nom injectif.
-    ...lignesCleDebit('{remote_host}', `${i}${i}`),
-    `${i}${i}rate_limit {`,
-    `${i}${i}${i}zone ${nomZoneLimitation(r.nom)} {`,
-    `${i}${i}${i}${i}key {cle_debit}`,
-    `${i}${i}${i}${i}events ${String(r.debitParMinute)}`,
-    `${i}${i}${i}${i}window 1m`,
-    `${i}${i}${i}}`,
-    `${i}${i}}`,
-    `${i}${i}coraza_waf {`,
-    `${i}${i}${i}load_owasp_crs`,
-    `${i}${i}${i}directives \``,
-    `${i}${i}${i}${i}Include @coraza.conf-recommended`,
-    // PKI-08 : la borne de corps du pare-feu suit celle du site (la recommandée plafonne à 13 107 200 octets).
-    ...directivesCorps(r.corpsMaxOctets).map((x) => `${i}${i}${i}${i}${x}`),
-    `${i}${i}${i}${i}Include @crs-setup.conf.example`,
-    `${i}${i}${i}${i}SecAction "id:900000,phase:1,pass,t:none,nolog,setvar:tx.blocking_paranoia_level=${String(n.blocage)}"`,
-    `${i}${i}${i}${i}SecAction "id:900001,phase:1,pass,t:none,nolog,setvar:tx.detection_paranoia_level=${String(n.detection)}"`,
-    `${i}${i}${i}${i}Include @owasp_crs/*.conf`,
-    `${i}${i}${i}${i}SecRuleEngine On`,
-    `${i}${i}${i}\``,
-    `${i}${i}}`,
-    `${i}${i}reverse_proxy ${r.amont} {`,
-    ...(r.hoteAmont !== undefined ? [`${i}${i}${i}header_up Host ${r.hoteAmont}`] : []),
-    `${i}${i}${i}stream_close_delay 5m`,
-    `${i}${i}${i}transport http {`,
-    `${i}${i}${i}${i}dial_timeout 5s`,
-    `${i}${i}${i}${i}response_header_timeout 60s`,
-    `${i}${i}${i}}`,
-    `${i}${i}}`,
+    ...interieurRoute(r, n, o, `${i}${i}`),
     `${i}}`,
     `}`,
   ].join('\n');
@@ -439,6 +470,7 @@ export function genererConfiguration(
 
   const niveaux = new Map<string, NiveauxWaf>();
   const blocs: string[] = [];
+  const relayes: SiteRelaye[] = [];
   const vus = new Set<string>();
   let prochaine: number | null = null;
   const trier = [...routes].sort((a, b) => (a.nom < b.nom ? -1 : a.nom > b.nom ? 1 : 0));
@@ -458,6 +490,7 @@ export function genererConfiguration(
     vus.add(r.nom);
     if (suspendu) {
       blocs.push(blocSuspendu(r, o));
+      relayes.push({ route: r, niveaux: null });
       continue;
     }
     const n = niveauxWaf(r, derogations, o.maintenant);
@@ -465,7 +498,11 @@ export function genererConfiguration(
     if (n.prochaineBascule !== null && (prochaine === null || n.prochaineBascule.getTime() < prochaine))
       prochaine = n.prochaineBascule.getTime();
     blocs.push(bloc(r, n, o));
+    relayes.push({ route: r, niveaux: n });
   }
+  const acces = genererBlocsAcces(relayes, o);
+  blocs.push(...acces.blocs);
+  anomalies.push(...acces.anomalies);
 
   const global = [
     '{',
@@ -496,6 +533,10 @@ export interface LectureRegistre {
   derogations: DerogationWaf[];
   /** Extensions alignées du registre : toujours fournies, jamais déclarées par l'appelant. */
   extensionsAlignees: ReadonlySet<string>;
+  /** T4-01, T4-02 : configuration signée des domaines publics, générations et extensions déclarées (registre). */
+  acces?: Pick<OptionsAcces, 'configuration' | 'generations' | 'extensionsDeclarees'> & { empreinte: string };
+  /** Raison pour laquelle la configuration des domaines n'a pas pu être lue (alerte ; le reste est généré). */
+  accesErreur?: string;
 }
 
 /** PKI-07 : lit le REGISTRE (seule source de vérité des routes, INV-05) et en tire routes, dérogations et extensions alignées. */
@@ -539,8 +580,35 @@ export async function lireRegistrePasserelle(db: pg.Pool | pg.PoolClient, region
       WHERE r.region = $1`,
     [region],
   );
+  const extensionsDeclarees = new Set(
+    (await db.query<{ nom: string }>("SELECT nom FROM extensions WHERE etat = 'ACTIVE'")).rows.map((l) => l.nom),
+  );
+  let acces: LectureRegistre['acces'];
+  let accesErreur: string | undefined;
+  try {
+    const c = await lireConfigurationActive(db, extensionsDeclarees);
+    if (c !== null) {
+      const bases = [...new Set(r.rows.map((x) => nomEnregistre(x.nom)))];
+      const g = await db.query<{ nom: string; generation: number }>(
+        `SELECT n.etiquette || '.' || e.nom AS nom, n.generation FROM noms n JOIN extensions e ON e.id = n.extension_id
+          WHERE n.generation >= 1 AND (n.etiquette || '.' || e.nom) = ANY($1::text[])`,
+        [bases],
+      );
+      acces = {
+        configuration: c.configuration,
+        generations: new Map(g.rows.map((x) => [x.nom, x.generation])),
+        extensionsDeclarees,
+        empreinte: c.empreinte,
+      };
+    }
+  } catch (e) {
+    // Une configuration illisible n'arrête pas les passerelles des sites : l'accès sans installation est alerté.
+    accesErreur = e instanceof Error ? e.message : String(e);
+  }
   return {
     extensionsAlignees: await lireExtensionsAlignees(db),
+    ...(acces !== undefined ? { acces } : {}),
+    ...(accesErreur !== undefined ? { accesErreur } : {}),
     routes: r.rows.map((x) => ({
       nom: x.nom,
       amont: x.amont,
@@ -600,18 +668,28 @@ export async function tourPasserelles(
 ): Promise<EtatPlanificateur> {
   const t = maintenant();
   try {
-    const { routes, derogations, extensionsAlignees } = await porte.lire();
+    const { routes, derogations, extensionsAlignees, acces, accesErreur } = await porte.lire();
     // Le registre entier (routes, dérogations, extensions alignées) décide s'il faut régénérer : toute modification
     // (suspension d'un locataire, nouvelle route, dérogation révoquée) est appliquée au tour suivant.
     const empreinte = empreinteRegistre({
       routes,
       derogations,
       extensions: [...extensionsAlignees].sort(),
+      acces:
+        acces === undefined ? null : { empreinte: acces.empreinte, generations: [...(acces.generations ?? [])].sort() },
     });
     const echeance = etat.prochaineGeneration !== null && etat.prochaineGeneration.getTime() <= t.getTime();
     if (etat.appliquee && etat.empreinte === empreinte && !echeance) return etat;
     // DNS-18 (b) : la liste vient du registre, lue à chaque tour ; elle l'emporte sur toute valeur des options.
-    const c = genererConfiguration(routes, derogations, { ...options(t), maintenant: t, extensionsAlignees });
+    const base = options(t);
+    const c = genererConfiguration(routes, derogations, {
+      ...base,
+      maintenant: t,
+      extensionsAlignees,
+      ...(acces !== undefined ? { acces: { ...base.acces, ...acces } } : {}),
+    });
+    if (accesErreur !== undefined)
+      alerter('passerelle : configuration des domaines publics illisible', { erreur: accesErreur });
     if (c.anomalies.length > 0) alerter('passerelle : anomalies de configuration', { anomalies: c.anomalies });
     const code = await porte.appliquer(c.caddyfile);
     if (code !== 0) {

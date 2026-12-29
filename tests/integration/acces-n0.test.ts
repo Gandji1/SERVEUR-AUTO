@@ -17,6 +17,7 @@ import {
   qrEnSvg,
   verifierEmpreinte,
 } from '../../contracts/src/index.js';
+import { genererConfiguration, lireRegistrePasserelle } from '../../apps/api/src/domaine/passerelles.js';
 import { banc, type Banc } from './api-base.js';
 import { signataire, type Signataire } from './liste-signee.js';
 
@@ -499,5 +500,73 @@ describe('CLI-02 — le chargement de la configuration est protégé contre l’
     } finally {
       await sans.fermer();
     }
+  });
+});
+
+describe('CLI-18, CLI-02, PKI-07 — la passerelle de l’accès est GÉNÉRÉE depuis le registre et la configuration signée', () => {
+  const REGION = 'region-n0';
+  const OPT = {
+    socketAdmin: '/run/passerelle/admin.sock',
+    dossierJournal: '/var/log/passerelle',
+    dossierDonnees: '/data',
+    certificatsInternes: true,
+    acces: { amontApi: '10.42.0.9:8443' },
+  };
+
+  it('CLI-18 : routes, générations et configuration lues en base produisent amorçage, contenus principal et secours, apex', async () => {
+    const c = await charger(complete(10, [DOM.a2]));
+    expect(c.statut, c.corps).toBe(200);
+    await b.proprietaire.query(
+      `INSERT INTO routes_passerelle (nom, region, amont, en_ligne_le, niveau_crs, websocket, debit_par_minute)
+       VALUES ('boutique.bni', $1, '10.42.0.7:8080', now() - interval '20 days', 2, false, 600),
+              ('banque.nete', $1, '10.42.0.8:8080', now() - interval '20 days', 2, false, 600),
+              ('sans-nom.bni', $1, '10.42.0.8:8080', now() - interval '20 days', 2, false, 600)`,
+      [REGION],
+    );
+    const reg = await lireRegistrePasserelle(b.pool, REGION);
+    expect(reg.accesErreur).toBeUndefined();
+    expect(reg.acces?.empreinte).toMatch(/^[0-9a-f]{64}$/);
+    expect(reg.acces?.generations?.get('boutique.bni')).toBeGreaterThanOrEqual(1);
+    const g = genererConfiguration(reg.routes, reg.derogations, {
+      ...OPT,
+      maintenant: new Date(),
+      extensionsAlignees: reg.extensionsAlignees,
+      acces: { ...OPT.acces, ...reg.acces },
+    });
+    const gen = String(reg.acces?.generations?.get('boutique.bni'));
+    const suffixe = gen === '1' ? '' : `--g${gen}`;
+    // Domaine d'amorçage perdu : absent ; l'autre est servi.
+    expect(g.caddyfile).toContain(`acces.${DOM.a1} {`);
+    expect(g.caddyfile).not.toContain(`acces.${DOM.a2}`);
+    // Contenus : principal et secours servent le site ; une extension alignée seulement sous le domaine des alignées.
+    expect(g.caddyfile).toContain(`boutique--bni${suffixe}.c.${DOM.c1}`);
+    expect(g.caddyfile).toContain(`boutique--bni${suffixe}.c.${DOM.c2}`);
+    expect(g.caddyfile).not.toContain(`boutique--bni${suffixe}.c.${DOM.al}`);
+    expect(g.caddyfile).not.toMatch(new RegExp(`banque--nete[^\\n]*\\.c\\.${DOM.c1.replace(/\./g, '\\.')}`));
+    expect(g.caddyfile).toMatch(new RegExp(`banque--nete[^\\n]*\\.c\\.${DOM.al.replace(/\./g, '\\.')}`));
+    // Un nom du registre de passerelle sans nom enregistré : anomalie écrite, jamais servi en silence.
+    expect(g.anomalies.some((a) => a.startsWith('sans-nom.bni'))).toBe(true);
+    expect(g.caddyfile).toContain(`*.c.${DOM.c1} {`);
+    expect(g.caddyfile).toContain('max-age=31536000; includeSubDomains; preload');
+  });
+
+  it('CLI-02 : une nouvelle série signée change l’empreinte lue (la passerelle se régénère), jamais en arrière', async () => {
+    const avant = (await lireRegistrePasserelle(b.pool, REGION)).acces?.empreinte;
+    expect((await charger(complete(11, [DOM.a2, DOM.c2]))).statut).toBe(200);
+    const apres = (await lireRegistrePasserelle(b.pool, REGION)).acces?.empreinte;
+    expect(apres).toMatch(/^[0-9a-f]{64}$/);
+    expect(apres).not.toBe(avant);
+  });
+
+  it('AUT-16 : sans configuration chargée, rien de l’accès n’est généré et les sites restent servis', async () => {
+    const reg = await lireRegistrePasserelle(b.pool, REGION);
+    const g = genererConfiguration(reg.routes, reg.derogations, {
+      ...OPT,
+      maintenant: new Date(),
+      extensionsAlignees: reg.extensionsAlignees,
+    });
+    expect(g.caddyfile).toContain('boutique.bni {');
+    expect(g.caddyfile).not.toContain(`acces.${DOM.a1}`);
+    expect(g.caddyfile).not.toContain('.c.');
   });
 });
