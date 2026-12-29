@@ -383,12 +383,25 @@ paths:
                   type: string
                 motif: { type: string, maxLength: 500 }
                 source:
-                  description: Pour `mettre_a_jour` (APP-06) — l'image du dépôt de l'organisation, par empreinte.
-                  type: object
-                  additionalProperties: false
-                  required: [image]
-                  properties:
-                    image: { type: string, maxLength: 512 }
+                  description: |
+                    Pour `mettre_a_jour` (APP-06) — l'image du dépôt de l'organisation, par empreinte ; pour un site
+                    statique (APP-03), l'archive déjà déposée en quarantaine par SHA-256 (voir `/applications/archives`).
+                  oneOf:
+                    - type: object
+                      additionalProperties: false
+                      required: [image]
+                      properties:
+                        image: { type: string, maxLength: 512 }
+                    - type: object
+                      additionalProperties: false
+                      required: [archive]
+                      properties:
+                        archive:
+                          type: object
+                          additionalProperties: false
+                          required: [sha256]
+                          properties:
+                            sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
                 migration:
                   description: Pour `mettre_a_jour` — migration de base, précédée d'une sauvegarde, compatible avec la version antérieure.
                   type: object
@@ -400,6 +413,90 @@ paths:
       responses:
         '202': { $ref: '#/components/responses/TacheAcceptee' }
         '409': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /applications/archives:
+    post:
+      tags: [applications]
+      operationId: demanderDepotArchiveSite
+      description: >-
+        APP-03, APP-09, SEC-13 — dépôt de l'archive ZIP d'un site statique. Enregistre la demande de l'organisation
+        (empreinte SHA-256 et taille annoncées) et délivre une URL présignée de courte durée (au plus 15 minutes) vers la
+        QUARANTAINE ; type et taille sont signés. L'archive n'est jamais servie. Étapes suivantes : `verifier` (contrôle
+        de la taille, de la structure, des types et de l'antivirus), puis publication par `creerApplication` (nouveau site,
+        `source.archive.sha256`) ou `agirSurApplication` / `mettre_a_jour` (site existant). La réponse conservée pour
+        l'idempotence ne contient jamais l'URL : rejouée, la demande la re-signe pour le temps restant tant qu'elle est ouverte.
+        Une nouvelle demande pour la même empreinte renouvelle la demande (et lève un refus précédent).
+        Refus : 413 `ARCHIVE_TOO_LARGE` ; 403 `ORGANIZATION_SUSPENDED` ; 429 `ARCHIVE_DEPOSITS_LIMIT` (demandes ouvertes) ;
+        501 `STATIC_SERVING_NOT_DELIVERED` ou `STATIC_UPLOAD_NOT_DELIVERED` (service non configuré).
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [organisationId, sha256, taille]
+              properties:
+                organisationId: { $ref: '#/components/schemas/Uuid' }
+                sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+                taille: { type: integer, minimum: 1 }
+      responses:
+        '201':
+          description: Dépôt autorisé
+          headers: { Location: { $ref: '#/components/headers/Location' } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DepotArchiveSite' }
+        '403': { $ref: '#/components/responses/Probleme' }
+        '413': { $ref: '#/components/responses/Probleme' }
+        '429': { $ref: '#/components/responses/Probleme' }
+        '501': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /applications/archives/{archiveId}:
+    parameters:
+      - name: archiveId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    get:
+      tags: [applications]
+      operationId: lireDepotArchiveSite
+      description: État de la demande de dépôt et de son contrôle (sans URL).
+      responses:
+        '200':
+          description: Dépôt
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DepotArchiveSite' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /applications/archives/{archiveId}/actions/verifier:
+    parameters:
+      - name: archiveId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    post:
+      tags: [applications]
+      operationId: verifierDepotArchiveSite
+      description: >-
+        APP-03, SEC-13 — contrôle l'archive déposée en quarantaine : taille (jugée avant toute lecture), structure
+        (chemins sûrs, liens, bombes, empreinte), types, exécutables, antivirus (refus par défaut). Succès : état `VERIFIE`
+        et inventaire. Refus sur le fond : état `REFUSE`, archive retirée de la quarantaine, 422 `ARCHIVE_INVALID`,
+        `SITE_REFUSED` ou `ARCHIVE_INFECTED`, 413 `ARCHIVE_TOO_LARGE`, rejoué à l'identique. 422 `ARCHIVE_NOT_UPLOADED`
+        (pas encore déposée) ; 410 `ARCHIVE_UPLOAD_EXPIRED` (URL échue, rien déposé : redemander) ; 503
+        `ANTIVIRUS_UNAVAILABLE` (reprenable, aucun état modifié).
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      responses:
+        '200':
+          description: Archive contrôlée
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DepotArchiveSite' }
+        '410': { $ref: '#/components/responses/Probleme' }
+        '413': { $ref: '#/components/responses/Probleme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        '503': { $ref: '#/components/responses/Probleme' }
         default: { $ref: '#/components/responses/Probleme' }
   /applications/{applicationId}/media/uploads:
     parameters: [{ $ref: '#/components/parameters/ApplicationId' }]
@@ -2016,6 +2113,31 @@ components:
           required: [id]
           properties:
             id: { $ref: '#/components/schemas/Uuid' }
+    DepotArchiveSite:
+      type: object
+      required: [id, sha256, taille, etat, expireLe]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        taille: { type: integer, minimum: 1 }
+        etat:
+          description: '`EXPIRE` : URL échue sans contrôle (état dérivé).'
+          enum: [DEMANDE, VERIFIE, REFUSE, EXPIRE]
+        expireLe: { type: string, format: date-time }
+        verifieLe: { type: string, format: date-time }
+        url: { type: string, description: PUT unique vers la quarantaine (seulement tant que la demande est ouverte). }
+        refus:
+          type: object
+          required: [code]
+          properties:
+            code: { enum: [ARCHIVE_INVALID, ARCHIVE_TOO_LARGE, ARCHIVE_INFECTED, SITE_REFUSED] }
+        inventaire:
+          type: object
+          required: [sha256, fichiers, octets]
+          properties:
+            sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+            fichiers: { type: integer }
+            octets: { type: integer }
     Application:
       type: object
       required: [id, organisationId, nom, classe, etat, region]

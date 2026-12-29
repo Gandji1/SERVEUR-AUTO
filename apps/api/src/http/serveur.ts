@@ -117,6 +117,7 @@ import { creerControleurChangements } from './routes-changements.js';
 import { PLATEFORME as FLUX_PLATEFORME, RelaisTempsReel } from './temps-reel.js';
 import { validerCorps } from './validation.js';
 import { creerControleurDerogations } from './derogations-routes.js';
+import { creerControleurSitesStatiques } from './sites-statiques.js';
 import { entetesVersion } from './versions.js';
 
 /**
@@ -2426,6 +2427,17 @@ const ControleurDerogations = creerControleurDerogations({
   idempotentPlateforme,
 });
 
+/** APP-03 : dépôt de l'archive d'un site statique (fichier à part : sites-statiques.ts). */
+const ControleurSitesStatiques = creerControleurSitesStatiques({
+  CONFIG,
+  Exige,
+  contexteDe,
+  memeOrganisation,
+  idempotent,
+  envoyer,
+  identifiant,
+});
+
 /** EXP-05, EXP-06 : routes des changements (fichier à part : routes-changements.ts). */
 const ControleurChangements = creerControleurChangements({
   CONFIG,
@@ -2517,6 +2529,7 @@ const CONTROLEURS = [
   ControleurNoeuds,
   ControleurApplications,
   ControleurMedias,
+  ControleurSitesStatiques,
   ControleurSauvegardes,
   ControleurDerogations,
   ControleurChangements,

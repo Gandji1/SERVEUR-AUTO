@@ -21,6 +21,9 @@ type Env = Readonly<Record<string, string | undefined>>;
  *
  * Variables (aucune clé dans l'environnement : la clé S3 est dans un fichier monté depuis un Secret) :
  *  - SOUVERAIN_STATIQUE_S3 : URL de l'API S3 de Garage, côté plan de contrôle ;
+ *  - SOUVERAIN_STATIQUE_S3_PUBLIQUE : URL de l'API S3 telle que les CLIENTS la joignent (celle des URL présignées de
+ *    dépôt d'archive, `POST /applications/archives`) ; facultative, par défaut SOUVERAIN_STATIQUE_S3 (même règle que les
+ *    médias). Valeur de production : décision du MOA (non vérifiée : aucun point d'accès public n'est provisionné) ;
  *  - SOUVERAIN_STATIQUE_REGION : région S3 ;
  *  - SOUVERAIN_STATIQUE_QUARANTAINE : compartiment de quarantaine des archives (créé par l'exploitation) ;
  *  - SOUVERAIN_STATIQUE_CLE_QUARANTAINE : fichier JSON `{ "id": "GK…", "secret": "<64 hexadécimaux>" }` de sa clé ;
@@ -125,6 +128,10 @@ export function statiqueDeLEnvironnement(env: Env): StatiqueConfigure | undefine
   const posees = Object.keys(env).filter((k) => k.startsWith(PREFIXE_VARIABLES_STATIQUE) && (env[k] ?? '') !== '');
   if (posees.length === 0) return undefined;
   const s3 = urlHttp('SOUVERAIN_STATIQUE_S3', requise(env, 'SOUVERAIN_STATIQUE_S3'));
+  const publique =
+    env['SOUVERAIN_STATIQUE_S3_PUBLIQUE'] === undefined || env['SOUVERAIN_STATIQUE_S3_PUBLIQUE'] === ''
+      ? s3
+      : urlHttp('SOUVERAIN_STATIQUE_S3_PUBLIQUE', env['SOUVERAIN_STATIQUE_S3_PUBLIQUE']);
   const region = requise(env, 'SOUVERAIN_STATIQUE_REGION');
   const compartiment = requise(env, 'SOUVERAIN_STATIQUE_QUARANTAINE');
   if (!/^[a-z0-9][a-z0-9-]{2,62}$/.test(compartiment))
@@ -156,6 +163,8 @@ export function statiqueDeLEnvironnement(env: Env): StatiqueConfigure | undefine
       }),
       quarantaine,
       analyseur: new AnalyseurClamd({ hote: clamd[1], port: Number(clamd[2]) }),
+      // Dépôt d'archive par URL présignée : la clé de quarantaine n'a aucun droit sur les compartiments servis.
+      acces: { base: publique, region, compartimentQuarantaine: compartiment, cleQuarantaine: cle },
     },
     // APP-03 : l'archive est relue, par son empreinte, dans la quarantaine ; sa taille est jugée AVANT de la lire.
     archives: {

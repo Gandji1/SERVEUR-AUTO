@@ -245,6 +245,7 @@ export function urlEnvoiArchive(
   sha256: string,
   taille: number,
   limites = LIMITES_ARCHIVE_DEFAUT,
+  maintenant?: Date,
 ): string {
   if (!/^[0-9a-f]{64}$/.test(sha256)) throw new RangeError('empreinte SHA-256 attendue');
   if (!Number.isSafeInteger(taille) || taille <= 0 || taille > limites.tailleMax)
@@ -257,6 +258,7 @@ export function urlEnvoiArchive(
     region: a.region,
     acces: a.cleQuarantaine,
     ...(a.expireS ? { expireS: a.expireS } : {}),
+    ...(maintenant !== undefined ? { maintenant } : {}),
     entetes: { 'content-type': 'application/zip', 'content-length': String(taille) },
   });
 }
