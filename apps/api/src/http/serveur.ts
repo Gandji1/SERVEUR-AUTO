@@ -117,6 +117,7 @@ import { creerControleurChangements } from './routes-changements.js';
 import { PLATEFORME as FLUX_PLATEFORME, RelaisTempsReel } from './temps-reel.js';
 import { validerCorps } from './validation.js';
 import { creerControleurDerogations } from './derogations-routes.js';
+import { creerControleurDomaines } from './domaines.js';
 import { entetesVersion } from './versions.js';
 
 /**
@@ -180,6 +181,8 @@ export interface ConfigApi {
   readonly medias?: ConfigMedias;
   /** T3-03 : service de sauvegarde (BAK-01, BAK-02, BAK-04) ; absent : routes de sauvegarde en 503, rien n'est simulé. */
   readonly sauvegardes?: MoteurSauvegardes;
+  /** E-14 §2 : plages publiques du MOA (CIDR) où un A/AAAA de locataire peut pointer ; absentes, tout A/AAAA est refusé. */
+  readonly plagesPubliquesMoa?: readonly string[];
 }
 
 /**
@@ -2427,6 +2430,18 @@ const ControleurDerogations = creerControleurDerogations({
   idempotentPlateforme,
 });
 
+/** DNS-04 à DNS-09 : routes /domains (domaines.ts). */
+const ControleurDomaines = creerControleurDomaines({
+  CONFIG,
+  Plateforme,
+  Exige,
+  contexteDe,
+  identifiant,
+  envoyer,
+  idempotent,
+  idempotentPlateforme,
+});
+
 /** EXP-05, EXP-06 : routes des changements (fichier à part : routes-changements.ts). */
 const ControleurChangements = creerControleurChangements({
   CONFIG,
@@ -2520,6 +2535,7 @@ const CONTROLEURS = [
   ControleurMedias,
   ControleurSauvegardes,
   ControleurDerogations,
+  ControleurDomaines,
   ControleurChangements,
   ControleurMesuresMontantes,
   ControleurRemediations,

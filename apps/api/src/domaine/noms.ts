@@ -1,4 +1,5 @@
 import { BlockList, isIP } from 'node:net';
+import type pg from 'pg';
 import { adresseAdmise, type PolitiqueSortie } from '../http/sortie.js';
 import type { Client } from '../donnees/base.js';
 import { ErreurMetier } from './erreurs.js';
@@ -188,7 +189,7 @@ export interface SignalHameconnage {
   readonly cibles: readonly string[];
 }
 
-async function listerNotoires(c: Client): Promise<string[]> {
+export async function listerNotoires(c: Client | pg.Pool): Promise<string[]> {
   return (await c.query<{ nom: string }>('SELECT nom FROM noms_notoires ORDER BY nom')).rows.map((l) => l.nom);
 }
 
