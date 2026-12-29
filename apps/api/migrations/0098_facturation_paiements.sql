@@ -70,6 +70,9 @@ CREATE TABLE relances (
   organisation_id uuid NOT NULL REFERENCES organisations (id),
   etape text NOT NULL CHECK (etape IN ('rappel', 'preavis', 'limitation', 'suspension')),
   due_le timestamptz NOT NULL,
+  -- Instant de l'évaluation (horloge du plan de contrôle) : une étape n'est franchie qu'après l'intervalle prévu depuis
+  -- l'étape précédente RÉELLEMENT enregistrée, jamais d'un coup après une longue interruption.
+  evalue_le timestamptz NOT NULL,
   effet text NOT NULL CHECK (effet IN ('enregistree', 'suspension_appliquee', 'suspension_deja_en_cours', 'limitation_non_disponible')),
   cree_le timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT relances_unicite UNIQUE (facture_id, etape)
