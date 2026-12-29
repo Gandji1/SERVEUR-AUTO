@@ -106,7 +106,11 @@ export const verrouFacture = (c: Client, factureId: string): Promise<unknown> =>
  * Transaction en LECTURE VALIDÉE (et non sérialisable) : l'attribution du numéro attend le verrou de la série puis relit
  * la valeur validée, sans conflit de sérialisation ; reprise bornée sur interblocage. Le numéro est dans la transaction.
  */
-export async function transactionCommise<T>(pool: pg.Pool, travail: (c: Client) => Promise<T>, tentatives = 5): Promise<T> {
+export async function transactionCommise<T>(
+  pool: pg.Pool,
+  travail: (c: Client) => Promise<T>,
+  tentatives = 5,
+): Promise<T> {
   for (let essai = 1; ; essai++) {
     const c = await pool.connect();
     let rompue = false;
@@ -261,7 +265,13 @@ export async function lireFacture(
   const paye = vPaiements.filter((p) => p.annulation === null).reduce((s, p) => s + p.montant, 0);
   const solde = totalTtc - credite - paye;
   const statut: StatutFacture =
-    totalTtc - credite <= 0 && totalTtc > 0 ? 'creditee' : solde === 0 ? 'payee' : paye > 0 ? 'partiellement_payee' : 'impayee';
+    totalTtc - credite <= 0 && totalTtc > 0
+      ? 'creditee'
+      : solde === 0
+        ? 'payee'
+        : paye > 0
+          ? 'partiellement_payee'
+          : 'impayee';
   return {
     id: l.id,
     organisationId: l.organisation_id,
@@ -390,7 +400,11 @@ export async function emettreFacture(
 
     const params = await parametresEnVigueur(c, maintenant);
     if (params === null)
-      throw new ErreurMetier('BILLING_NOT_CONFIGURED', 409, 'paramètres de facturation non publiés (devise, taxes, échéances)');
+      throw new ErreurMetier(
+        'BILLING_NOT_CONFIGURED',
+        409,
+        'paramètres de facturation non publiés (devise, taxes, échéances)',
+      );
     const serie = await serieLocale(c, 'facture');
     if (serie === null)
       throw new ErreurMetier(
@@ -399,7 +413,8 @@ export async function emettreFacture(
         'aucune série de numérotation des factures pour la région locale : facturation suspendue (E-35)',
       );
     const releve = await releveConsommation(c as unknown as pg.Pool, organisationId, debut, fin);
-    if (releve.length === 0) throw new ErreurMetier('BILLING_NO_USAGE', 409, 'aucune mesure sur ce mois pour ce locataire');
+    if (releve.length === 0)
+      throw new ErreurMetier('BILLING_NO_USAGE', 409, 'aucune mesure sur ce mois pour ce locataire');
 
     // Classe de chaque application mesurée (la plus récente de ce nom créée avant la fin du mois), puis plan en vigueur.
     const noms = [...new Set(releve.map((l) => l.application))];
@@ -421,7 +436,8 @@ export async function emettreFacture(
         const plan = await planEnVigueur(c, classe, debut);
         if (plan !== null) plans.set(classe, plan);
       }
-      if (!plans.has(classe)) impossibles.push({ application: nom, raison: `aucun plan tarifaire « ${classe} » en vigueur` });
+      if (!plans.has(classe))
+        impossibles.push({ application: nom, raison: `aucun plan tarifaire « ${classe} » en vigueur` });
     }
     if (impossibles.length > 0)
       throw new ErreurMetier(
@@ -504,7 +520,19 @@ export async function emettreFacture(
       await c.query(
         `INSERT INTO factures_lignes (facture_id, rang, application, classe, ressource, plan_version, unite, mesure, prix_micro, montant_ht, libelle)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-        [facture.id, ++rang, g.application, g.classe, g.ressource, g.planVersion, g.unite, g.mesure, g.prixMicro, g.montantHt, g.libelle],
+        [
+          facture.id,
+          ++rang,
+          g.application,
+          g.classe,
+          g.ressource,
+          g.planVersion,
+          g.unite,
+          g.mesure,
+          g.prixMicro,
+          g.montantHt,
+          g.libelle,
+        ],
       );
     await auditer(c, {
       auteur: x.auteur,
@@ -539,7 +567,11 @@ export async function emettreFacturesDuMois(
     'SELECT DISTINCT organisation_id FROM mesures_consommation WHERE periode_fin > $1 AND periode_fin <= $2 ORDER BY 1',
     [debut, fin],
   );
-  const bilan = { emises: [] as string[], dejaEmises: [] as string[], refusees: [] as { organisationId: string; code: string }[] };
+  const bilan = {
+    emises: [] as string[],
+    dejaEmises: [] as string[],
+    refusees: [] as { organisationId: string; code: string }[],
+  };
   for (const { organisation_id } of orgs.rows)
     try {
       const r = await emettreFacture(pool, x, organisation_id, mois, o);
@@ -562,7 +594,9 @@ export type DemandeAvoir =
 
 export function validerAvoir(corps: unknown): DemandeAvoir {
   const e = (chemin: string, message: string): ErreurMetier =>
-    new ErreurMetier('VALIDATION_FAILED', 400, 'corps de requête invalide', [{ chemin, code: 'INVALID_VALUE', message }]);
+    new ErreurMetier('VALIDATION_FAILED', 400, 'corps de requête invalide', [
+      { chemin, code: 'INVALID_VALUE', message },
+    ]);
   if (typeof corps !== 'object' || corps === null) throw e('/', 'objet attendu');
   const o = corps as Record<string, unknown>;
   for (const k of Object.keys(o)) if (!['motif', 'total', 'lignes'].includes(k)) throw e(`/${k}`, 'champ inconnu');
@@ -578,8 +612,10 @@ export function validerAvoir(corps: unknown): DemandeAvoir {
       const g = (typeof l === 'object' && l !== null ? l : {}) as Record<string, unknown>;
       const libelle = g['libelle'];
       const m = g['montantHt'];
-      if (typeof libelle !== 'string' || libelle.length < 1 || libelle.length > 300) throw e(`/lignes/${String(i)}/libelle`, 'texte');
-      if (typeof m !== 'number' || !Number.isSafeInteger(m) || m < 1) throw e(`/lignes/${String(i)}/montantHt`, 'entier ≥ 1');
+      if (typeof libelle !== 'string' || libelle.length < 1 || libelle.length > 300)
+        throw e(`/lignes/${String(i)}/libelle`, 'texte');
+      if (typeof m !== 'number' || !Number.isSafeInteger(m) || m < 1)
+        throw e(`/lignes/${String(i)}/montantHt`, 'entier ≥ 1');
       return { libelle, montantHt: m };
     }),
   };
@@ -602,7 +638,11 @@ export async function emettreAvoir(
   if (f === null) throw new ErreurMetier('INVOICE_NOT_FOUND', 404, 'facture introuvable');
   const serie = await serieLocale(c, 'avoir');
   if (serie === null)
-    throw new ErreurMetier('BILLING_SERIES_MISSING', 409, 'aucune série de numérotation des avoirs pour la région locale');
+    throw new ErreurMetier(
+      'BILLING_SERIES_MISSING',
+      409,
+      'aucune série de numérotation des avoirs pour la région locale',
+    );
   let lignes: { libelle: string; montantHt: number }[];
   let taxes: TaxeCalculee[];
   if ('total' in d) {
@@ -625,12 +665,25 @@ export async function emettreAvoir(
   }
   const totalHt = lignes.reduce((s, l) => s + l.montantHt, 0);
   const totalTaxes = taxes.reduce((s, t) => s + t.montant, 0);
-  if (totalHt > f.totalHt - f.avoirs.reduce((s, a) => s + a.totalHt, 0) || totalHt + totalTaxes > f.totalTtc - f.credite)
+  if (
+    totalHt > f.totalHt - f.avoirs.reduce((s, a) => s + a.totalHt, 0) ||
+    totalHt + totalTaxes > f.totalTtc - f.credite
+  )
     throw new ErreurMetier('CREDIT_EXCEEDS_INVOICE', 409, 'les avoirs dépasseraient la facture');
   const a = await c.query<{ id: string; numero_texte: string; emis_le: Date }>(
     `INSERT INTO avoirs (facture_id, organisation_id, serie, motif, taxes, total_ht, total_taxes, total_ttc, emis_par)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id, numero_texte, emis_le`,
-    [factureId, f.organisationId, serie, d.motif, JSON.stringify(taxes), totalHt, totalTaxes, totalHt + totalTaxes, x.auteur],
+    [
+      factureId,
+      f.organisationId,
+      serie,
+      d.motif,
+      JSON.stringify(taxes),
+      totalHt,
+      totalTaxes,
+      totalHt + totalTaxes,
+      x.auteur,
+    ],
   );
   const av = a.rows[0];
   if (av === undefined) throw new Error('avoir non inséré');

@@ -120,6 +120,7 @@ import { creerControleurDerogations } from './derogations-routes.js';
 import { creerControleurSitesStatiques } from './sites-statiques.js';
 import { creerControleurAcces } from './acces.js';
 import { creerControleurDomaines } from './domaines.js';
+import { creerControleurFacturation } from './facturation.js';
 import { entetesVersion } from './versions.js';
 
 /**
@@ -2550,6 +2551,17 @@ const CONTROLEURS = [
   ControleurSauvegardes,
   ControleurDerogations,
   ControleurDomaines,
+  // FIN-01 à FIN-06 : facturation et modèle de coûts (facturation.ts).
+  creerControleurFacturation({
+    CONFIG,
+    Plateforme,
+    Exige,
+    contexteDe,
+    contextePlateforme,
+    identifiant,
+    envoyer,
+    idempotentPlateforme,
+  }),
   ControleurChangements,
   ControleurMesuresMontantes,
   ControleurRemediations,

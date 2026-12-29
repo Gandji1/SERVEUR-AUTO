@@ -31,9 +31,7 @@ export interface Parametres {
 export type NouveauxParametres = Omit<Parametres, 'version' | 'effetLe'> & { readonly effetLe?: Date };
 
 const invalide = (chemin: string, message: string): ErreurMetier =>
-  new ErreurMetier('VALIDATION_FAILED', 400, 'corps de requête invalide', [
-    { chemin, code: 'INVALID_VALUE', message },
-  ]);
+  new ErreurMetier('VALIDATION_FAILED', 400, 'corps de requête invalide', [{ chemin, code: 'INVALID_VALUE', message }]);
 const entier = (v: unknown, chemin: string, min: number, max: number): number => {
   if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max)
     throw invalide(chemin, `entier entre ${String(min)} et ${String(max)}`);
@@ -145,7 +143,9 @@ export async function parametresEnVigueur(
 }
 
 export async function listerParametres(c: Client | pg.Pool): Promise<Parametres[]> {
-  const r = await c.query<LigneParametres>(`SELECT ${COLONNES_PARAMETRES} FROM parametres_facturation ORDER BY version DESC`);
+  const r = await c.query<LigneParametres>(
+    `SELECT ${COLONNES_PARAMETRES} FROM parametres_facturation ORDER BY version DESC`,
+  );
   return r.rows.map(enParametres);
 }
 
@@ -349,7 +349,8 @@ export function validerSerie(corps: unknown): Omit<Serie, 'dernier'> {
   for (const k of Object.keys(o))
     if (!['code', 'type', 'region', 'prefixe', 'largeur'].includes(k)) throw invalide(`/${k}`, 'champ inconnu');
   const { code, type, region, prefixe } = o;
-  if (typeof code !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(code)) throw invalide('/code', 'identifiant de série');
+  if (typeof code !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(code))
+    throw invalide('/code', 'identifiant de série');
   if (type !== 'facture' && type !== 'avoir') throw invalide('/type', 'facture ou avoir');
   if (typeof region !== 'string' || !/^[a-z0-9-]{1,63}$/.test(region)) throw invalide('/region', 'région');
   if (typeof prefixe !== 'string' || !/^[A-Z0-9][A-Z0-9-]{0,23}$/.test(prefixe)) throw invalide('/prefixe', 'préfixe');
@@ -358,18 +359,18 @@ export function validerSerie(corps: unknown): Omit<Serie, 'dernier'> {
 
 export async function creerSerie(c: Client, x: Contexte, s: Omit<Serie, 'dernier'>): Promise<Serie> {
   await c
-    .query('INSERT INTO series_numerotation (code, type, region, prefixe, largeur, cree_par) VALUES ($1, $2, $3, $4, $5, $6)', [
-      s.code,
-      s.type,
-      s.region,
-      s.prefixe,
-      s.largeur,
-      x.auteur,
-    ])
+    .query(
+      'INSERT INTO series_numerotation (code, type, region, prefixe, largeur, cree_par) VALUES ($1, $2, $3, $4, $5, $6)',
+      [s.code, s.type, s.region, s.prefixe, s.largeur, x.auteur],
+    )
     .catch((e: unknown) => {
       const k = (e as { constraint?: string }).constraint ?? '';
       if (k === 'series_numerotation_pkey' || k === 'series_numerotation_unicite')
-        throw new ErreurMetier('BILLING_SERIES_EXISTS', 409, 'une série de ce code, ou de ce type pour cette région, existe');
+        throw new ErreurMetier(
+          'BILLING_SERIES_EXISTS',
+          409,
+          'une série de ce code, ou de ce type pour cette région, existe',
+        );
       throw e;
     });
   await auditer(c, {
@@ -419,7 +420,9 @@ export async function verifierSerie(c: Client | pg.Pool, code: string): Promise<
   const ligne = s.rows[0];
   if (ligne === undefined) throw new ErreurMetier('BILLING_SERIES_NOT_FOUND', 404, 'série introuvable');
   const table = ligne.type === 'facture' ? 'factures' : 'avoirs';
-  const r = await c.query<{ numero: string }>(`SELECT numero::text FROM ${table} WHERE serie = $1 ORDER BY numero`, [code]);
+  const r = await c.query<{ numero: string }>(`SELECT numero::text FROM ${table} WHERE serie = $1 ORDER BY numero`, [
+    code,
+  ]);
   const numeros = r.rows.map((l) => Number(l.numero));
   const dernier = Number(ligne.dernier);
   const vus = new Set<number>();

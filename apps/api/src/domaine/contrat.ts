@@ -104,7 +104,9 @@ export function rendreContrat(gabarit: string, valeurs: Readonly<Record<string, 
     );
   for (const [k, v] of Object.entries(valeurs))
     if (v.length > 2000 || v.includes('{{'))
-      throw new ErreurMetier('CONTRACT_FIELDS_INVALID', 409, 'valeur de champ invalide', [{ chemin: k, code: 'INVALID' }]);
+      throw new ErreurMetier('CONTRACT_FIELDS_INVALID', 409, 'valeur de champ invalide', [
+        { chemin: k, code: 'INVALID' },
+      ]);
   return gabarit.replace(MOTIF, (_m, nom: string) =>
     nom === 'ENGAGEMENTS_DE_SERVICE' ? tableauEngagements() : (valeurs[nom] ?? ''),
   );

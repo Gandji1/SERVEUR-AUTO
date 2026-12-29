@@ -53,23 +53,35 @@ const MOIS = /^\d{4}-(0[1-9]|1[0-2])$/;
 export function validerModele(corps: unknown): NouveauModele {
   if (typeof corps !== 'object' || corps === null) throw invalide('/', 'objet attendu');
   const o = corps as Record<string, unknown>;
-  for (const k of Object.keys(o)) if (!['effetMois', 'devise', 'libelle', 'lignes'].includes(k)) throw invalide(`/${k}`, 'champ inconnu');
+  for (const k of Object.keys(o))
+    if (!['effetMois', 'devise', 'libelle', 'lignes'].includes(k)) throw invalide(`/${k}`, 'champ inconnu');
   if (typeof o['effetMois'] !== 'string' || !MOIS.test(o['effetMois'])) throw invalide('/effetMois', 'AAAA-MM');
   if (typeof o['devise'] !== 'string' || !/^[A-Z]{3}$/.test(o['devise'])) throw invalide('/devise', 'code à 3 lettres');
-  if (typeof o['libelle'] !== 'string' || o['libelle'].length < 1 || o['libelle'].length > 200) throw invalide('/libelle', 'texte');
-  if (!Array.isArray(o['lignes']) || o['lignes'].length < 1 || o['lignes'].length > 100) throw invalide('/lignes', '1 à 100 lignes');
+  if (typeof o['libelle'] !== 'string' || o['libelle'].length < 1 || o['libelle'].length > 200)
+    throw invalide('/libelle', 'texte');
+  if (!Array.isArray(o['lignes']) || o['lignes'].length < 1 || o['lignes'].length > 100)
+    throw invalide('/lignes', '1 à 100 lignes');
   const lignes = o['lignes'].map((l: unknown, i): LigneModele => {
     const g = (typeof l === 'object' && l !== null ? l : {}) as Record<string, unknown>;
     const chemin = `/lignes/${String(i)}`;
     for (const k of Object.keys(g))
-      if (!['categorie', 'libelle', 'montantMensuel', 'nature', 'cleRepartition'].includes(k)) throw invalide(`${chemin}/${k}`, 'champ inconnu');
+      if (!['categorie', 'libelle', 'montantMensuel', 'nature', 'cleRepartition'].includes(k))
+        throw invalide(`${chemin}/${k}`, 'champ inconnu');
     if (typeof g['categorie'] !== 'string' || !(CATEGORIES as readonly string[]).includes(g['categorie']))
       throw invalide(`${chemin}/categorie`, CATEGORIES.join(', '));
-    if (typeof g['libelle'] !== 'string' || g['libelle'].length < 1 || g['libelle'].length > 200) throw invalide(`${chemin}/libelle`, 'texte');
-    if (typeof g['montantMensuel'] !== 'number' || !Number.isSafeInteger(g['montantMensuel']) || g['montantMensuel'] < 0)
+    if (typeof g['libelle'] !== 'string' || g['libelle'].length < 1 || g['libelle'].length > 200)
+      throw invalide(`${chemin}/libelle`, 'texte');
+    if (
+      typeof g['montantMensuel'] !== 'number' ||
+      !Number.isSafeInteger(g['montantMensuel']) ||
+      g['montantMensuel'] < 0
+    )
       throw invalide(`${chemin}/montantMensuel`, 'entier ≥ 0 (plus petite unité de la devise)');
     if (g['nature'] !== 'fixe' && g['nature'] !== 'variable') throw invalide(`${chemin}/nature`, 'fixe ou variable');
-    if (typeof g['cleRepartition'] !== 'string' || !(CLES_REPARTITION as readonly string[]).includes(g['cleRepartition']))
+    if (
+      typeof g['cleRepartition'] !== 'string' ||
+      !(CLES_REPARTITION as readonly string[]).includes(g['cleRepartition'])
+    )
       throw invalide(`${chemin}/cleRepartition`, CLES_REPARTITION.join(', '));
     return {
       categorie: g['categorie'] as Categorie,
@@ -125,7 +137,13 @@ interface LigneModeleBrute {
   effet: string;
   devise: string;
   libelle: string;
-  lignes: { categorie: Categorie; libelle: string; montant_mensuel: string; nature: 'fixe' | 'variable'; cle_repartition: CleRepartition }[];
+  lignes: {
+    categorie: Categorie;
+    libelle: string;
+    montant_mensuel: string;
+    nature: 'fixe' | 'variable';
+    cle_repartition: CleRepartition;
+  }[];
 }
 const enModele = (l: LigneModeleBrute): ModeleCouts => ({
   version: l.version,
@@ -146,7 +164,10 @@ const REQUETE_MODELE = `SELECT m.version, to_char(m.effet_mois, 'YYYY-MM') AS ef
   FROM modeles_couts m`;
 
 export async function modeleEnVigueur(c: Client | pg.Pool, mois: string): Promise<ModeleCouts | null> {
-  const r = await c.query<LigneModeleBrute>(`${REQUETE_MODELE} WHERE m.effet_mois <= $1 ORDER BY m.version DESC LIMIT 1`, [premierDuMois(mois)]);
+  const r = await c.query<LigneModeleBrute>(
+    `${REQUETE_MODELE} WHERE m.effet_mois <= $1 ORDER BY m.version DESC LIMIT 1`,
+    [premierDuMois(mois)],
+  );
   const l = r.rows[0];
   return l === undefined ? null : enModele(l);
 }
@@ -167,13 +188,23 @@ export interface NouveauCoutReel {
 export function validerCoutReel(corps: unknown): NouveauCoutReel {
   if (typeof corps !== 'object' || corps === null) throw invalide('/', 'objet attendu');
   const o = corps as Record<string, unknown>;
-  for (const k of Object.keys(o)) if (!['mois', 'categorie', 'montant', 'devise', 'source'].includes(k)) throw invalide(`/${k}`, 'champ inconnu');
+  for (const k of Object.keys(o))
+    if (!['mois', 'categorie', 'montant', 'devise', 'source'].includes(k)) throw invalide(`/${k}`, 'champ inconnu');
   if (typeof o['mois'] !== 'string' || !MOIS.test(o['mois'])) throw invalide('/mois', 'AAAA-MM');
-  if (typeof o['categorie'] !== 'string' || !(CATEGORIES as readonly string[]).includes(o['categorie'])) throw invalide('/categorie', CATEGORIES.join(', '));
-  if (typeof o['montant'] !== 'number' || !Number.isSafeInteger(o['montant']) || o['montant'] === 0) throw invalide('/montant', 'entier non nul');
+  if (typeof o['categorie'] !== 'string' || !(CATEGORIES as readonly string[]).includes(o['categorie']))
+    throw invalide('/categorie', CATEGORIES.join(', '));
+  if (typeof o['montant'] !== 'number' || !Number.isSafeInteger(o['montant']) || o['montant'] === 0)
+    throw invalide('/montant', 'entier non nul');
   if (typeof o['devise'] !== 'string' || !/^[A-Z]{3}$/.test(o['devise'])) throw invalide('/devise', 'code à 3 lettres');
-  if (typeof o['source'] !== 'string' || o['source'].length < 1 || o['source'].length > 200) throw invalide('/source', 'référence de la pièce justificative');
-  return { mois: o['mois'], categorie: o['categorie'] as Categorie, montant: o['montant'], devise: o['devise'], source: o['source'] };
+  if (typeof o['source'] !== 'string' || o['source'].length < 1 || o['source'].length > 200)
+    throw invalide('/source', 'référence de la pièce justificative');
+  return {
+    mois: o['mois'],
+    categorie: o['categorie'] as Categorie,
+    montant: o['montant'],
+    devise: o['devise'],
+    source: o['source'],
+  };
 }
 export async function saisirCoutReel(c: Client, x: Contexte, k: NouveauCoutReel): Promise<{ id: string }> {
   const r = await c
@@ -183,7 +214,11 @@ export async function saisirCoutReel(c: Client, x: Contexte, k: NouveauCoutReel)
     )
     .catch((e: unknown) => {
       if ((e as { constraint?: string }).constraint === 'couts_reels_unicite')
-        throw new ErreurMetier('ACTUAL_COST_DUPLICATE', 409, 'cette pièce est déjà saisie pour ce mois et cette catégorie');
+        throw new ErreurMetier(
+          'ACTUAL_COST_DUPLICATE',
+          409,
+          'cette pièce est déjà saisie pour ce mois et cette catégorie',
+        );
       throw e;
     });
   const id = r.rows[0]?.id ?? '';
@@ -257,7 +292,11 @@ export async function rapportRentabilite(pool: pg.Pool, mois: string): Promise<R
   if (params === null) throw new ErreurMetier('BILLING_NOT_CONFIGURED', 409, 'paramètres de facturation non publiés');
   const { devise, decimales } = params;
   if (modele.devise !== devise)
-    throw new ErreurMetier('COST_MODEL_CURRENCY_MISMATCH', 409, 'la devise du modèle diffère de celle de la facturation');
+    throw new ErreurMetier(
+      'COST_MODEL_CURRENCY_MISMATCH',
+      409,
+      'la devise du modèle diffère de celle de la facturation',
+    );
 
   // Recette nette par locataire facturé : factures du mois moins leurs avoirs (hors taxes).
   const rev = await pool.query<{ organisation_id: string; identifiant: string; ht: string }>(
@@ -275,7 +314,9 @@ export async function rapportRentabilite(pool: pg.Pool, mois: string): Promise<R
     [debut],
   );
   const poidsDe = (org: string, cle: CleRepartition): bigint =>
-    cle === 'egale' ? 1n : BigInt(usage.rows.find((u) => u.organisation_id === org && u.grandeur === cle)?.poids ?? '0');
+    cle === 'egale'
+      ? 1n
+      : BigInt(usage.rows.find((u) => u.organisation_id === org && u.grandeur === cle)?.poids ?? '0');
 
   const couts = new Map<string, bigint>(locataires.map((l) => [l.organisation_id, 0n]));
   let nonReparti = 0n;
@@ -297,13 +338,20 @@ export async function rapportRentabilite(pool: pg.Pool, mois: string): Promise<R
   }
   const parLocataire: CoutLocataire[] = locataires.map((t) => {
     const cout = couts.get(t.organisation_id) ?? 0n;
-    return { organisationId: t.organisation_id, identifiant: t.identifiant, revenuHt: Number(t.ht), cout: Number(cout), marge: Number(BigInt(t.ht) - cout) };
+    return {
+      organisationId: t.organisation_id,
+      identifiant: t.identifiant,
+      revenuHt: Number(t.ht),
+      cout: Number(cout),
+      marge: Number(BigInt(t.ht) - cout),
+    };
   });
   const revenu = locataires.reduce((s, t) => s + BigInt(t.ht), 0n);
   const n = BigInt(locataires.length);
   // Marge unitaire moyenne = (R − V) / n ; seuil = F / marge unitaire = ceil(F × n / (R − V)).
   const margeTotaleVariable = revenu - variables;
-  const seuil = n === 0n || margeTotaleVariable <= 0n ? null : Number((fixes * n + margeTotaleVariable - 1n) / margeTotaleVariable);
+  const seuil =
+    n === 0n || margeTotaleVariable <= 0n ? null : Number((fixes * n + margeTotaleVariable - 1n) / margeTotaleVariable);
 
   const reel = await pool.query<{ categorie: Categorie; total: string }>(
     'SELECT categorie, sum(montant)::text AS total FROM couts_reels WHERE mois = $1 GROUP BY categorie',
@@ -312,7 +360,12 @@ export async function rapportRentabilite(pool: pg.Pool, mois: string): Promise<R
   const parCategorie: EcartCategorie[] = CATEGORIES.map((categorie) => {
     const m = modele.lignes.filter((l) => l.categorie === categorie).reduce((s, l) => s + l.montantMensuel, 0);
     const r = reel.rows.find((x) => x.categorie === categorie);
-    return { categorie, modele: m, reel: r === undefined ? null : Number(r.total), ecart: r === undefined ? null : Number(r.total) - m };
+    return {
+      categorie,
+      modele: m,
+      reel: r === undefined ? null : Number(r.total),
+      ecart: r === undefined ? null : Number(r.total) - m,
+    };
   });
   const coutsModele = fixes + variables;
   return {
@@ -338,8 +391,20 @@ export function rapportEnCsv(r: RapportRentabilite): string {
   const f = (v: number): string => formaterMontant(v, r.decimales);
   const l = [
     'section,cle,revenu_ht,cout_modele,marge_ou_ecart,cout_reel,devise',
-    ...r.parLocataire.map((t) => ['locataire', cellule(t.identifiant), f(t.revenuHt), f(t.cout), f(t.marge), '', r.devise].join(',')),
-    ...r.parCategorie.map((c) => ['categorie', c.categorie, '', f(c.modele), c.ecart === null ? '' : f(c.ecart), c.reel === null ? 'non_saisi' : f(c.reel), r.devise].join(',')),
+    ...r.parLocataire.map((t) =>
+      ['locataire', cellule(t.identifiant), f(t.revenuHt), f(t.cout), f(t.marge), '', r.devise].join(','),
+    ),
+    ...r.parCategorie.map((c) =>
+      [
+        'categorie',
+        c.categorie,
+        '',
+        f(c.modele),
+        c.ecart === null ? '' : f(c.ecart),
+        c.reel === null ? 'non_saisi' : f(c.reel),
+        r.devise,
+      ].join(','),
+    ),
     ['total', r.mois, f(r.revenuHt), f(r.coutsModele), f(r.marge), '', r.devise].join(','),
   ];
   return `${l.join('\r\n')}\r\n`;

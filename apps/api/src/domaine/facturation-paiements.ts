@@ -48,10 +48,13 @@ export interface NouveauPaiement {
 
 export function validerPaiement(corps: unknown): NouveauPaiement {
   const e = (chemin: string, message: string): ErreurMetier =>
-    new ErreurMetier('VALIDATION_FAILED', 400, 'corps de requête invalide', [{ chemin, code: 'INVALID_VALUE', message }]);
+    new ErreurMetier('VALIDATION_FAILED', 400, 'corps de requête invalide', [
+      { chemin, code: 'INVALID_VALUE', message },
+    ]);
   if (typeof corps !== 'object' || corps === null) throw e('/', 'objet attendu');
   const o = corps as Record<string, unknown>;
-  for (const k of Object.keys(o)) if (!['montant', 'mode', 'reference', 'recuLe'].includes(k)) throw e(`/${k}`, 'champ inconnu');
+  for (const k of Object.keys(o))
+    if (!['montant', 'mode', 'reference', 'recuLe'].includes(k)) throw e(`/${k}`, 'champ inconnu');
   if (typeof o['montant'] !== 'number' || !Number.isSafeInteger(o['montant']) || o['montant'] < 1)
     throw e('/montant', 'entier ≥ 1 (plus petite unité de la devise)');
   if (typeof o['mode'] !== 'string' || !(MODES_PAIEMENT as readonly string[]).includes(o['mode']))
@@ -59,7 +62,11 @@ export function validerPaiement(corps: unknown): NouveauPaiement {
   if (typeof o['reference'] !== 'string' || o['reference'].length < 1 || o['reference'].length > 120)
     throw e('/reference', 'texte de 1 à 120');
   const d = o['recuLe'];
-  if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d) || new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) !== d)
+  if (
+    typeof d !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(d) ||
+    new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) !== d
+  )
     throw e('/recuLe', 'date AAAA-MM-JJ');
   return { montant: o['montant'], mode: o['mode'] as ModePaiement, reference: o['reference'], recuLe: d };
 }
@@ -75,7 +82,11 @@ export async function enregistrerPaiement(
   const f = await lireFacture(c, factureId, organisationId);
   if (f === null) throw new ErreurMetier('INVOICE_NOT_FOUND', 404, 'facture introuvable');
   if (p.montant > f.solde)
-    throw new ErreurMetier('PAYMENT_EXCEEDS_BALANCE', 409, `le paiement dépasse le solde de la facture (${String(f.solde)})`);
+    throw new ErreurMetier(
+      'PAYMENT_EXCEEDS_BALANCE',
+      409,
+      `le paiement dépasse le solde de la facture (${String(f.solde)})`,
+    );
   const r = await c
     .query<{ id: string }>(
       `INSERT INTO paiements (facture_id, organisation_id, montant, mode, reference, recu_le, enregistre_par)
@@ -84,7 +95,11 @@ export async function enregistrerPaiement(
     )
     .catch((err: unknown) => {
       if ((err as { constraint?: string }).constraint === 'paiements_reference_unique')
-        throw new ErreurMetier('PAYMENT_DUPLICATE', 409, 'ce paiement (mode et référence) est déjà enregistré pour cette facture');
+        throw new ErreurMetier(
+          'PAYMENT_DUPLICATE',
+          409,
+          'ce paiement (mode et référence) est déjà enregistré pour cette facture',
+        );
       throw err;
     });
   const id = r.rows[0]?.id ?? '';
@@ -141,7 +156,8 @@ export async function annulerPaiement(
 
 export const ETAPES = ['rappel', 'preavis', 'limitation', 'suspension'] as const;
 export type Etape = (typeof ETAPES)[number];
-export type EffetRelance = 'enregistree' | 'suspension_appliquee' | 'suspension_deja_en_cours' | 'limitation_non_disponible';
+export type EffetRelance =
+  'enregistree' | 'suspension_appliquee' | 'suspension_deja_en_cours' | 'limitation_non_disponible';
 
 export interface Relance {
   readonly id: string;
@@ -156,8 +172,15 @@ export interface Relance {
 const JOUR_MS = 86_400_000;
 
 /** Suspension d'un locataire pour impayé : celle d'ADM-08 (non destructive), dans la transaction de la relance. */
-async function suspendrePourImpaye(c: Client, x: Contexte, organisationId: string, facture: string): Promise<EffetRelance> {
-  const o = await c.query<{ etat: string }>('SELECT etat FROM organisations WHERE id = $1 FOR UPDATE', [organisationId]);
+async function suspendrePourImpaye(
+  c: Client,
+  x: Contexte,
+  organisationId: string,
+  facture: string,
+): Promise<EffetRelance> {
+  const o = await c.query<{ etat: string }>('SELECT etat FROM organisations WHERE id = $1 FOR UPDATE', [
+    organisationId,
+  ]);
   if (o.rows[0]?.etat !== 'ACTIVE') return 'suspension_deja_en_cours';
   await changerEtatOrganisation(c, x, organisationId, 'SUSPENDUE');
   await suspendreApplications(c, x, organisationId, `impayé : facture ${facture}`);
@@ -196,7 +219,10 @@ export async function executerRelances(
       await verrouFacture(c, id);
       const f = await lireFacture(c, id);
       if (f === null || f.solde <= 0) return [];
-      const deja = await c.query<{ etape: Etape; evalue_le: Date }>('SELECT etape, evalue_le FROM relances WHERE facture_id = $1', [id]);
+      const deja = await c.query<{ etape: Etape; evalue_le: Date }>(
+        'SELECT etape, evalue_le FROM relances WHERE facture_id = $1',
+        [id],
+      );
       const evaluee = new Map(deja.rows.map((r) => [r.etape, r.evalue_le]));
       const sorties: Relance[] = [];
       let precedente: Etape | null = null;
