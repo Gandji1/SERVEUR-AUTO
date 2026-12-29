@@ -251,7 +251,16 @@ PY
   local construits="" absents=()
   if [ -f "$paquets/souverain-agent_${ver}_amd64.deb" ]; then cp "$paquets/souverain-agent_${ver}_amd64.deb" "$D/paquets-essai/"; construits="$construits deb"; else absents+=("deb : dpkg-deb absent du poste de construction"); fi
   if [ -f "$paquets/x86_64/souverain-agent-$ver-1.x86_64.rpm" ]; then mkdir -p "$D/paquets-essai/x86_64"; cp "$paquets/x86_64/souverain-agent-$ver-1.x86_64.rpm" "$D/paquets-essai/x86_64/"; construits="$construits rpm"; else absents+=("rpm : rpmbuild absent du poste de construction"); fi
-  if [ -f "$paquets/souverain-agent-$ver.msi" ]; then cp "$paquets/souverain-agent-$ver.msi" "$D/paquets-essai/"; construits="$construits msi"; else absents+=("msi : wixl (msitools) absent du poste de construction"); fi
+  if [ -f "$paquets/souverain-agent-$ver.msi" ]; then
+    # wixl n'est pas déterministe (code de paquet aléatoire, heure de construction dans le résumé) : le MSI construit pour un
+    # même commit et une même configuration est gardé dans le dossier de travail et réutilisé, pour que l'archive reste
+    # identique d'une construction à l'autre. Arbre modifié : jamais de réutilisation.
+    local cache_msi
+    cache_msi=$TRAVAIL/cache-msi/$(printf '%s %s %s %s' "$COMMIT" "$ver" "$(sha256sum <"$conf" | cut -c1-64)" "$(sha256sum <"$cle.pub.pem" | cut -c1-64)" | sha256sum | cut -c1-32).msi
+    if [ "$ARBRE" = propre ]; then
+      if [ -s "$cache_msi" ]; then cp "$cache_msi" "$paquets/souverain-agent-$ver.msi"; else mkdir -p "$TRAVAIL/cache-msi" && cp "$paquets/souverain-agent-$ver.msi" "$cache_msi"; fi
+    fi
+    cp "$paquets/souverain-agent-$ver.msi" "$D/paquets-essai/"; construits="$construits msi"; else absents+=("msi : wixl (msitools) absent du poste de construction"); fi
   if ! ls "$paquets"/souverain-agent-"$ver"-darwin-*.pkg >/dev/null 2>&1; then absents+=("pkg macOS : pkgbuild n'existe que sous macOS (à construire sur un Mac avec clients/agent/paquets/construire.sh --cible pkg)"); fi
   {
     echo "Non construits dans cette archive :"
