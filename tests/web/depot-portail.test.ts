@@ -46,7 +46,7 @@ describe('APP-03 — paquet : dossier, archive ou fichiers ramenés à une archi
     const f = [
       fichier('Dockerfile', 'FROM scratch\n', 'projet/Dockerfile'),
       fichier('a.txt', 'a', 'projet/src/sous/a.txt'),
-      fichier('b.txt', 'b'.repeat(1000), 'projet/src/b.txt'),
+      fichier('b.txt', 'b'.repeat(10_000), 'projet/src/b.txt'),
     ];
     expect(f.map(cheminDeDossier)).toEqual(['Dockerfile', 'src/sous/a.txt', 'src/b.txt']);
     const p = preparerPaquet(f, 'code');
