@@ -16,7 +16,8 @@ spec:
     metadata: { labels: { app: souverain-panneau } }
     spec:
       automountServiceAccountToken: false
-      securityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      securityContext:
+        { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
       topologySpreadConstraints:
         - {
             maxSkew: 1,
