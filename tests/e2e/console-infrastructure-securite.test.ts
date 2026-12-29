@@ -117,6 +117,10 @@ describe('A4 — écran Sécurité et audit sur l’API réelle', () => {
     });
     await page.click('button:text("Exporter et vérifier la chaîne")');
     await page.getByRole('status').filter({ hasText: 'CHAÎNE ROMPUE' }).waitFor({ timeout: 15_000 });
+    // La rupture est aussi MONTRÉE (style d'erreur), pas seulement écrite.
+    expect(await page.getByRole('status').filter({ hasText: 'CHAÎNE ROMPUE' }).getAttribute('class')).toContain(
+      'erreur',
+    );
     expect(c.externes).toEqual([]);
     await page.context().close();
   }, 120_000);
