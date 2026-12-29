@@ -36,4 +36,10 @@ manifeste:
     health: { readiness: /sante/prete, liveness: /sante/vive }
     release:
       migrate: [migrations/appliquer]
+    # Hors connexion Internet (APP-17, CLI-30) : choix du locataire, DÉSACTIVÉ par défaut (« level: aucun »).
+    # Pour activer : level: L (lecture) ou A (écritures différées, avec syncSdk: souverain-sync/v1) ET la liste des pages
+    # à conserver, par exemple   offline: { level: L, routes: ['/', '/catalogue', '/produit/*'] }   (obligatoire hors site statique).
+    # Le site doit ajouter lui-même la balise du SDK : docs/exploitation/hors-connexion.md ; sans elle, rien ne s'enregistre.
+    offline:
+      level: aucun
     backup: { schedule: hourly, retentionDays: 90 }

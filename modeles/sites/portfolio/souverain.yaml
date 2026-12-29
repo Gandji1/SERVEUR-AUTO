@@ -14,6 +14,12 @@ spec:
   source:
     archive:
       sha256: '3db5dfda35e684aa3d5dbf0b215c48a7a6fa16db43d59cfdd306461a1037775e'
+  # Hors connexion Internet (APP-17, CLI-30) : choix du locataire, DÉSACTIVÉ par défaut (« level: aucun ») tant que le MOA n'a pas décidé.
+  # Pour que le site s'ouvre sans Internet après une première visite en ligne (aucun code à écrire : la plateforme ajoute
+  # l'enregistrement du service worker aux pages), remplacer le bloc ci-dessous par :   offline: { level: L, routes: ['/*'] }
+  # ou déployer avec « souverain-agent publier --hors-connexion=lecture » ; niveau A (écritures différées) : level: A + syncSdk.
+  offline:
+    level: aucun
   backup:
     schedule: daily
     retentionDays: 30

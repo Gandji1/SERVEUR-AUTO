@@ -3,6 +3,9 @@
  * (1) la balise d'enregistrement dans les pages publiées d'un site statique (seulement si l'option est active),
  * (2) le relais `/_souverain/…` de la passerelle vers l'API (seulement si l'option est active, seulement les chemins prévus).
  */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
 import { BALISE_AUTO } from '@souverainnet/contracts';
 import { genererConfiguration, type RoutePasserelle } from '../../apps/api/src/domaine/passerelles.js';
@@ -126,5 +129,25 @@ describe('CLI-23 : la passerelle relaie /_souverain/… seulement pour un site q
     expect(c).not.toMatch(/path \/_souverain\/\*/);
     expect(c).not.toMatch(/handle \/_souverain/);
     expect(c.match(/@hc\d path /g)).toHaveLength(4);
+  });
+});
+
+describe('APP-17 : les modèles de sites et les modèles techniques portent le choix, DÉSACTIVÉ par défaut', () => {
+  const R = new URL('../../', import.meta.url).pathname;
+  const fichiers = [
+    ...['vitrine', 'portfolio', 'boutique', 'presentation'].map((m) => `modeles/sites/${m}/souverain.yaml`),
+    ...['statique', 'web-avec-base', 'php-mariadb', 'api-taches', 'temps-reel', 'media', 'donnees-sensibles'].map(
+      (m) => `modeles/techniques/${m}.yaml`,
+    ),
+  ];
+  it.each(fichiers)('APP-17 : %s déclare offline.level = aucun, avec le commentaire qui dit comment l’activer', (f) => {
+    const t = readFileSync(join(R, f), 'utf8');
+    const m = parse(t) as {
+      spec?: { offline?: { level?: string } };
+      manifeste?: { spec?: { offline?: { level?: string } } };
+    };
+    expect((m.spec ?? m.manifeste?.spec)?.offline).toEqual({ level: 'aucun' });
+    expect(t).toContain('Hors connexion Internet (APP-17, CLI-30)');
+    expect(t).toContain('DÉSACTIVÉ par défaut');
   });
 });
