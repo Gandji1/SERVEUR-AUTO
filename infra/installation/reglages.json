@@ -1,0 +1,2001 @@
+{
+  "api": [
+    {
+      "nom": "SOUVERAIN_PROFIL",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "prod (échec fermé : absent = prod)",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md ; apps/api/src/principal.ts",
+      "note": "dev ou prod ; `dev` est réservé aux essais"
+    },
+    {
+      "nom": "SOUVERAIN_PG_MIGRATION",
+      "nature": "secret",
+      "obligatoire": "oui (profil prod), générée",
+      "defaut": "aucun",
+      "lieu": "générée par l'installateur (rôle `plateforme`) : ne pas la fournir",
+      "renvoi": "docs/exploitation/variables-api.md §1",
+      "note": "URL du propriétaire des tables ; migrations au démarrage"
+    },
+    {
+      "nom": "SOUVERAIN_PG_APP",
+      "nature": "secret",
+      "obligatoire": "oui (profil prod), générée",
+      "defaut": "aucun",
+      "lieu": "générée par l'installateur (rôle `plateforme`) : ne pas la fournir",
+      "renvoi": "docs/exploitation/variables-api.md §1",
+      "note": "URL du rôle applicatif `souverain_app`"
+    },
+    {
+      "nom": "SOUVERAIN_VALKEY",
+      "nature": "secret",
+      "obligatoire": "oui (profil prod), générée",
+      "defaut": "aucun",
+      "lieu": "générée par l'installateur (rôle `plateforme`) : ne pas la fournir",
+      "renvoi": "docs/exploitation/variables-api.md §1",
+      "note": "URL Valkey ; refus de démarrer sans elle"
+    },
+    {
+      "nom": "SOUVERAIN_CLE_CURSEURS",
+      "nature": "secret",
+      "obligatoire": "oui (profil prod), générée",
+      "defaut": "aucun (tirée au démarrage en dev seulement)",
+      "lieu": "générée par l'installateur (rôle `plateforme`) : ne pas la fournir",
+      "renvoi": "docs/exploitation/variables-api.md §1",
+      "note": "base64, au moins 32 octets"
+    },
+    {
+      "nom": "SOUVERAIN_CLE_CROCHETS",
+      "nature": "secret",
+      "obligatoire": "oui (profil prod), générée",
+      "defaut": "aucun (tirée au démarrage en dev seulement)",
+      "lieu": "générée par l'installateur (rôle `plateforme`) : ne pas la fournir",
+      "renvoi": "docs/exploitation/variables-api.md §1",
+      "note": "base64, au moins 32 octets, différente de la clé des curseurs"
+    },
+    {
+      "nom": "SOUVERAIN_PLAGES_INTERNES",
+      "nature": "config",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun ; liste vide refusée",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §1 ; E-14",
+      "note": "plages CIDR du MOA, séparées par des virgules"
+    },
+    {
+      "nom": "SOUVERAIN_PLAGES_PUBLIQUES",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucune : absent, tout A/AAAA de locataire est refusé (422)",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §1 ; DNS-09 ; coordination.md (h26)",
+      "note": "plages publiques du MOA : à décider par le MOA"
+    },
+    {
+      "nom": "SOUVERAIN_PROXY_SORTIE",
+      "nature": "config",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §1 ; SVC-11",
+      "note": "`hôte:port` du proxy de sortie"
+    },
+    {
+      "nom": "SOUVERAIN_PROXY_CONFIGURATION",
+      "nature": "fichier",
+      "obligatoire": "oui pour l'outil du proxy de sortie",
+      "defaut": "aucun",
+      "lieu": "environnement de l'outil `outils/proxy-sortie.ts` (service du proxy), pas de l'API",
+      "renvoi": "docs/exploitation/variables-api.md §1 ; infra/proxy-sortie/",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_PROXY_JOURNAL",
+      "nature": "fichier",
+      "obligatoire": "oui pour l'outil du proxy de sortie",
+      "defaut": "aucun",
+      "lieu": "environnement de l'outil du proxy de sortie",
+      "renvoi": "docs/exploitation/variables-api.md §1",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_PROXY_PID",
+      "nature": "fichier",
+      "obligatoire": "oui pour l'outil du proxy de sortie",
+      "defaut": "aucun",
+      "lieu": "environnement de l'outil du proxy de sortie",
+      "renvoi": "docs/exploitation/variables-api.md §1",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_PROXY_DECALAGE",
+      "nature": "fichier",
+      "obligatoire": "oui pour l'outil du proxy de sortie",
+      "defaut": "aucun",
+      "lieu": "environnement de l'outil du proxy de sortie",
+      "renvoi": "docs/exploitation/variables-api.md §1",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_PROXY_INSTANCE",
+      "nature": "config",
+      "obligatoire": "oui pour l'outil du proxy de sortie",
+      "defaut": "aucun",
+      "lieu": "environnement de l'outil du proxy de sortie",
+      "renvoi": "docs/exploitation/variables-api.md §1",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_PROXY_INTERVALLE_S",
+      "nature": "config",
+      "obligatoire": "oui pour l'outil du proxy de sortie",
+      "defaut": "aucun (1 à 3600 s)",
+      "lieu": "environnement de l'outil du proxy de sortie",
+      "renvoi": "docs/exploitation/variables-api.md §1",
+      "note": "à décider par le MOA (intervalle)"
+    },
+    {
+      "nom": "SOUVERAIN_OIDC_EMETTEUR",
+      "nature": "config",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §1 ; E-31",
+      "note": "`https://…/realms/plateforme`, https exigé"
+    },
+    {
+      "nom": "SOUVERAIN_OIDC_ACR",
+      "nature": "config",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "`cle-securite` (modèle d'exemple) ; un niveau sans second facteur est refusé",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §1 ; ADM-02",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_OIDC_CLES",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun (adresse interne à la grappe)",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_OIDC_JETON",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun (adresse interne à la grappe)",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_IDP_INTERNE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun (base interne de Keycloak)",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_IDP_COLLECTEUR_SECRET",
+      "nature": "secret",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun",
+      "lieu": "coffre (SOPS, `infra/grappe/rotation-secrets.md`) puis fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §1 ; ADM-06",
+      "note": "secret du client `souverain-collecteur-audit` ; se pose après l'import du realm"
+    },
+    {
+      "nom": "SOUVERAIN_PANNEAU_ORIGINE",
+      "nature": "config",
+      "obligatoire": "non (sans elle, le panneau ne peut pas ouvrir de session)",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; ADM-05",
+      "note": "`https://admin.<domaine>`, origine seule"
+    },
+    {
+      "nom": "SOUVERAIN_ANCRE_AUDIT",
+      "nature": "fichier",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun",
+      "lieu": "fichier déposé dans `/etc/souverain/secrets/fichiers/`, son chemin est saisi dans le fichier d'environnement",
+      "renvoi": "docs/exploitation/variables-api.md §1 ; ADM-06",
+      "note": "dossier du site de sauvegarde en ajout seul"
+    },
+    {
+      "nom": "SOUVERAIN_ALERTES_URL",
+      "nature": "secret",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun",
+      "lieu": "coffre (SOPS, `infra/grappe/rotation-secrets.md`) puis fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §1 ; SEC-07",
+      "note": "adresse des astreintes, contient en général un jeton"
+    },
+    {
+      "nom": "SOUVERAIN_CLES_CONFIGURATION",
+      "nature": "fichier",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun",
+      "lieu": "fichier déposé dans `/etc/souverain/secrets/fichiers/`, son chemin est saisi dans le fichier d'environnement",
+      "renvoi": "docs/exploitation/variables-api.md §1 ; DNS-01",
+      "note": "PEM des clés publiques Ed25519 de la liste signée"
+    },
+    {
+      "nom": "SOUVERAIN_CHAINE_PUBLIEE",
+      "nature": "fichier",
+      "obligatoire": "non",
+      "defaut": "aucun : absent, aucune extension ne peut être créée (422)",
+      "lieu": "fichier déposé dans `/etc/souverain/secrets/fichiers/`, son chemin est saisi dans le fichier d'environnement",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; PKI-06",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_DNS_CONFIG",
+      "nature": "fichier",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun",
+      "lieu": "fichier déposé dans `/etc/souverain/secrets/fichiers/`, son chemin est saisi dans le fichier d'environnement",
+      "renvoi": "docs/exploitation/variables-api.md §1 ; infra/dns/service-dns.exemple.json",
+      "note": "JSON des zones, valeurs `@…@` à remplacer"
+    },
+    {
+      "nom": "SOUVERAIN_DNS_PRIMAIRE_API",
+      "nature": "config",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §1 ; DNS-15",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_DNS_PRIMAIRE_ADRESSE",
+      "nature": "config",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §1",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_DNS_SECONDAIRES_API",
+      "nature": "config",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun (au moins une URL)",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §1",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_DNS_CLE_API",
+      "nature": "secret",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun",
+      "lieu": "coffre (SOPS, `infra/grappe/rotation-secrets.md`) puis fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`) ; copiée du primaire aux secondaires (`cle-api-dns`)",
+      "renvoi": "docs/exploitation/variables-api.md §1",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_DNS_CLE_TSIG",
+      "nature": "secret",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun",
+      "lieu": "coffre (SOPS, `infra/grappe/rotation-secrets.md`) puis fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §1",
+      "note": ""
+    },
+    {
+      "nom": "PASSERELLE_PDNS_JETON",
+      "nature": "secret",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun",
+      "lieu": "environnement de la passerelle (jamais dans un fichier du dépôt) ; coffre",
+      "renvoi": "docs/exploitation/variables-api.md §1 ; docs/exploitation/acces-sans-installation.md §1",
+      "note": "jeton de l'API PowerDNS (DNS-01)"
+    },
+    {
+      "nom": "SOUVERAIN_PASSERELLES_CONFIG",
+      "nature": "fichier",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun",
+      "lieu": "fichier déposé dans `/etc/souverain/secrets/fichiers/`, son chemin est saisi dans le fichier d'environnement",
+      "renvoi": "docs/exploitation/variables-api.md §1 ; SEC-10, PKI-07",
+      "note": "JSON des régions de passerelles et de l'autorité ACME"
+    },
+    {
+      "nom": "PASSERELLE_ACME_INTERNES",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "environnement de la passerelle",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; DNS-18",
+      "note": ""
+    },
+    {
+      "nom": "PASSERELLE_EAB_ID",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "environnement de la passerelle",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": "liaison de compte ACME externe"
+    },
+    {
+      "nom": "PASSERELLE_EAB_MAC",
+      "nature": "secret",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "environnement de la passerelle ; coffre",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": "liaison de compte ACME externe"
+    },
+    {
+      "nom": "SOUVERAIN_CONSOMMATION_JOURNAL",
+      "nature": "fichier",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`) (dossier existant, volume partagé avec les passerelles)",
+      "renvoi": "docs/exploitation/variables-api.md §1 ; ADM-09",
+      "note": "volume non fourni par les manifestes (variables-api.md §4)"
+    },
+    {
+      "nom": "SOUVERAIN_CONSOMMATION_INTERVALLE_S",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "300 s dans le code (5 à 86400) : valeur sans source, à décider par le MOA",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; décisions-moa-a-signer.md C8",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_REGISTRE_INTERNE",
+      "nature": "config",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §1 ; APP-01",
+      "note": "`hôte[:port]` du registre tel que les pods le nomment"
+    },
+    {
+      "nom": "SOUVERAIN_REGISTRE_URL",
+      "nature": "config",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §1",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_REGISTRE_CA",
+      "nature": "fichier",
+      "obligatoire": "non",
+      "defaut": "aucun (certificat du système)",
+      "lieu": "fichier déposé dans `/etc/souverain/secrets/fichiers/`, son chemin est saisi dans le fichier d'environnement",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_CLES_SIGNATURE_IMAGES",
+      "nature": "fichier",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun",
+      "lieu": "fichier déposé dans `/etc/souverain/secrets/fichiers/`, son chemin est saisi dans le fichier d'environnement",
+      "renvoi": "docs/exploitation/variables-api.md §1 ; SEC-11",
+      "note": "PEM des clés publiques ECDSA P-256 du MOA"
+    },
+    {
+      "nom": "SOUVERAIN_SYFT",
+      "nature": "config",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §1 et §4",
+      "note": "chemin absolu ; binaire non fourni, non figé dans `versions.lock` : à décider par le MOA"
+    },
+    {
+      "nom": "SOUVERAIN_OSV_SCANNER",
+      "nature": "config",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §1 et §4",
+      "note": "chemin absolu ; binaire non fourni, non figé dans `versions.lock` : à décider par le MOA"
+    },
+    {
+      "nom": "SOUVERAIN_OSV_BASE",
+      "nature": "fichier",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "aucun",
+      "lieu": "fichier déposé dans `/etc/souverain/secrets/fichiers/`, son chemin est saisi dans le fichier d'environnement",
+      "renvoi": "docs/exploitation/variables-api.md §1",
+      "note": "dossier de la base OSV locale"
+    },
+    {
+      "nom": "SOUVERAIN_OSV_AGE_MAX_JOURS",
+      "nature": "config",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "à décider par le MOA (aucun défaut, voulu)",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §1 ; coordination.md",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_MODELE_ESPACE",
+      "nature": "config",
+      "obligatoire": "oui (profil prod), déjà posée dans l'image",
+      "defaut": "`/app/infra/platform/admission/espace-locataire.yaml` (image)",
+      "lieu": "posée dans l'image de l'API",
+      "renvoi": "docs/exploitation/variables-api.md §1",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_QUOTAS_DEFAUT",
+      "nature": "config",
+      "obligatoire": "oui (profil prod)",
+      "defaut": "à décider par le MOA (valeurs à fixer)",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §1",
+      "note": "JSON `{memoireOctets, processeurMillicoeurs, disqueOctets}`, tous > 0"
+    },
+    {
+      "nom": "SOUVERAIN_ECOUTE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "`127.0.0.1:8080` dans le code ; `0.0.0.0:8080` dans l'image",
+      "lieu": "posée dans l'image de l'API",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_K3S_EMPREINTE_AC",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun : absent, aucune adhésion de nœud",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; CLU-04",
+      "note": "SHA-256 hexadécimal de l'autorité de la grappe"
+    },
+    {
+      "nom": "SOUVERAIN_JOURNAL_URL",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "environnement de l'outil `compte-rendu-autonomie` (pas du serveur)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; OBS-11",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_STATIQUE_S3",
+      "nature": "config",
+      "obligatoire": "oui si le service statique est activé (tout ou rien)",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; APP-03, ADR-20",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_STATIQUE_S3_PUBLIQUE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_STATIQUE_REGION",
+      "nature": "config",
+      "obligatoire": "oui si le service statique est activé",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_STATIQUE_QUARANTAINE",
+      "nature": "config",
+      "obligatoire": "oui si le service statique est activé",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": "compartiment de quarantaine"
+    },
+    {
+      "nom": "SOUVERAIN_STATIQUE_CLE_QUARANTAINE",
+      "nature": "secret",
+      "obligatoire": "oui si le service statique est activé",
+      "defaut": "aucun",
+      "lieu": "fichier déposé dans `/etc/souverain/secrets/fichiers/`, son chemin est saisi dans le fichier d'environnement",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": "fichier secret"
+    },
+    {
+      "nom": "SOUVERAIN_STATIQUE_CLAMD",
+      "nature": "config",
+      "obligatoire": "oui si le service statique est activé",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": "`hôte:port` de l'antivirus"
+    },
+    {
+      "nom": "SOUVERAIN_STATIQUE_GARAGE_COMMANDE",
+      "nature": "config",
+      "obligatoire": "oui si le service statique est activé",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_STATIQUE_AMONT_WEB",
+      "nature": "config",
+      "obligatoire": "oui si le service statique est activé",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_STATIQUE_DOMAINE_WEB",
+      "nature": "config",
+      "obligatoire": "oui si le service statique est activé",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_VISITEURS_EMETTEUR",
+      "nature": "config",
+      "obligatoire": "oui si l'identité des visiteurs est activée",
+      "defaut": "aucun : absent, `/compte-souverain` répond 404",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/identite-visiteurs.md",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_VISITEURS_ORIGINE",
+      "nature": "config",
+      "obligatoire": "oui si l'identité des visiteurs est activée",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_VISITEURS_CLIENT",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "`souverain-compte` (code)",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_VISITEURS_CLES",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun (adresse interne)",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_VISITEURS_JETON",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun (adresse interne)",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_VISITEURS_ADMIN_URL",
+      "nature": "config",
+      "obligatoire": "les trois variables d'administration ensemble ou aucune",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_VISITEURS_ADMIN_CLIENT",
+      "nature": "config",
+      "obligatoire": "les trois variables d'administration ensemble ou aucune",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_VISITEURS_ADMIN_SECRET_FICHIER",
+      "nature": "secret",
+      "obligatoire": "les trois variables d'administration ensemble ou aucune",
+      "defaut": "aucun",
+      "lieu": "fichier déposé dans `/etc/souverain/secrets/fichiers/`, son chemin est saisi dans le fichier d'environnement",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": "fichier secret"
+    },
+    {
+      "nom": "SOUVERAIN_VISITEURS_INACTIVITE_S",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "1800 s annoncées dans coordination.md (60 à 86400) : valeur sans source, à décider par le MOA",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; coordination.md (h38)",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_VISITEURS_DUREE_MAX_S",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "43200 s annoncées dans coordination.md (300 à 43200) : valeur sans source, à décider par le MOA",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; coordination.md (h38)",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_VISITEURS_REAUTH_S",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "moins de 10 min annoncées dans coordination.md (30 à 3600) : valeur sans source, à décider par le MOA",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; coordination.md (h38)",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_SAUVEGARDES_S3",
+      "nature": "config",
+      "obligatoire": "oui si les sauvegardes sont activées (tout ou rien)",
+      "defaut": "aucun : absent, routes en 503",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; BAK-01 ; décision A7 (obligatoire en prod ?)",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_SAUVEGARDES_REGION",
+      "nature": "config",
+      "obligatoire": "oui si les sauvegardes sont activées",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_SAUVEGARDES_COMPARTIMENT",
+      "nature": "config",
+      "obligatoire": "oui si les sauvegardes sont activées",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_SAUVEGARDES_CLE",
+      "nature": "secret",
+      "obligatoire": "oui si les sauvegardes sont activées",
+      "defaut": "aucun",
+      "lieu": "fichier déposé dans `/etc/souverain/secrets/fichiers/`, son chemin est saisi dans le fichier d'environnement",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": "fichier secret"
+    },
+    {
+      "nom": "SOUVERAIN_SAUVEGARDES_DESTINATAIRE",
+      "nature": "config",
+      "obligatoire": "oui si les sauvegardes sont activées",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; BAK-04",
+      "note": "destinataire `age` ; le binaire `age` doit être dans le PATH (composant B1 non figé)"
+    },
+    {
+      "nom": "SOUVERAIN_SAUVEGARDES_SOURCES",
+      "nature": "fichier",
+      "obligatoire": "oui si les sauvegardes sont activées",
+      "defaut": "aucun",
+      "lieu": "fichier déposé dans `/etc/souverain/secrets/fichiers/`, son chemin est saisi dans le fichier d'environnement",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_SAUVEGARDES_IDENTITE",
+      "nature": "fichier",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "fichier déposé dans `/etc/souverain/secrets/fichiers/`, son chemin est saisi dans le fichier d'environnement",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_SAUVEGARDES_INTERVALLE_S",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "60 s dans le code (1 à 3600) : valeur sans source, à décider par le MOA",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_SAUVEGARDES_EXERCICES_INTERVALLE_S",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "300 s dans le code (1 à 3600) : valeur sans source, à décider par le MOA",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; BAK-06",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_SAUVEGARDES_SITES",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_SAUVEGARDES_ECHANTILLON",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun dans le code ; 10 % annoncés (C4) : valeur sans source, à décider par le MOA",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; décisions-moa-a-signer.md C4 ; BAK-06",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_MEDIAS_S3",
+      "nature": "config",
+      "obligatoire": "oui si les médias sont activés (tout ou rien)",
+      "defaut": "aucun : absent, routes `/media/*` en 503",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; décision D10",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_MEDIAS_S3_PUBLIQUE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_MEDIAS_REGION",
+      "nature": "config",
+      "obligatoire": "oui si les médias sont activés",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_MEDIAS_CLES",
+      "nature": "secret",
+      "obligatoire": "oui si les médias sont activés",
+      "defaut": "aucun",
+      "lieu": "fichier déposé dans `/etc/souverain/secrets/fichiers/`, son chemin est saisi dans le fichier d'environnement",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": "fichier secret (identifiants Garage)"
+    },
+    {
+      "nom": "SOUVERAIN_MEDIAS_CLAMD",
+      "nature": "config",
+      "obligatoire": "oui si les médias sont activés",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": "`hôte:port` de l'antivirus"
+    },
+    {
+      "nom": "SOUVERAIN_MEDIAS_PLAFOND_APPLICATION",
+      "nature": "config",
+      "obligatoire": "oui si les médias sont activés",
+      "defaut": "aucun : à décider par le MOA",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; décision D10",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_MEDIAS_PLAFOND_LOCATAIRE",
+      "nature": "config",
+      "obligatoire": "oui si les médias sont activés",
+      "defaut": "aucun : à décider par le MOA",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; décision D10",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_MEDIAS_FICHIER_MAX",
+      "nature": "config",
+      "obligatoire": "oui si les médias sont activés",
+      "defaut": "aucun : à décider par le MOA",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; décision D10",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_MEDIAS_PURGE_MS",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_MAINTENANCE_KUBECTL",
+      "nature": "config",
+      "obligatoire": "oui si la maintenance des nœuds est activée (tout ou rien)",
+      "defaut": "aucun : absent, vidange et retrait de nœud refusés",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; CLU-05, CLU-06",
+      "note": "chemin absolu de `kubectl`"
+    },
+    {
+      "nom": "SOUVERAIN_MAINTENANCE_STATEFULSETS",
+      "nature": "config",
+      "obligatoire": "oui si la maintenance des nœuds est activée",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": "groupes de répliques, JSON"
+    },
+    {
+      "nom": "SOUVERAIN_REMEDIATION_INTERVALLE_S",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "60 s dans le code : valeur sans source, à décider par le MOA",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; AUT-08, AUT-09",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_REMEDIATION_EXECUTANTS",
+      "nature": "config",
+      "obligatoire": "interdite : aucun exécutant livré",
+      "defaut": "refusée au démarrage",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`) (ne pas la poser)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_DELESTAGE_PROMETHEUS",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun : sans adresse, la boucle ne démarre pas",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; INF-10, AUT-06",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_DELESTAGE_INTERVALLE_S",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "60 s dans le code : valeur sans source, à décider par le MOA",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; décision F10",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_AUTONOMIE_MESURES",
+      "nature": "fichier",
+      "obligatoire": "non",
+      "defaut": "aucun : absent, aucun export",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`) (chemin absolu)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; OBS-11",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_AUTONOMIE_INTERVALLE_S",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "60 s dans le code : valeur sans source, à décider par le MOA",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; OBS-11",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_HORLOGE_NOEUD",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun : absent, horloge murale seule",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; AUT-15",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_HORLOGE_SOURCE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`) (chemin absolu)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; AUT-15",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_HORLOGE_INTERVALLE_S",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "60 s dans le code (5 à 3600) : valeur sans source, à décider par le MOA",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; décision F9",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_QUORUM_GARDE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun : absent, aucune garde (opt-in) ; activation par défaut en prod = décision F7",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; CLU-22",
+      "note": "`oui` active la garde de lecture seule"
+    },
+    {
+      "nom": "SOUVERAIN_APERCU_DEMO",
+      "nature": "config",
+      "obligatoire": "interdite en prod",
+      "defaut": "aucun",
+      "lieu": "dev seulement (jamais en production)",
+      "renvoi": "docs/exploitation/variables-api.md §3",
+      "note": "refusée hors du profil `dev`"
+    },
+    {
+      "nom": "SOUVERAIN_BANC_SANS_GVISOR",
+      "nature": "config",
+      "obligatoire": "interdite en prod",
+      "defaut": "aucun",
+      "lieu": "dev et bancs d'essai seulement",
+      "renvoi": "docs/exploitation/variables-api.md §3",
+      "note": "refusée en prod"
+    },
+    {
+      "nom": "KUBERNETES_SERVICE_HOST",
+      "nature": "automatique",
+      "obligatoire": "oui (profil prod), posée par Kubernetes",
+      "defaut": "aucun",
+      "lieu": "automatique (posée par Kubernetes dans le pod)",
+      "renvoi": "docs/exploitation/variables-api.md §1 et §4",
+      "note": "exige que le jeton du compte de service soit monté"
+    },
+    {
+      "nom": "KUBERNETES_SERVICE_PORT",
+      "nature": "automatique",
+      "obligatoire": "non",
+      "defaut": "443",
+      "lieu": "automatique (posée par Kubernetes dans le pod)",
+      "renvoi": "docs/exploitation/variables-api.md §2",
+      "note": ""
+    }
+  ],
+  "installateur": [
+    {
+      "nom": "SOUVERAIN_RACINE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "vide (vraie machine)",
+      "lieu": "environnement de l'opérateur, essais seulement",
+      "renvoi": "infra/installation/lib/commun.sh",
+      "note": "préfixe d'une arborescence d'essai : rien n'est démarré, aucun droit de super-utilisateur"
+    },
+    {
+      "nom": "SOUVERAIN_VERSIONS_LOCK",
+      "nature": "fichier",
+      "obligatoire": "non",
+      "defaut": "`versions.lock` de l'archive",
+      "lieu": "environnement de l'opérateur, essais seulement",
+      "renvoi": "infra/installation/lib/commun.sh",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_MOTEUR",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "premier moteur présent : podman puis docker (décision B7 : aucun moteur figé)",
+      "lieu": "environnement de l'opérateur",
+      "renvoi": "infra/installation/lib/commun.sh ; docs/exploitation/installation.md §6",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_KUBECTL",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "`kubectl` du binaire k3s",
+      "lieu": "environnement de l'opérateur, essais seulement",
+      "renvoi": "infra/installation/lib/commun.sh",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_APT",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "0",
+      "lieu": "environnement de l'opérateur, essais seulement",
+      "renvoi": "infra/installation/lib/commun.sh",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_KYVERNO_REPLICAS",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "3 (TDR : trois réplicas, SEC-11)",
+      "lieu": "environnement de l'opérateur",
+      "renvoi": "infra/installation/roles/admission.sh",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_KC_HOTE",
+      "nature": "config",
+      "obligatoire": "posée par le rôle `identite` depuis l'inventaire",
+      "defaut": "`identite.hote` de l'inventaire",
+      "lieu": "inventaire (ne pas poser à la main)",
+      "renvoi": "infra/installation/roles/identite.sh",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_KC_MANDATAIRES",
+      "nature": "config",
+      "obligatoire": "posée par le rôle `identite` depuis l'inventaire",
+      "defaut": "`identite.mandataires` de l'inventaire",
+      "lieu": "inventaire (ne pas poser à la main)",
+      "renvoi": "infra/installation/roles/identite.sh",
+      "note": ""
+    },
+    {
+      "nom": "PASSERELLE_REF",
+      "nature": "config",
+      "obligatoire": "interne au rôle `passerelle`",
+      "defaut": "dépôt@empreinte de l'inventaire",
+      "lieu": "inventaire (calculée, ne pas poser)",
+      "renvoi": "infra/installation/roles/passerelle.sh",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_PROC",
+      "nature": "fichier",
+      "obligatoire": "non",
+      "defaut": "/proc",
+      "lieu": "environnement de l'opérateur, essais de `preflight.sh`",
+      "renvoi": "infra/installation/preflight.sh",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_OS_RELEASE",
+      "nature": "fichier",
+      "obligatoire": "non",
+      "defaut": "/etc/os-release",
+      "lieu": "essais de `preflight.sh`",
+      "renvoi": "infra/installation/preflight.sh",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_SS",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "`ss`",
+      "lieu": "essais de `preflight.sh` et `verifier-installation.sh`",
+      "renvoi": "infra/installation/preflight.sh",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_NOYAU",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "noyau lu sur la machine (seuil ≥ 5.15 : valeur sans source, à décider par le MOA)",
+      "lieu": "essais de `preflight.sh`",
+      "renvoi": "infra/installation/preflight.sh ; coordination.md (h29)",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_ARCH",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "architecture lue sur la machine (x86_64 exigé)",
+      "lieu": "essais de `preflight.sh`",
+      "renvoi": "infra/installation/preflight.sh",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_CGROUP_TYPE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "lu sur la machine",
+      "lieu": "essais de `preflight.sh`",
+      "renvoi": "infra/installation/preflight.sh",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_DISQUE_LIBRE_GO",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "lu sur la machine (seuil 50 Go, 10 Go en laboratoire : valeurs sans source, à décider par le MOA)",
+      "lieu": "essais de `preflight.sh`",
+      "renvoi": "infra/installation/preflight.sh ; coordination.md (h29)",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_MOUNTINFO",
+      "nature": "fichier",
+      "obligatoire": "non",
+      "defaut": "/proc/self/mountinfo",
+      "lieu": "essais de `preflight.sh`",
+      "renvoi": "infra/installation/preflight.sh",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_RESOLV_OK",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "essais de `preflight.sh`",
+      "renvoi": "infra/installation/preflight.sh",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_PREFLIGHT_SANS_RACINE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "0 (1 posée par l'installateur pour une arborescence d'essai)",
+      "lieu": "interne : posée par `installer.sh`",
+      "renvoi": "infra/installation/preflight.sh, installer.sh",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_CURL",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "`curl`",
+      "lieu": "essais de `verifier-installation.sh`",
+      "renvoi": "infra/installation/verifier-installation.sh",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_DIG",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "`dig`",
+      "lieu": "essais de `verifier-installation.sh`",
+      "renvoi": "infra/installation/verifier-installation.sh",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_AGENT",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "environnement de l'opérateur (préfixe des ressources de `mutations.sh` et des essais)",
+      "renvoi": "infra/installation/mutations.sh",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_LIVRAISON_SORTIE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "`build/livraison` du dépôt",
+      "lieu": "environnement de l'opérateur (construction des archives)",
+      "renvoi": "infra/livraison/construire.sh",
+      "note": ""
+    },
+    {
+      "nom": "SOUVERAIN_LIVRAISON_TRAVAIL",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "`build/livraison-travail` du dépôt",
+      "lieu": "environnement de l'opérateur (clé d'essai des paquets d'essai, hors archive)",
+      "renvoi": "infra/livraison/construire.sh",
+      "note": ""
+    },
+    {
+      "nom": "SOURCE_DATE_EPOCH",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "date du commit construit",
+      "lieu": "environnement de l'opérateur (reproductibilité des archives)",
+      "renvoi": "infra/livraison/construire.sh",
+      "note": ""
+    }
+  ],
+  "fichiers_moa": [
+    {
+      "nom": "variables-api.env",
+      "nature": "fichier d'environnement de l'API (modèle `variables-api.exemple.env`)",
+      "obligatoire": "oui (rôle `plateforme`)",
+      "fourni_par": "MOA, hors dépôt, mode 0600",
+      "renvoi": "docs/exploitation/installation.md §2"
+    },
+    {
+      "nom": "k3s-token",
+      "nature": "secret",
+      "obligatoire": "oui sur les 2e et 3e serveurs de contrôle (copié du premier : `/var/lib/rancher/k3s/server/token`)",
+      "fourni_par": "MOA",
+      "renvoi": "docs/exploitation/installation.md §3"
+    },
+    {
+      "nom": "jeton-amorcage-k3s",
+      "nature": "secret",
+      "obligatoire": "oui (nœuds de travail)",
+      "fourni_par": "MOA",
+      "renvoi": "docs/exploitation/installation.md §2 ; infra/grappe/inscription-noeuds.md"
+    },
+    {
+      "nom": "cle-api-dns",
+      "nature": "secret",
+      "obligatoire": "oui sur les secondaires DNS (copié du primaire, qui le génère)",
+      "fourni_par": "MOA",
+      "renvoi": "docs/exploitation/installation.md §2"
+    },
+    {
+      "nom": "dnsdist-cert.pem et dnsdist-cle.pem",
+      "nature": "secret",
+      "obligatoire": "oui si un frontal dnsdist est déclaré et le certificat n'est pas provisoire",
+      "fourni_par": "MOA (PKI du MOA)",
+      "renvoi": "docs/exploitation/installation.md §6"
+    },
+    {
+      "nom": "dnsdist.conf",
+      "nature": "fichier",
+      "obligatoire": "non (calculé par l'installateur si Node est présent ; sinon à déposer)",
+      "fourni_par": "MOA",
+      "renvoi": "infra/installation/roles/dns.sh"
+    },
+    {
+      "nom": "kc-cert.pem et kc-cle.pem",
+      "nature": "secret",
+      "obligatoire": "oui (rôle `identite`)",
+      "fourni_par": "MOA",
+      "renvoi": "docs/exploitation/installation.md §2"
+    },
+    {
+      "nom": "keycloak.env",
+      "nature": "secret",
+      "obligatoire": "oui (rôle `identite`)",
+      "fourni_par": "MOA",
+      "renvoi": "docs/exploitation/installation.md §2"
+    },
+    {
+      "nom": "registre-cert.pem et registre-cle.pem, ca-registre.pem",
+      "nature": "secret",
+      "obligatoire": "oui si le registre d'images est en TLS",
+      "fourni_par": "MOA",
+      "renvoi": "infra/installation/roles/registre-images.sh"
+    },
+    {
+      "nom": "fichiers/*",
+      "nature": "fichier",
+      "obligatoire": "selon les variables « fichier » de l'API",
+      "fourni_par": "MOA",
+      "renvoi": "docs/exploitation/variables-api.md"
+    }
+  ],
+  "inventaire": [
+    {
+      "chemin": "version",
+      "defaut": "1 (seule valeur admise)",
+      "renvoi": "infra/installation/inventaire.schema.json",
+      "note": "format de l'inventaire"
+    },
+    {
+      "chemin": "domaine",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/decisions/registre.md D2 ; docs/exploitation/installation.md §2",
+      "note": "domaine d'amorçage acquis (décision D2) ; l'exemple n'emploie que `.invalid`"
+    },
+    {
+      "chemin": "region",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation-multi-postes.md",
+      "note": "nom de la région"
+    },
+    {
+      "chemin": "api_virtuelle",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md",
+      "note": "adresse virtuelle de l'API Kubernetes (keepalived, ADR-45) et longueur du préfixe"
+    },
+    {
+      "chemin": "registre_images",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md §1 et §2",
+      "note": "miroir interne des images (Zot du socle), images tirées par empreinte"
+    },
+    {
+      "chemin": "sources",
+      "defaut": "aucun (hôtes de `versions.lock`)",
+      "renvoi": "docs/exploitation/installation.md §1",
+      "note": "machine sans Internet ou miroir interne des binaires"
+    },
+    {
+      "chemin": "sources.binaires",
+      "defaut": "aucun",
+      "renvoi": "docs/exploitation/installation.md §1",
+      "note": "miroir https des binaires publiés"
+    },
+    {
+      "chemin": "sources.dossier_local",
+      "defaut": "aucun",
+      "renvoi": "docs/exploitation/installation.md §1",
+      "note": "dossier de fichiers préparés"
+    },
+    {
+      "chemin": "sources.k3s_sha256",
+      "defaut": "aucun",
+      "renvoi": "docs/exploitation/installation.md §1",
+      "note": "somme du binaire k3s relevée par le MOA sur la publication"
+    },
+    {
+      "chemin": "donnees",
+      "defaut": "selon le TDR : 3 répliques, quorum 2",
+      "renvoi": "docs/exploitation/installation-multi-postes.md §2 ; TDR §6.4, §8.1, §8.2, §8.5",
+      "note": "répliques de données de la région"
+    },
+    {
+      "chemin": "donnees.classes",
+      "defaut": "à décider par le MOA",
+      "renvoi": "TDR §8.5 ; docs/exploitation/installation-multi-postes.md §2",
+      "note": "classes de service promises aux clients (`bronze`, `argent`, `or`)"
+    },
+    {
+      "chemin": "donnees.objets",
+      "defaut": "3 répliques (TDR §8.1)",
+      "renvoi": "docs/exploitation/installation-multi-postes.md §1",
+      "note": "Garage"
+    },
+    {
+      "chemin": "donnees.objets.repliques",
+      "defaut": "3",
+      "renvoi": "docs/exploitation/installation-multi-postes.md §2",
+      "note": "trois copies dans trois zones (DAT-09)"
+    },
+    {
+      "chemin": "donnees.objets.volume",
+      "defaut": "à décider par le MOA",
+      "renvoi": "coordination.md (h32)",
+      "note": "volume par instance (ex. `100Gi`)"
+    },
+    {
+      "chemin": "donnees.objets.capacite",
+      "defaut": "à décider par le MOA",
+      "renvoi": "coordination.md (h32)",
+      "note": "capacité déclarée à Garage (ex. `100G`)"
+    },
+    {
+      "chemin": "donnees.blocs",
+      "defaut": "3 répliques (TDR §6.4)",
+      "renvoi": "docs/exploitation/installation-multi-postes.md §1",
+      "note": "Longhorn"
+    },
+    {
+      "chemin": "donnees.blocs.repliques",
+      "defaut": "3",
+      "renvoi": "docs/exploitation/installation-multi-postes.md §2",
+      "note": "répliques Longhorn"
+    },
+    {
+      "chemin": "donnees.postgres",
+      "defaut": "3 instances (TDR §8.1)",
+      "renvoi": "docs/exploitation/installation-multi-postes.md §1",
+      "note": "CloudNativePG"
+    },
+    {
+      "chemin": "donnees.postgres.instances",
+      "defaut": "3",
+      "renvoi": "docs/exploitation/installation-multi-postes.md §2",
+      "note": "instances PostgreSQL (DAT-01)"
+    },
+    {
+      "chemin": "donnees.postgres.volume",
+      "defaut": "à décider par le MOA",
+      "renvoi": "coordination.md (h32)",
+      "note": "volume par instance"
+    },
+    {
+      "chemin": "donnees.mariadb",
+      "defaut": "3 membres (TDR §8.2)",
+      "renvoi": "docs/exploitation/installation-multi-postes.md §1",
+      "note": "Galera"
+    },
+    {
+      "chemin": "donnees.mariadb.membres",
+      "defaut": "3",
+      "renvoi": "docs/exploitation/installation-multi-postes.md §2",
+      "note": "membres Galera (DAT-06)"
+    },
+    {
+      "chemin": "donnees.mariadb.volume",
+      "defaut": "à décider par le MOA",
+      "renvoi": "coordination.md (h32)",
+      "note": "volume par membre"
+    },
+    {
+      "chemin": "machines",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md ; installation-multi-postes.md §2",
+      "note": "les machines du MOA : une entrée par machine"
+    },
+    {
+      "chemin": "machines[].nom",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md §3",
+      "note": "nom de la machine (`--machine`)"
+    },
+    {
+      "chemin": "machines[].adresse",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md",
+      "note": "adresse de gestion"
+    },
+    {
+      "chemin": "machines[].interface",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md",
+      "note": "interface réseau de gestion"
+    },
+    {
+      "chemin": "machines[].roles",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md §1",
+      "note": "rôles portés par la machine ; liste des rôles : voir « Rôles » ci-dessous"
+    },
+    {
+      "chemin": "machines[].socle",
+      "defaut": "aucun",
+      "renvoi": "infra/installation/roles/socle.sh",
+      "note": "paramètres du rôle `socle`"
+    },
+    {
+      "chemin": "machines[].socle.pair",
+      "defaut": "à décider par le MOA",
+      "renvoi": "infra/installation/roles/socle.sh",
+      "note": "adresse de l'autre machine du socle"
+    },
+    {
+      "chemin": "machines[].noeud",
+      "defaut": "aucun",
+      "renvoi": "infra/grappe/inscription-noeuds.md",
+      "note": "identité de nœud (rôles `serveur-controle`, `noeud-travail`)"
+    },
+    {
+      "chemin": "machines[].noeud.id",
+      "defaut": "à décider par le MOA",
+      "renvoi": "infra/grappe/inscription-noeuds.md",
+      "note": "identifiant de nœud"
+    },
+    {
+      "chemin": "machines[].dns",
+      "defaut": "aucun",
+      "renvoi": "infra/installation/roles/dns.sh",
+      "note": "paramètres du rôle `dns`"
+    },
+    {
+      "chemin": "machines[].dns.fonction",
+      "defaut": "à décider par le MOA",
+      "renvoi": "infra/installation/roles/dns.sh",
+      "note": "`primaire` ou `secondaire`"
+    },
+    {
+      "chemin": "machines[].dns.adresse_autorite",
+      "defaut": "à décider par le MOA",
+      "renvoi": "infra/installation/roles/dns.sh",
+      "note": "adresse d'autorité DNS"
+    },
+    {
+      "chemin": "machines[].dns.reseau_administration",
+      "defaut": "à décider par le MOA",
+      "renvoi": "infra/installation/roles/dns.sh",
+      "note": "réseau d'administration autorisé"
+    },
+    {
+      "chemin": "machines[].dns.primaire",
+      "defaut": "aucun",
+      "renvoi": "infra/installation/roles/dns.sh",
+      "note": "adresse du primaire (secondaires seulement)"
+    },
+    {
+      "chemin": "machines[].dns.secondaires",
+      "defaut": "aucun",
+      "renvoi": "infra/installation/roles/dns.sh",
+      "note": "adresses des secondaires (primaire seulement)"
+    },
+    {
+      "chemin": "machines[].dns.frontal",
+      "defaut": "aucun",
+      "renvoi": "infra/installation/roles/dns.sh ; docs/exploitation/installation.md §6",
+      "note": "frontal dnsdist (facultatif)"
+    },
+    {
+      "chemin": "machines[].dns.frontal.adresse",
+      "defaut": "à décider par le MOA",
+      "renvoi": "infra/installation/roles/dns.sh",
+      "note": "adresse du frontal"
+    },
+    {
+      "chemin": "machines[].dns.frontal.reseaux_locaux",
+      "defaut": "à décider par le MOA",
+      "renvoi": "infra/installation/roles/dns.sh",
+      "note": "réseaux locaux servis"
+    },
+    {
+      "chemin": "machines[].dns.frontal.extensions",
+      "defaut": "aucune",
+      "renvoi": "infra/installation/roles/dns.sh",
+      "note": "extensions de l'écosystème servies"
+    },
+    {
+      "chemin": "machines[].dns.frontal.debit_par_source",
+      "defaut": "50 dans le code : valeur sans source, à décider par le MOA",
+      "renvoi": "infra/installation/lib/inventaire.py",
+      "note": "débit par adresse source"
+    },
+    {
+      "chemin": "machines[].dns.frontal.certificat_provisoire",
+      "defaut": "non (faux)",
+      "renvoi": "docs/exploitation/installation.md §6",
+      "note": "`true` : certificat auto-signé provisoire (alerte) ; sinon certificat de la PKI du MOA"
+    },
+    {
+      "chemin": "machines[].passerelle",
+      "defaut": "aucun",
+      "renvoi": "infra/installation/roles/passerelle.sh",
+      "note": "paramètres du rôle `passerelle`"
+    },
+    {
+      "chemin": "machines[].passerelle.image",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md §2",
+      "note": "dépôt de l'image de la passerelle (`infra/passerelle/construire.sh`)"
+    },
+    {
+      "chemin": "machines[].passerelle.empreinte",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md §2",
+      "note": "empreinte `sha256:…` de l'image ; une empreinte nulle d'exemple est refusée hors simulation"
+    },
+    {
+      "chemin": "machines[].identite",
+      "defaut": "aucun",
+      "renvoi": "infra/installation/roles/identite.sh",
+      "note": "paramètres du rôle `identite` (Keycloak)"
+    },
+    {
+      "chemin": "machines[].identite.hote",
+      "defaut": "à décider par le MOA",
+      "renvoi": "infra/installation/roles/identite.sh",
+      "note": "nom d'hôte de Keycloak"
+    },
+    {
+      "chemin": "machines[].identite.mandataires",
+      "defaut": "à décider par le MOA",
+      "renvoi": "infra/installation/roles/identite.sh",
+      "note": "adresses des mandataires (proxys) de confiance"
+    },
+    {
+      "chemin": "machines[].identite.extension_sha256",
+      "defaut": "aucun",
+      "renvoi": "docs/exploitation/installation.md §2",
+      "note": "somme de l'extension Keycloak construite (`infra/identite/extension/construire.sh`)"
+    },
+    {
+      "chemin": "machines[].donnees",
+      "defaut": "aucun",
+      "renvoi": "docs/exploitation/installation-multi-postes.md §2",
+      "note": "machine porteuse de répliques"
+    },
+    {
+      "chemin": "machines[].donnees.zone",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation-multi-postes.md §2 ; DAT-09 ; décision A6",
+      "note": "zone physique (alimentation, baie ou local distincts) ; trois zones distinctes pour Garage"
+    },
+    {
+      "chemin": "machines[].donnees.porte",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation-multi-postes.md §2",
+      "note": "`objets`, `blocs`, `postgres`, `mariadb`"
+    },
+    {
+      "chemin": "machines[].donnees.partitions",
+      "defaut": "aucun",
+      "renvoi": "docs/exploitation/installation-multi-postes.md §2 ; DAT-15",
+      "note": "points de montage DÉJÀ préparés par le MOA (l'installateur ne formate jamais)"
+    },
+    {
+      "chemin": "machines[].donnees.partitions.local",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation-multi-postes.md §2",
+      "note": "point de montage des bases (disque local, jamais sous Longhorn)"
+    },
+    {
+      "chemin": "machines[].donnees.partitions.blocs",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation-multi-postes.md §2",
+      "note": "point de montage de Longhorn"
+    },
+    {
+      "chemin": "machines[].dhcp",
+      "defaut": "aucun",
+      "renvoi": "infra/installation/roles/dhcp.sh ; INF-12, INF-17",
+      "note": "plan d'adressage de gestion servi par Kea"
+    },
+    {
+      "chemin": "machines[].dhcp.reseau",
+      "defaut": "à décider par le MOA",
+      "renvoi": "infra/installation/roles/dhcp.sh",
+      "note": "réseau servi"
+    },
+    {
+      "chemin": "machines[].dhcp.plage_debut",
+      "defaut": "à décider par le MOA",
+      "renvoi": "infra/installation/roles/dhcp.sh ; INF-17",
+      "note": "début de plage (disjointe de celle de l'autre socle)"
+    },
+    {
+      "chemin": "machines[].dhcp.plage_fin",
+      "defaut": "à décider par le MOA",
+      "renvoi": "infra/installation/roles/dhcp.sh ; INF-17",
+      "note": "fin de plage"
+    },
+    {
+      "chemin": "machines[].dhcp.routeur",
+      "defaut": "à décider par le MOA",
+      "renvoi": "infra/installation/roles/dhcp.sh",
+      "note": "routeur annoncé"
+    },
+    {
+      "chemin": "machines[].dhcp.serveurs_dns",
+      "defaut": "aucun",
+      "renvoi": "infra/installation/roles/dhcp.sh",
+      "note": "serveurs DNS annoncés"
+    },
+    {
+      "chemin": "machines[].dhcp.serveurs_ntp",
+      "defaut": "aucun",
+      "renvoi": "infra/installation/roles/dhcp.sh",
+      "note": "serveurs NTP annoncés"
+    },
+    {
+      "chemin": "machines[].dhcp.duree_bail",
+      "defaut": "3600 s dans le code : valeur sans source, à décider par le MOA",
+      "renvoi": "infra/installation/lib/inventaire.py",
+      "note": "durée du bail"
+    },
+    {
+      "chemin": "machines[].registre",
+      "defaut": "aucun",
+      "renvoi": "infra/installation/roles/registre-images.sh",
+      "note": "Zot, miroir d'images (ADR-19)"
+    },
+    {
+      "chemin": "machines[].registre.amorcage",
+      "defaut": "à décider par le MOA",
+      "renvoi": "infra/installation/roles/registre-images.sh ; docs/exploitation/installation.md §2",
+      "note": "mode d'amorçage : `present`, `archive` ou `amont`"
+    },
+    {
+      "chemin": "machines[].registre.archive",
+      "defaut": "aucun",
+      "renvoi": "infra/installation/roles/registre-images.sh",
+      "note": "archive de l'image de Zot fournie par le MOA"
+    },
+    {
+      "chemin": "machines[].registre.archive_sha256",
+      "defaut": "aucun",
+      "renvoi": "infra/installation/roles/registre-images.sh",
+      "note": "somme déclarée de l'archive"
+    },
+    {
+      "chemin": "machines[].registre.tls",
+      "defaut": "oui (vrai) dans le code",
+      "renvoi": "infra/installation/lib/inventaire.py",
+      "note": "`false` désactive le TLS du registre"
+    },
+    {
+      "chemin": "machines[].plateforme",
+      "defaut": "aucun",
+      "renvoi": "infra/installation/roles/plateforme.sh",
+      "note": "paramètres du rôle `plateforme`"
+    },
+    {
+      "chemin": "machines[].plateforme.api",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md §2",
+      "note": "image de l'API"
+    },
+    {
+      "chemin": "machines[].plateforme.api.depot",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md §2",
+      "note": "dépôt de l'image de l'API (`infra/images/construire.sh api`)"
+    },
+    {
+      "chemin": "machines[].plateforme.api.empreinte",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md §2",
+      "note": "empreinte `sha256:…` de l'image de l'API"
+    },
+    {
+      "chemin": "machines[].plateforme.panneau",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md §2",
+      "note": "image du panneau (console `apps/web`)"
+    },
+    {
+      "chemin": "machines[].plateforme.panneau.depot",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md §2",
+      "note": "dépôt de l'image du panneau (`infra/images/construire.sh panneau`)"
+    },
+    {
+      "chemin": "machines[].plateforme.panneau.empreinte",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/installation.md §2",
+      "note": "empreinte `sha256:…` de l'image du panneau"
+    }
+  ],
+  "sans_source": [
+    {
+      "id": "A1",
+      "sujet": "Seconde approbation du retrait d'un nœud et de la suppression d'une organisation",
+      "valeur_posee": "refus fermé (403) tant que non tranché",
+      "ou_se_regle": "code (API) : aucune variable",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md A1 ; E-32 §4 (non ratifié)"
+    },
+    {
+      "id": "A2",
+      "sujet": "Composant d'archivage des journaux d'écriture PostgreSQL",
+      "valeur_posee": "non figé (Barman Cloud ou ADR de remplacement)",
+      "ou_se_regle": "aucun réglage : composant à figer",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md A2 ; BAK-07"
+    },
+    {
+      "id": "A3",
+      "sujet": "Plafond de débit absent du manifeste",
+      "valeur_posee": "défaut de 10 Mbit/s comptés",
+      "ou_se_regle": "code (manifeste)",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md A3 ; PRF-04"
+    },
+    {
+      "id": "A4",
+      "sujet": "Plafond `parametres_derogation.duree_max_secondes`",
+      "valeur_posee": "aucun : toute approbation de dérogation est refusée (échec fermé voulu)",
+      "ou_se_regle": "panneau / base (paramètres de dérogation)",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md A4 ; PKI-07, SEC-10"
+    },
+    {
+      "id": "A5",
+      "sujet": "Source des certificats de site (alerte à 10 jours)",
+      "valeur_posee": "non désignée",
+      "ou_se_regle": "aucun réglage : à désigner",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md A5 ; PKI-05"
+    },
+    {
+      "id": "A6",
+      "sujet": "Étiquette de zone obligatoire à l'inscription d'un nœud",
+      "valeur_posee": "non posée à l'inscription",
+      "ou_se_regle": "inventaire `machines[].donnees.zone` ; inscription des nœuds",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md A6 ; CLU-09"
+    },
+    {
+      "id": "A7",
+      "sujet": "Configuration des sauvegardes obligatoire en production",
+      "valeur_posee": "facultative (tout ou rien)",
+      "ou_se_regle": "variables `SOUVERAIN_SAUVEGARDES_*`",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md A7 ; BAK-01"
+    },
+    {
+      "id": "B1-B6",
+      "sujet": "Composants à figer : `age`, `rest-server`, `cosign`, planification des tâches, passerelle SMS, module de limitation Caddy",
+      "valeur_posee": "non figés dans `versions.lock`",
+      "ou_se_regle": "aucun réglage : décision de composant",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md B1 à B6"
+    },
+    {
+      "id": "B7",
+      "sujet": "Moteur de conteneurs des rôles `dns`, `passerelle`, `identite`",
+      "valeur_posee": "podman ou docker DÉJÀ présent ; l'installateur n'en installe pas",
+      "ou_se_regle": "variable `SOUVERAIN_MOTEUR` (essais) ; machine",
+      "renvoi": "docs/suivi/coordination.md (h29) ; docs/exploitation/installation.md §6"
+    },
+    {
+      "id": "C1",
+      "sujet": "Attente maximale de publication d'une clé ; reprise des publications en échec",
+      "valeur_posee": "20 s puis 503 ; 3 essais puis 2^n minutes jusqu'à 6 h",
+      "ou_se_regle": "code (publication, DAT-12)",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md C1 ; docs/suivi/coordination.md (g4)"
+    },
+    {
+      "id": "C2",
+      "sujet": "Rétention des sauvegardes",
+      "valeur_posee": "30 j quotidiennes, 86 j références",
+      "ou_se_regle": "code (BAK-01)",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md C2"
+    },
+    {
+      "id": "C3",
+      "sujet": "Seuil de retard d'archivage",
+      "valeur_posee": "5 min (E-25 §4) ou 15 min (BAK-07) ; niveau « erreur » à 15 min",
+      "ou_se_regle": "règles d'alerte (BAK-07)",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md C3"
+    },
+    {
+      "id": "C4",
+      "sujet": "Échantillon hebdomadaire de restauration",
+      "valeur_posee": "10 %",
+      "ou_se_regle": "`SOUVERAIN_SAUVEGARDES_ECHANTILLON`",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md C4 ; BAK-06"
+    },
+    {
+      "id": "C5",
+      "sujet": "Rétention de purge restic",
+      "valeur_posee": "86 j d'après l'heure d'arrivée",
+      "ou_se_regle": "code (BAK-05)",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md C5"
+    },
+    {
+      "id": "C6",
+      "sujet": "Quorum d'écriture Valkey ; seuil « ≤ 50 % de la capacité de deux nœuds » d'E-27",
+      "valeur_posee": "quorum = 1 ; seuil non codé",
+      "ou_se_regle": "code (CLU-05)",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md C6"
+    },
+    {
+      "id": "C7",
+      "sujet": "Durée de la racine de PKI",
+      "valeur_posee": "180 jours (E-18 §4)",
+      "ou_se_regle": "PKI du MOA (hors installateur)",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md C7 ; PKI-05"
+    },
+    {
+      "id": "C8",
+      "sujet": "Périodes de convergence, de collecte et plafond d'export",
+      "valeur_posee": "15 s ; 300 s ; 20 000 mesures (366 jours)",
+      "ou_se_regle": "`SOUVERAIN_CONSOMMATION_INTERVALLE_S` ; code",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md C8 ; ADM-08, ADM-09"
+    },
+    {
+      "id": "D1-D12",
+      "sujet": "Comportements à confirmer (quarantaine d'urgence, retrait d'un serveur de contrôle perdu, compte de secours, `xn--`, téléchargement de sauvegarde, courriel hors bande, MariaDB lecture seule, DAT-14, compartiments Garage, médias en production, cache partagé, charte JUR-01)",
+      "valeur_posee": "voir le détail de chaque ligne",
+      "ou_se_regle": "aucun réglage unique",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md D1 à D12"
+    },
+    {
+      "id": "F1",
+      "sujet": "RTO de la classe Or (≤ 30 s ; base mesurée 40 à 51 s)",
+      "valeur_posee": "essai ROUGE tant que non tranché",
+      "ou_se_regle": "ADR du seuil ou détection de nœud plus serrée",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md F1, F13 ; CLU-12"
+    },
+    {
+      "id": "F2",
+      "sujet": "Valeurs de tolérance par classe posées par l'admission",
+      "valeur_posee": "posées par E-34",
+      "ou_se_regle": "code (admission)",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md F2"
+    },
+    {
+      "id": "F3",
+      "sujet": "Opérateur CloudNativePG en une réplique",
+      "valeur_posee": "point unique pour la bascule",
+      "ou_se_regle": "manifeste de l'opérateur",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md F3"
+    },
+    {
+      "id": "F6",
+      "sujet": "Période de sauvegarde de `plateforme:controle`, période d'ancrage de l'audit, signature du manifeste, RPO etcd 6 h, double approbation de la reconstruction",
+      "valeur_posee": "valeurs posées sans source",
+      "ou_se_regle": "code",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md F6 ; T3-09"
+    },
+    {
+      "id": "F7",
+      "sujet": "Activation par défaut de la garde de reconstruction en production",
+      "valeur_posee": "opt-in aujourd'hui",
+      "ou_se_regle": "`SOUVERAIN_QUORUM_GARDE`",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md F7 ; CLU-22"
+    },
+    {
+      "id": "F8",
+      "sujet": "Contenu et format du lot de reconstruction ; clé de signature ; parts de Shamir",
+      "valeur_posee": "valeurs posées sans source",
+      "ou_se_regle": "hors installateur (cérémonie du MOA)",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md F8 ; T3-11"
+    },
+    {
+      "id": "F9",
+      "sujet": "Silence de source de temps ; marge de renouvellement des certificats ; tolérance ; période du tour d'horloge",
+      "valeur_posee": "5 min ; 24 h ; 10 min ; 60 s",
+      "ou_se_regle": "`SOUVERAIN_HORLOGE_INTERVALLE_S` ; code",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md F9 ; AUT-15"
+    },
+    {
+      "id": "F10",
+      "sujet": "Seuils de délestage, hystérésis, délai de démarrage étalé, ordre d'arrêt de production",
+      "valeur_posee": "40 % (réduction) et 20 % (arrêt) repris des alertes du TDR §17.1 ; hystérésis et délai : sans valeur",
+      "ou_se_regle": "tables `delestage_configuration` et `delestage_ordre` (exploitation)",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md F10 ; docs/suivi/coordination.md (h16) ; INF-10, AUT-06"
+    },
+    {
+      "id": "F11",
+      "sujet": "Droit de lecture de `/remediations` ; authentification du scrape Prometheus",
+      "valeur_posee": "`noeud.lire`",
+      "ou_se_regle": "code",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md F11"
+    },
+    {
+      "id": "F12",
+      "sujet": "`fs.inotify.max_user_instances` de l'hôte d'essai",
+      "valeur_posee": "limite de l'hôte",
+      "ou_se_regle": "réglage de l'hôte d'essai (hors installateur)",
+      "renvoi": "docs/suivi/decisions-moa-a-signer.md F12"
+    },
+    {
+      "id": "preflight",
+      "sujet": "Seuils de `preflight.sh` sans source dans le TDR",
+      "valeur_posee": "disque libre 50 Go (10 Go en laboratoire), noyau ≥ 5.15, mémoire visible ≥ 90 % de la valeur nominale du TDR §5.3 ; laboratoire 2 cœurs / 4 Go",
+      "ou_se_regle": "`infra/installation/preflight.sh` (variables d'essai)",
+      "renvoi": "docs/suivi/coordination.md (h29) ; docs/exploitation/installation.md §6"
+    },
+    {
+      "id": "agent",
+      "sujet": "Valeurs du client de bureau",
+      "valeur_posee": "port de la sonde 47053 ; adresse de l'agent `127.0.53.1` (TDR B.4) ; intervalle d'actualisation 6 h (1 à 168 h) ; mise à jour automatique par défaut ; port macOS 5453 ; contact des paquets `support@souverain.invalid` ; GUID `UpgradeCode` du MSI",
+      "ou_se_regle": "options de `clients/agent/paquets/construire.sh` (`--intervalle-heures`, `--sans-mise-a-jour-automatique`) ; configuration signée",
+      "renvoi": "docs/suivi/coordination.md (h30, T4-03/T4-04) ; docs/exploitation/client-agent.md"
+    },
+    {
+      "id": "repli",
+      "sujet": "Seuils du repli",
+      "valeur_posee": "16 passerelles et 8 domaines au plus ; 90 s pour la commande `repli`",
+      "ou_se_regle": "code du client",
+      "renvoi": "docs/suivi/coordination.md (h35) ; docs/exploitation/client-repli.md"
+    },
+    {
+      "id": "hors-connexion",
+      "sujet": "Copie hors connexion",
+      "valeur_posee": "conservation 35 j (TST-44 : 31 j) ; écriture différée refusée au-delà de 90 j ; quota 100 Mo (1 à 1024 Mo)",
+      "ou_se_regle": "code ; configuration de l'application",
+      "renvoi": "docs/suivi/coordination.md (h34) ; docs/exploitation/hors-connexion.md"
+    },
+    {
+      "id": "visiteurs",
+      "sujet": "Identité des visiteurs",
+      "valeur_posee": "session : 30 min d'inactivité, 12 h au plus, authentification récente de moins de 10 min pour supprimer un compte ; débit public : annuaire 60 en rafale puis 10/s, compte 30 puis 2/s",
+      "ou_se_regle": "`SOUVERAIN_VISITEURS_INACTIVITE_S`, `_DUREE_MAX_S`, `_REAUTH_S`",
+      "renvoi": "docs/suivi/coordination.md (h38) ; docs/exploitation/identite-visiteurs.md"
+    },
+    {
+      "id": "domaines",
+      "sujet": "Domaines des locataires",
+      "valeur_posee": "aucune plage publique par défaut ; motif écrit d'au moins 10 caractères pour suspendre ; transfert : 501",
+      "ou_se_regle": "`SOUVERAIN_PLAGES_PUBLIQUES` ; code",
+      "renvoi": "docs/suivi/coordination.md (h26)"
+    },
+    {
+      "id": "images",
+      "sujet": "Binaires `syft` et `osv-scanner`, âge maximal de la base OSV, quotas par défaut des organisations",
+      "valeur_posee": "aucun défaut",
+      "ou_se_regle": "`SOUVERAIN_SYFT`, `SOUVERAIN_OSV_SCANNER`, `SOUVERAIN_OSV_AGE_MAX_JOURS`, `SOUVERAIN_QUOTAS_DEFAUT`",
+      "renvoi": "docs/exploitation/variables-api.md §4 ; docs/suivi/coordination.md (h28)"
+    },
+    {
+      "id": "supervision",
+      "sujet": "Composants et tolérances de l'énergie",
+      "valeur_posee": "aucun composant choisi pour l'onduleur et les capteurs ; tolérances de recoupement 10 % (consommation), 3 °C (température), 5 points (charge)",
+      "ou_se_regle": "hors installateur (matériel du MOA)",
+      "renvoi": "docs/suivi/coordination.md (h10, T3-06 et suivants)"
+    },
+    {
+      "id": "console",
+      "sujet": "Portail locataire et console (A4)",
+      "valeur_posee": "portail livré sans realm « locataires » : identifiant d'organisation + jeton d'API",
+      "ou_se_regle": "code (`apps/web`)",
+      "renvoi": "docs/suivi/coordination.md (h40, A4) ; docs/exploitation/console.md"
+    }
+  ],
+  "avertissement": "Aucune valeur secrète, aucune valeur réelle. Les « valeurs posées sans source » sont celles du code ou des documents de coordination, citées telles quelles : le MOA les valide ou les corrige. Rien n'est inventé ici."
+}
