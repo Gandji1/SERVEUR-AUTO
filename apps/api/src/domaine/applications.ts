@@ -38,7 +38,7 @@ import {
   type PorteSites,
   type RefusSite,
 } from './site-statique.js';
-import type { DepotQuarantaine } from './envoi-presigne.js';
+import type { AccesPresigne, DepotQuarantaine } from './envoi-presigne.js';
 import {
   analyserSource,
   controlerArchiveDeposee,
@@ -67,6 +67,12 @@ export interface PorteStatique {
   /** SEC-13 : ClamAV (clamd). Absent : tout dépôt est refusé (refus par défaut). */
   readonly analyseur: AnalyseurAntivirus | undefined;
   readonly limites?: LimitesArchive;
+  /**
+   * Accès présigné à la quarantaine tel que le CLIENT le joint (point d'accès S3 public, clé qui n'a aucun droit sur la
+   * zone servie) : sert à délivrer l'URL de dépôt de l'archive (http/sites-statiques.ts). Absent : la route de dépôt
+   * répond 501, rien n'est signé.
+   */
+  readonly acces?: AccesPresigne;
 }
 
 /** Clé, en quarantaine, de l'archive désignée par son empreinte SHA-256 (APP-03). */
