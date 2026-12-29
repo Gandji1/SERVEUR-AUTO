@@ -1,0 +1,12 @@
+# Liste blanche : seul ce que l'image lit entre dans le contexte (ni .git, ni secrets, ni wt/, ni node_modules).
+*
+!package.json
+!package-lock.json
+!tsconfig.base.json
+!contracts
+!apps/api
+!apps/web/package.json
+!infra/platform/admission/espace-locataire.yaml
+**/node_modules
+**/dist
+**/*.tsbuildinfo

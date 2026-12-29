@@ -1,0 +1,61 @@
+# Panneau d'administration (apps/web) : image infra/images/panneau (Caddy sans privilège, fichiers statiques + relais
+# de /api vers le Service `souverain-api`). Même contraintes que l'API (plan-de-controle.yaml) : deux instances sur des
+# nœuds distincts, non root, système de fichiers en lecture seule, aucun jeton de compte de service, aucun secret
+# (le panneau n'en porte aucun : la session se tient côté API). L'image `souverainnet/panneau:essai` est remplacée par
+# infra/platform/deploiement/rendre.sh. Exposition : interne (ClusterIP). Le panneau n'est PAS public
+# (infra/reseau/flux-publics.yaml, « jamais_publics ») : accès par le réseau de gestion ou le VPN ; la route de
+# passerelle éventuelle est infra/passerelle/route-panneau.sql (décision du MOA, voir son en-tête).
+# Valeurs de ressources : sans source dans le TDR, posées au plus juste et listées dans les décisions du MOA.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: souverain-panneau, namespace: souverain-controle, labels: { app: souverain-panneau } }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: souverain-panneau } }
+  template:
+    metadata: { labels: { app: souverain-panneau } }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      topologySpreadConstraints:
+        - {
+            maxSkew: 1,
+            topologyKey: kubernetes.io/hostname,
+            whenUnsatisfiable: DoNotSchedule,
+            labelSelector: { matchLabels: { app: souverain-panneau } },
+          }
+      containers:
+        - name: panneau
+          image: souverainnet/panneau:essai
+          ports: [{ name: http, containerPort: 8080 }]
+          env:
+            - { name: SOUVERAIN_API_AMONT, value: 'souverain-api.souverain-controle.svc:8080' }
+          securityContext:
+            { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { cpu: 500m, memory: 128Mi }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+          readinessProbe: { httpGet: { path: /sante, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /sante, port: http }, periodSeconds: 20, failureThreshold: 3 }
+      volumes: [{ name: tmp, emptyDir: { sizeLimit: 16Mi } }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: souverain-panneau
+  namespace: souverain-controle
+  labels: { app: souverain-panneau }
+spec:
+  type: ClusterIP
+  selector: { app: souverain-panneau }
+  ports:
+    - { name: http, port: 8080, targetPort: http, protocol: TCP }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: souverain-panneau, namespace: souverain-controle }
+spec:
+  minAvailable: 1
+  selector: { matchLabels: { app: souverain-panneau } }

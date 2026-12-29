@@ -20,6 +20,12 @@ routes `/applications` dans `apps/api/src/http/serveur.ts`, câblage dans `apps/
 Convention d'image : le dépôt est `<identifiant de l'organisation>/<nom>` ; `metadata.organization` du manifeste est cet
 identifiant. La charge utile de la signature doit porter `docker-reference` égale au dépôt.
 
+## Images et manifestes de l'API et du panneau
+
+`infra/images/construire.sh api|panneau` construit les images (ni publication ni signature : chaîne T2-06) ;
+`api-service.yaml` et `panneau.yaml` sont les manifestes ; `rendre.sh` pose l'image du registre par empreinte. Variables de
+l'API : `docs/exploitation/variables-api.md`. Essai : `tests/infra/images-application.test.ts`.
+
 ## Non vérifié ou non livré
 
 - `PorteDonnees` (sauvegarde avant migration, sauvegarde finale, migration) : aucune implémentation réelle (aucun

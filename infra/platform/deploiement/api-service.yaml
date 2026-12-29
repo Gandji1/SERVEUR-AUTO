@@ -1,0 +1,15 @@
+# Service du plan de contrôle : adresse stable de l'API pour le panneau (relais /api) et les clients du réseau de
+# gestion. Le Deployment `souverain-api` est celui de infra/grappe/plan-de-controle.yaml (son image `souverainnet/api:essai`
+# est remplacée par infra/platform/deploiement/rendre.sh avec l'empreinte de l'image construite par
+# infra/images/construire.sh api). Interne à la grappe (ClusterIP) : l'API n'est jamais exposée directement (INF-05).
+apiVersion: v1
+kind: Service
+metadata:
+  name: souverain-api
+  namespace: souverain-controle
+  labels: { app: souverain-api }
+spec:
+  type: ClusterIP
+  selector: { app: souverain-api }
+  ports:
+    - { name: http, port: 8080, targetPort: 8080, protocol: TCP }
