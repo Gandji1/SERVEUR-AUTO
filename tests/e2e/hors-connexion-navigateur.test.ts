@@ -60,7 +60,10 @@ async function ouvrir(
   const ctx = await navigateur.newContext();
   ouverts.push({ site, ctx });
   const jeton = o.jeton === undefined ? l.jeton : o.jeton;
-  if (jeton !== null) await ctx.addInitScript((j) => localStorage.setItem('jeton', j), jeton);
+  if (jeton !== null)
+    await ctx.addInitScript((j) => {
+      localStorage.setItem('jeton', j);
+    }, jeton);
   const page = await ctx.newPage();
   await page.goto(`${site.origine}/`);
   await page.waitForFunction(() => '__pret' in window, undefined, { timeout: 20_000 });
@@ -104,12 +107,6 @@ async function rebrancher(o: { site: SiteHttp; ctx: BrowserContext }): Promise<v
 }
 const bandeau = (page: Page): Promise<string> =>
   page.evaluate(() => document.getElementById('souverain-etat')?.textContent ?? '');
-const ecriture = (cible: string, charge: unknown, base: number | null = null) => ({
-  type: 'document.ecrire',
-  cible,
-  base,
-  charge,
-});
 const documents = async (applicationId: string): Promise<Record<string, number>> => {
   const r = await b.pool.query<{ cle: string; version: number }>(
     'SELECT cle, version FROM documents_hors_connexion WHERE application_id = $1',
@@ -198,8 +195,12 @@ describe('APP-17 CLI-23 CLI-30 : le cache ne couvre que ce que le locataire a d�
               for (const x of (e.target as IDBRequest<{ url: string; ajouteLe: number }[]>).result)
                 if (x.url.endsWith('/catalogue')) s.put({ ...x, ajouteLe: Date.now() - 40 * 86_400_000 });
             };
-            t.oncomplete = () => ok();
-            t.onerror = () => ko(new Error('idb'));
+            t.oncomplete = () => {
+              ok();
+            };
+            t.onerror = () => {
+              ko(new Error('idb'));
+            };
           };
         }),
     );
@@ -222,7 +223,7 @@ describe('APP-17 CLI-23 CLI-30 : le cache ne couvre que ce que le locataire a d�
     const msg = await o.page.evaluate(() =>
       SouverainHorsConnexion.ajouter({ type: 'document.ecrire', cible: 'x', base: null, charge: 1 }).then(
         () => 'accepte',
-        (e: Error) => e.message,
+        (e: unknown) => (e as Error).message,
       ),
     );
     expect(msg).toBe('Ce site ne déclare pas d’écriture hors connexion');
@@ -295,8 +296,8 @@ describe('CLI-24 CLI-30 E-16 E-23 : file d’écritures, état visible, aucune �
           }),
         i,
       );
-    await o.page.waitForFunction(
-      () => document.getElementById('souverain-etat')?.textContent?.includes('non synchronisées') === true,
+    await o.page.waitForFunction(() =>
+      (document.getElementById('souverain-etat')?.textContent ?? '').includes('non synchronisées'),
     );
     expect(await bandeau(o.page)).toBe('Hors connexion, données non synchronisées (3)');
     expect(await o.page.evaluate(() => document.getElementById('souverain-etat')?.getAttribute('role'))).toBe('status');
@@ -337,7 +338,7 @@ describe('CLI-24 CLI-30 E-16 E-23 : file d’écritures, état visible, aucune �
         i,
       );
     await o.page.waitForFunction(
-      () => document.getElementById('souverain-etat')?.textContent?.includes('non synchronisées') === true,
+      () => (document.getElementById('souverain-etat')?.textContent ?? '').includes('non synchronisées'),
       undefined,
       { timeout: 20_000 },
     );
@@ -363,7 +364,7 @@ describe('CLI-24 CLI-30 E-16 E-23 : file d’écritures, état visible, aucune �
       SouverainHorsConnexion.ajouter({ type: 'document.ecrire', cible: 'a/1', base: null, charge: 1 }),
     );
     await o.page.waitForFunction(
-      () => document.getElementById('souverain-etat')?.textContent?.includes('non synchronisées') === true,
+      () => (document.getElementById('souverain-etat')?.textContent ?? '').includes('non synchronisées'),
       undefined,
       { timeout: 20_000 },
     );
@@ -403,8 +404,8 @@ describe('CLI-24 CLI-30 E-16 E-23 : file d’écritures, état visible, aucune �
     await b.viderDebit();
     await rebrancher(o);
     await jusqua(o.page, async () => (await SouverainHorsConnexion.file()).some((x) => x.statut === 'conflit'));
-    await o.page.waitForFunction(
-      () => document.getElementById('souverain-etat')?.textContent?.includes('conflit') === true,
+    await o.page.waitForFunction(() =>
+      (document.getElementById('souverain-etat')?.textContent ?? '').includes('conflit'),
     );
     expect(await bandeau(o.page)).toContain('1 conflit(s) à résoudre');
     expect(
@@ -454,7 +455,9 @@ describe('CLI-24 CLI-30 E-16 E-23 : file d’écritures, état visible, aucune �
     expect(await bandeau(o.page)).toContain('1 actions en attente');
     expect(await registre(o.applicationId)).toBe(0);
     await b.viderDebit();
-    await o.page.evaluate((j) => localStorage.setItem('jeton', j), l.jeton);
+    await o.page.evaluate((j) => {
+      localStorage.setItem('jeton', j);
+    }, l.jeton);
     await o.page.evaluate(() => SouverainHorsConnexion.synchroniser());
     await jusqua(o.page, async () => (await SouverainHorsConnexion.file()).length === 0);
     expect(await documents(o.applicationId)).toEqual({ 's/1': 1 });

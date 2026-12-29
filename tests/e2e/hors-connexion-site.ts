@@ -46,7 +46,11 @@ export async function demarrerSite(o: { api: string; nom: string }): Promise<Sit
     droitAccorde: true,
     fermer: async () => {
       site.serveur.closeAllConnections();
-      await new Promise<void>((ok) => site.serveur.close(() => ok()));
+      await new Promise<void>((ok) =>
+        site.serveur.close(() => {
+          ok();
+        }),
+      );
     },
   };
   const relayer = (req: IncomingMessage, rep: ServerResponse, chemin: string, corps: string | null): void => {
@@ -95,15 +99,24 @@ export async function demarrerSite(o: { api: string; nom: string }): Promise<Sit
       rep.end(corps);
     };
     // Relais de la passerelle : `/_souverain/…` vers l'API (la même table que docs/exploitation/hors-connexion.md).
-    if (u.pathname === '/_souverain/sw.js') return relayer(req, rep, `${base}/sites/${o.nom}/sw.js`, null);
-    if (u.pathname === '/_souverain/hors-connexion.js') return relayer(req, rep, `${base}/client.js`, null);
-    if (u.pathname === '/_souverain/politique') return relayer(req, rep, `${base}/sites/${o.nom}/politique`, null);
+    if (u.pathname === '/_souverain/sw.js') {
+      relayer(req, rep, `${base}/sites/${o.nom}/sw.js`, null);
+      return;
+    }
+    if (u.pathname === '/_souverain/hors-connexion.js') {
+      relayer(req, rep, `${base}/client.js`, null);
+      return;
+    }
+    if (u.pathname === '/_souverain/politique') {
+      relayer(req, rep, `${base}/sites/${o.nom}/politique`, null);
+      return;
+    }
     if (u.pathname === '/_souverain/actions' && req.method === 'POST') {
       const morceaux: Buffer[] = [];
       req.on('data', (m: Buffer) => morceaux.push(m));
-      req.on('end', () =>
-        relayer(req, rep, `${base}/sites/${o.nom}/actions`, Buffer.concat(morceaux).toString('utf8')),
-      );
+      req.on('end', () => {
+        relayer(req, rep, `${base}/sites/${o.nom}/actions`, Buffer.concat(morceaux).toString('utf8'));
+      });
       return;
     }
     const taille = /^\/gros\/(\d+)\.(\d+)$/.exec(u.pathname);
@@ -113,27 +126,48 @@ export async function demarrerSite(o: { api: string; nom: string }): Promise<Sit
       return;
     }
     switch (u.pathname) {
-      case '/':
-        return html(200, page('Accueil'));
-      case '/catalogue':
-        return html(200, page('Catalogue'), 'public, max-age=60');
+      case '/': {
+        html(200, page('Accueil'));
+        return;
+      }
+      case '/catalogue': {
+        html(200, page('Catalogue'), 'public, max-age=60');
+        return;
+      }
       case '/produit/1':
-      case '/produit/2':
-        return html(200, page(`Produit ${u.pathname.slice(-1)}`));
-      case '/secret':
-        return html(200, page('Non déclaré'));
-      case '/compte':
-        return html(200, page('Mon compte'), 'private, max-age=0');
-      case '/sans-stockage':
-        return html(200, page('Jamais stocké'), 'no-store');
-      case '/produit/rouge':
-        return html(200, page('Variante'), 'private');
-      case '/droit':
-        return site.droitAccorde ? html(200, page('Droit accordé'), 'public') : html(403, page('Interdit'));
-      case '/page':
-        return html(200, page('Avec requête'));
-      default:
-        return html(404, page('Introuvable'));
+      case '/produit/2': {
+        html(200, page(`Produit ${u.pathname.slice(-1)}`));
+        return;
+      }
+      case '/secret': {
+        html(200, page('Non déclaré'));
+        return;
+      }
+      case '/compte': {
+        html(200, page('Mon compte'), 'private, max-age=0');
+        return;
+      }
+      case '/sans-stockage': {
+        html(200, page('Jamais stocké'), 'no-store');
+        return;
+      }
+      case '/produit/rouge': {
+        html(200, page('Variante'), 'private');
+        return;
+      }
+      case '/droit': {
+        if (site.droitAccorde) html(200, page('Droit accordé'), 'public');
+        else html(403, page('Interdit'));
+        return;
+      }
+      case '/page': {
+        html(200, page('Avec requête'));
+        return;
+      }
+      default: {
+        html(404, page('Introuvable'));
+        return;
+      }
     }
   });
   await new Promise<void>((ok) => site.serveur.listen(0, '127.0.0.1', ok));

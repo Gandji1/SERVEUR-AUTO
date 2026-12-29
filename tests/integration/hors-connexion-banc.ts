@@ -10,6 +10,7 @@ import { enregistrerEvenement } from '../../apps/api/src/donnees/evenements.js';
 import type { Banc, Locataire } from './api-base.js';
 
 export interface SiteEssai {
+  readonly extension: string;
   readonly applicationId: string;
   readonly nom: string;
 }
@@ -85,6 +86,6 @@ export async function creerSite(
       `INSERT INTO routes_application (application_id, nom_complet, espace, service, port, actif) VALUES ($1, $2, $3, 'web', 8080, true)`,
       [id, complet, `t-${etiquette}`],
     );
-    return { applicationId: id, nom: complet };
+    return { applicationId: id, nom: complet, extension: ext };
   });
 }
