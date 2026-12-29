@@ -26,7 +26,7 @@ pousse, puis met à jour la colonne « État » ci-dessous. Tu merges alors son 
 | N° | Maillon | Qui | Entrée requise | Sortie (livrable) | Migrations | État |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | Dépôt et déploiement du code : formats (dossier, zip, tar, fichiers), sans limite de taille, code et base liés en une paire, construction BuildKit sans privilèges, retour arrière de la paire (APP-05, APP-06) | coordinateur (agent h44) | — | routes de dépôt multipartie, déploiement par paire, rôle `constructeur`, `docs/exploitation/depot-de-code.md` | 0114-0116 | EN COURS |
-| 2 | Back-office de maintenance (tableau, fenêtres, paquet de diagnostic sans secret) et dispositions IA : jeton à portée réduite, propositions de changement à approbation humaine, kit `poste-amelioration/` | coordinateur (agent h45) | — | routes `/maintenance/*`, jeton de poste, circuit de proposition, `docs/exploitation/maintenance-assistee-par-ia.md` | 0117-0119 | EN COURS |
+| 2 | Back-office de maintenance (tableau, fenêtres, paquet de diagnostic sans secret) et dispositions IA : jeton à portée réduite, propositions de changement à approbation humaine, kit `poste-amelioration/` | coordinateur (agent h45) | — | routes `/maintenance/*`, jeton de poste, circuit de proposition, `docs/exploitation/maintenance-assistee-par-ia.md` | 0117-0119 | **FINI, fusionné et poussé (voir « Sorties disponibles »)** |
 | 3 | **P0-2 — pont de courriel dans les deux sens** : récepteur SMTP entrant derrière une interface (aucun composant choisi), contrôles SPF/DKIM/DMARC du courrier entrant, taille et débit, anti-abus, refus journalisés ; lien avec le courriel interne (T5-03, Stalwart ADR-48) via `LivraisonInterne`. **Le verrou D33 reste fermé** | **Edmond** | — (indépendant des maillons 1 et 2) | récepteur entrant testé avec un émetteur SMTP local, `docs/exploitation/pont-courriel.md` complété | 0120-0124 | À FAIRE (maintenant) |
 | 4 | **P0-1 (étapes 1 à 3) — erratum brouillon, réglages éditables, plan de contrôle sans effet sur les sites** : brouillon d'erratum dans `docs/errata/` (« Approuvé par » VIDE) ; table `reglages_plateforme` + routes `GET/PUT /settings` (droit `plateforme.configurer`, validation par `reglages.json`, audit, retour à la valeur précédente) ; essai INV-08 : l'API et le panneau arrêtés, un site d'essai continue de répondre | **Edmond** | — (indépendant des maillons 1 et 2) | routes + écran « Réglages » (un commit séparé dans `apps/web`) + essai INV-08 | 0125-0129 | À FAIRE (juste après le 3) |
 | 5 | Fusion des maillons 1 et 2 : portes, ADM-12, `ATTENDU`, archives reconstruites | coordinateur | maillons 1 et 2 `FINI` | branche `ccr-5fc13b2f-msja0i` à jour, **annonce « PRÊT pour le maillon 6 » dans ce fichier** | — | EN ATTENTE |
@@ -60,3 +60,25 @@ aucune dépendance, en tenant tes plages de migrations ; tu le notes dans `retou
   liste (niveau de modification du code depuis le panneau, signature d'un déploiement à chaud, IA autorisées, adresse publique du pont,
   levée du verrou D33, signature d'E-36) restent au MOA : ne les tranche pas.
 - **Plages de migrations** : coordinateur 0114-0119 ; Edmond 0120-0139 selon le tableau ; aucune autre.
+
+## Sorties disponibles (à réutiliser, ne pas refaire)
+
+### Maillon 2 — FINI (commit de fusion sur `ccr-5fc13b2f-msja0i`)
+Pour le maillon 6 (parcours IA, commande unique des portes, `evolution-du-code.md`) :
+- **Jeton de poste** : `POST /maintenance/postes` avec `{nom, portees: ['poste:lire','poste:proposer'], dureeHeures (1 à 168, défaut 24), motif,
+  confirmer: true}` (droit `poste_amelioration.gerer`, super-administrateur). Le jeton `pst_…` n'est montré qu'une fois. Révocation :
+  `POST /maintenance/postes/{id}/actions/revoquer`. Le jeton est refusé (401) sur toutes les routes de plateforme ; il ne peut ni approuver ni appliquer.
+- **Lecture** : `Authorization: Bearer pst_…` sur `GET /poste/etat`, `/poste/diagnostic` (en-tête `x-diagnostic-empreinte` = SHA-256 du JSON
+  canonique ; aucun secret, adresses privées masquées), `/poste/changements`, `/poste/jeton`.
+- **Proposition** : `POST /poste/propositions` (`Idempotency-Key` UUID ; corps `{titre, description, cible: application|parametre|manifeste|infrastructure,
+  empreinte: 'sha256:<64 hex>', diagnosticEmpreinte?}`) → changement `DEMANDEE`, origine `poste_amelioration`, qui suit ensuite les étapes
+  humaines habituelles `/changes/*` (seconde approbation, journal scellé). Suivi humain : `GET /maintenance/propositions`.
+- **Scripts du kit** (`infra/livraison/poste-amelioration/`, copiés dans l'archive d'administration) : `recuperer-diagnostic.sh`,
+  `proposer-changement.sh` (calcule l'empreinte par `sha256sum` du fichier de contenu : réutilisable tel quel pour une branche ou un correctif),
+  `commandes-portes.txt`, `CLAUDE.md.exemple`. Variables : `SOUVERAIN_API_URL`, `SOUVERAIN_POSTE_JETON_FICHIER` (mode 0600).
+  Codes de sortie : 2 configuration, 3 empreinte non concordante, 4 jeton ou portée refusés, 5 échec.
+- **Documents** : `docs/exploitation/maintenance-assistee-par-ia.md` (principe) et `back-office-maintenance.md`. **Reste à écrire (maillon 6)** :
+  la commande unique qui enchaîne les portes et `docs/exploitation/evolution-du-code.md`.
+- **Maintenance** (utile pour tes essais de déploiement à chaud) : fenêtres de maintenance (page 503 par site avec `Retry-After`),
+  redémarrage progressif d'un service (`POST /maintenance/services/{nom}/actions/redemarrer`, pause de 120 s entre redémarrages),
+  `GET /maintenance/tableau`. Non défini dans le dépôt : le droit Kubernetes de l'API sur `deployments` et `statefulsets` (décision du MOA).
