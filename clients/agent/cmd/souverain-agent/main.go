@@ -14,10 +14,13 @@ const aide = `souverain-agent ` + "%s" + `
 Commandes :
   run                    sert le résolveur local (lancé par le service, jamais en administrateur)
   activer [-oui]         active le client sur cet appareil (demande votre accord ; sauvegarde l'état antérieur)
+  activer -silencieux    sans question : refusé, sauf sur un appareil administré par une organisation (paquet N3, CLI-19)
   desactiver [-oui]      désactive le client et rétablit l'état antérieur (deux actions : la commande, puis la confirmation)
   desinstaller [-oui]    rétablit l'état antérieur et efface les données de l'agent (appelée par la désinstallation du paquet)
   statut [-json]         état local, sans accès au réseau
   actualiser             récupère la configuration signée (et les mises à jour si elles sont automatiques)
+  repli [-json] <nom>    si les noms sont bloqués : cherche comment atteindre ce site (CLI-28), sans rien installer
+  importer -dossier D    accepte des fichiers signés remis hors ligne (configuration, fichier d'amorçage ; CLI-03)
   mettre-a-jour [-oui]   cherche une mise à jour signée ; -oui l'applique
   retour-arriere [-oui]  rétablit la version précédente
   routage appliquer|retirer   (service) règle la résolution sélective de systemd-resolved
@@ -45,6 +48,10 @@ func main() {
 		err = cmdStatut(args)
 	case "actualiser":
 		err = cmdActualiser(args)
+	case "repli":
+		err = cmdRepli(args)
+	case "importer":
+		err = cmdImporter(args)
 	case "mettre-a-jour":
 		err = cmdMettreAJour(args)
 	case "retour-arriere":
