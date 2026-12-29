@@ -140,6 +140,23 @@ migration 0056) à créer par le propriétaire de la base avec un mot de passe d
 (apps/api/src/outils/exporter-autonomie.ts) dans `principal.ts`, déploiement de Prometheus/Alloy avec `--storage.tsdb.retention.time=1y`. Tout ce qui est capteur, onduleur, batterie,
 groupe, liaison réelle : « non vérifié » (voir infra/supervision/autonomie/README.md).
 
+T5-06, T5-07 (facturation, modèle de coûts, contrat ; h36), tous paramétrables ou posés sans source du TDR, à fixer ou valider par le MOA et le juriste (JUR-12) :
+(1) AUCUNE valeur fiscale ou légale n'est codée : devise, décimales, taxes (code, libellé, taux), mentions obligatoires, échéance, délais de relance
+(rappel, préavis, limitation, suspension), délai de suppression pour impayé et prix de chaque classe et ressource viennent des paramètres et plans publiés par le
+super-administrateur ; sans eux l'émission est refusée (409, échec fermé) ; (2) conservation des factures (durée légale) : aucune purge n'existe, les
+documents sont conservés indéfiniment (immuables) tant que le MOA n'a pas fixé la durée ; (3) numérotation : une série par type (facture, avoir) et par région, préfixe et
+largeur au choix du MOA (E-35, largeur 4 à 12), jamais réutilisée ni modifiée ; une facture annulée par avoir garde son numéro ; (4) arrondi : moitié vers le haut, ligne par
+ligne, puis taxes par taux ; prix en millionièmes d'unité ; (5) quantités facturées : moyenne arithmétique des échantillons (mémoire, processeur, stockage) ou cumul (trafic),
+sans prorata d'un mois partiel ; sauvegardes non mesurées donc non facturées ; mesures arrivées après l'émission non reprises (avoir ou régularisation) ; (6) un seul avoir total par
+facture, avoirs partiels plafonnés au montant restant, aux taux de la facture ; (7) paiements saisis à la main (virement, paiement mobile, espèces, autre), annulation motivée ;
+un paiement en ligne (FIN-04) n'est qu'un point d'extension DÉSACTIVÉ par défaut (501 `PAYMENT_CONNECTOR_DISABLED`) : aucun prestataire ni dépendance externe n'est choisi par
+délégation ; (8) relances : une étape n'est franchie que si la précédente a été enregistrée ; la suspension est celle d'ADM-08 ; aucune suppression pour impayé avant le délai
+contractuel ; l'envoi effectif des rappels au locataire dépend de la messagerie interne (T5-03, non livrée) : seuls les enregistrements sont produits ; (9) modèle de coûts : montants
+mensuels, nature fixe ou variable et clé de répartition (égale, processeur, mémoire, stockage, trafic) fournis par le MOA ; un modèle publié est figé, un nouveau ne prend pas effet
+dans un mois passé ; recette = factures du mois hors taxes moins avoirs ; seuil de rentabilité = coûts fixes / marge unitaire moyenne, arrondi au locataire supérieur ; la comparaison avec des mesures de PRODUCTION
+(factures de fournisseurs réelles) reste « non vérifié » avant l'installation ; (10) contrat (JUR-07) : gabarit non validé, tous ses champs (droit, juridiction, durée, responsabilité, crédits de
+service, conservation, confidentialité…) sont des décisions du MOA ou du juriste, sans valeur par défaut ; les engagements de service sont recopiés du §8.5 du TDR (un test les compare).
+
 ## Procédure d'intégration
 EDMOND pousse `edmond/<ticket>` avec rapport en tête du dernier message de commit. Le PRINCIPAL fusionne, rejoue portes
 et tests, lance le vérificateur indépendant, met à jour `plan/statut.csv`, pousse sur les trois branches.
