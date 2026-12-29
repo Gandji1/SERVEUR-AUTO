@@ -1,0 +1,41 @@
+# Valkey du plan de contrôle (SOUVERAIN_VALKEY : débit partagé et temps réel). Une instance, sans persistance :
+# l'état qu'elle porte est reconstruit (compteurs de débit, canaux). Image figée par empreinte (versions.lock),
+# posée par infra/installation/roles/plateforme.sh à la place de @IMAGE_VALKEY@. Mot de passe : Secret `souverain-valkey`
+# (clé `motdepasse`), tiré au hasard sur place. Interne à la grappe (ClusterIP). Une seule instance = point de
+# défaillance du débit partagé : à confirmer ou à répliquer par le MOA (décision, aucune source dans le TDR).
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: souverain-valkey, namespace: souverain-controle, labels: { app: souverain-valkey } }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: souverain-valkey } }
+  template:
+    metadata: { labels: { app: souverain-valkey } }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: valkey
+          image: '@IMAGE_VALKEY@'
+          args: ['valkey-server', '--save', '', '--appendonly', 'no', '--requirepass', '$(VALKEY_MOTDEPASSE)']
+          env:
+            - name: VALKEY_MOTDEPASSE
+              valueFrom: { secretKeyRef: { name: souverain-valkey, key: motdepasse } }
+          ports: [{ name: valkey, containerPort: 6379 }]
+          securityContext:
+            { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          volumeMounts: [{ name: donnees, mountPath: /data }]
+          readinessProbe: { tcpSocket: { port: valkey }, periodSeconds: 5 }
+      volumes: [{ name: donnees, emptyDir: {} }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: souverain-valkey, namespace: souverain-controle, labels: { app: souverain-valkey } }
+spec:
+  type: ClusterIP
+  selector: { app: souverain-valkey }
+  ports: [{ name: valkey, port: 6379, targetPort: 6379 }]

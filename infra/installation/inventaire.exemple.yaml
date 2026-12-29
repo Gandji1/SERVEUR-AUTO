@@ -1,0 +1,87 @@
+# Inventaire d'installation SouverainNet — EXEMPLE (aucune valeur réelle, aucun secret).
+# Copier hors dépôt, remplacer les valeurs, puis : installer.sh --inventaire inventaire.yaml --simuler
+# Les adresses 192.0.2.0/24 et 203.0.113.0/24 sont des adresses de documentation (RFC 5737) : à remplacer par
+# celles attribuées par l'opérateur. Le domaine d'amorçage est celui que le MOA a acquis (décision D2).
+version: 1
+domaine: exemple.invalid
+region: mere
+# Adresse virtuelle de l'API Kubernetes (keepalived, ADR-45) avec la longueur du préfixe du réseau de gestion.
+api_virtuelle: 10.60.0.10/24
+# Miroir interne des images (Zot du socle) : les images sont tirées d'ici, par empreinte de versions.lock.
+registre_images: registre.site.souverain.internal:5000
+# Facultatif : machine sans Internet (dossier de fichiers préparés) ou miroir interne des binaires publiés.
+# sources:
+#   dossier_local: /srv/souverain/sources
+#   binaires: https://miroir.site.souverain.internal/k3s
+#   k3s_sha256: <somme sha256 du binaire k3s, relevée sur la publication par le MOA>
+machines:
+  - nom: bas-1
+    adresse: 10.60.0.2
+    interface: eno1
+    roles: [socle]
+    socle: { pair: 10.60.0.3 }
+  - nom: bas-2
+    adresse: 10.60.0.3
+    interface: eno1
+    roles: [socle]
+    socle: { pair: 10.60.0.2 }
+  - nom: poly-1
+    adresse: 10.60.0.11
+    interface: eno1
+    roles: [serveur-controle, plateforme, dns, passerelle, identite]
+    dns:
+      fonction: primaire
+      adresse_autorite: 10.60.0.11
+      reseau_administration: 10.60.0.0/24
+      secondaires: [10.60.0.12, 10.60.0.13]
+    passerelle:
+      image: registre.site.souverain.internal:5000/souverainnet/passerelle
+      empreinte: sha256:0000000000000000000000000000000000000000000000000000000000000000
+    identite:
+      hote: connexion.exemple.invalid
+      mandataires: 10.60.0.11
+    plateforme:
+      api:
+        depot: registre.site.souverain.internal:5000/souverainnet/api
+        empreinte: sha256:0000000000000000000000000000000000000000000000000000000000000000
+      panneau:
+        depot: registre.site.souverain.internal:5000/souverainnet/panneau
+        empreinte: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  - nom: poly-2
+    adresse: 10.60.0.12
+    interface: eno1
+    roles: [serveur-controle, dns, passerelle]
+    dns:
+      fonction: secondaire
+      adresse_autorite: 10.60.0.12
+      reseau_administration: 10.60.0.0/24
+      primaire: 10.60.0.11
+      frontal:
+        adresse: 192.0.2.21
+        reseaux_locaux: [10.70.8.0/22]
+        extensions: []
+        debit_par_source: 50
+        certificat_provisoire: true
+    passerelle:
+      image: registre.site.souverain.internal:5000/souverainnet/passerelle
+      empreinte: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  - nom: poly-3
+    adresse: 10.60.0.13
+    interface: eno1
+    roles: [serveur-controle, dns]
+    dns:
+      fonction: secondaire
+      adresse_autorite: 10.60.0.13
+      reseau_administration: 10.60.0.0/24
+      primaire: 10.60.0.11
+      frontal:
+        adresse: 192.0.2.22
+        reseaux_locaux: [10.70.8.0/22]
+        extensions: []
+        debit_par_source: 50
+        certificat_provisoire: true
+  - nom: calcul-1
+    adresse: 10.60.0.21
+    interface: eno1
+    roles: [noeud-travail]
+    noeud: { id: calcul-1-0001 }

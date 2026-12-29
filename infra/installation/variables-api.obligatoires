@@ -1,0 +1,33 @@
+# Variables obligatoires de l'API en profil prod (docs/exploitation/variables-api.md §1), avec leur origine :
+#   genere : tirée ou construite sur place par l'installateur (rôle plateforme) ; ne pas la fournir ;
+#   fourni : fournie par le MOA dans /etc/souverain/secrets/variables-api.env (modèle : variables-api.exemple.env).
+# tests/infra/installation.test.ts recoupe cette liste avec le tableau du document.
+SOUVERAIN_PG_MIGRATION genere
+SOUVERAIN_PG_APP genere
+SOUVERAIN_VALKEY genere
+SOUVERAIN_CLE_CURSEURS genere
+SOUVERAIN_CLE_CROCHETS genere
+SOUVERAIN_PLAGES_INTERNES fourni
+SOUVERAIN_PROXY_SORTIE fourni
+SOUVERAIN_OIDC_EMETTEUR fourni
+SOUVERAIN_OIDC_ACR fourni
+SOUVERAIN_IDP_COLLECTEUR_SECRET fourni
+SOUVERAIN_ANCRE_AUDIT fourni
+SOUVERAIN_ALERTES_URL fourni
+SOUVERAIN_CLES_CONFIGURATION fourni
+SOUVERAIN_DNS_CONFIG fourni
+SOUVERAIN_DNS_PRIMAIRE_API fourni
+SOUVERAIN_DNS_PRIMAIRE_ADRESSE fourni
+SOUVERAIN_DNS_SECONDAIRES_API fourni
+SOUVERAIN_DNS_CLE_API fourni
+SOUVERAIN_DNS_CLE_TSIG fourni
+SOUVERAIN_PASSERELLES_CONFIG fourni
+SOUVERAIN_CONSOMMATION_JOURNAL fourni
+SOUVERAIN_REGISTRE_INTERNE fourni
+SOUVERAIN_REGISTRE_URL fourni
+SOUVERAIN_CLES_SIGNATURE_IMAGES fourni
+SOUVERAIN_SYFT fourni
+SOUVERAIN_OSV_SCANNER fourni
+SOUVERAIN_OSV_BASE fourni
+SOUVERAIN_OSV_AGE_MAX_JOURS fourni
+SOUVERAIN_QUOTAS_DEFAUT fourni
