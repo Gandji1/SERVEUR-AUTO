@@ -696,9 +696,15 @@ describe('T2-01 — sous-domaines, enregistrements et transferts', () => {
       ),
     );
     // Le registre ne porte aucune table de boîtes : l'hébergement de courriel est hors périmètre (§2.3).
+    // Seules exceptions, exactes et sans joker : les trois tables du pont de courriel vers l'extérieur (D33, E-36,
+    // migrations 0110-0113), qui relaie des messages sans jamais les héberger ni créer de boîte. Toute autre table
+    // « boîte » ou « courriel » fait échouer l'essai.
+    const PONT = ['pont_courriel_arrets', 'pont_courriel_journal', 'pont_courriel_organisations'];
     const tables = await pool.query<{ t: string }>(
       `SELECT table_name AS t FROM information_schema.tables WHERE table_schema = 'public'
-         AND (table_name LIKE '%boite%' OR table_name LIKE '%mailbox%' OR table_name LIKE '%courriel%')`,
+         AND (table_name LIKE '%boite%' OR table_name LIKE '%mailbox%' OR table_name LIKE '%courriel%')
+         AND table_name <> ALL($1::text[])`,
+      [PONT],
     );
     expect(tables.rows.map((r) => r.t)).toEqual([]);
   });

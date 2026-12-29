@@ -60,6 +60,25 @@ export default tseslint.config(
     rules: { 'no-console': 'off' },
   },
   {
+    // APP-09/10 : exemples des modèles techniques, scripts Node autonomes livrés tels quels (sans TypeScript) ;
+    // les modules exportés n'ont donc pas d'annotation de types.
+    files: ['modeles/techniques/exemples/**/*.mjs'],
+    languageOptions: {
+      globals: {
+        process: 'readonly',
+        console: 'readonly',
+        fetch: 'readonly',
+        URL: 'readonly',
+        Buffer: 'readonly',
+        setTimeout: 'readonly',
+        AbortSignal: 'readonly',
+        setInterval: 'readonly',
+        clearInterval: 'readonly',
+      },
+    },
+    rules: { 'no-console': 'off', '@typescript-eslint/explicit-module-boundary-types': 'off' },
+  },
+  {
     // APP-08 : scripts navigateur des modèles de sites, livrés tels quels dans l'archive (hors projet TypeScript).
     files: ['modeles/sites/**/*.js'],
     ...tseslint.configs.disableTypeChecked,
