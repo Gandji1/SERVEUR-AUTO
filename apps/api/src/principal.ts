@@ -87,6 +87,10 @@ import { Redis } from 'iovalkey';
 import { creerJeton, PORTEES } from './domaine/jetons-api.js';
 import { creerOrganisation } from './domaine/organisations.js';
 import { alerteurHttp, remettreAlertesSecours } from './alertes.js';
+import { JournalRecent } from './domaine/diagnostic-sources.js';
+import { filtreAlertesMaintenance } from './domaine/maintenance.js';
+import { definirReglagesMaintenance } from './http/maintenance.js';
+import { redemarrageDeLEnvironnement, versionsDeLEnvironnement } from './infra/maintenance-redemarrage-env.js';
 import { dossierAncre, entrepotDossier, surveillerAudit } from './donnees/ancre-audit.js';
 import { collecterConnexions, type ConfigCollecte } from './domaine/connexions-idp.js';
 import { creerPool, transaction } from './donnees/base.js';
@@ -743,10 +747,20 @@ export async function demarrer(
   const urlValkey = env['SOUVERAIN_VALKEY'];
   const valkey = urlValkey === undefined ? undefined : new Redis(urlValkey, { maxRetriesPerRequest: 1 });
   const abonne = urlValkey === undefined ? undefined : new Redis(urlValkey);
+  // Back-office de maintenance : anneau du journal local (diagnostic), versions déployées, redémarrage (liste blanche).
+  const journalRecent = new JournalRecent();
+  const versionsDeployees = versionsDeLEnvironnement(env);
+  const redemarrage = redemarrageDeLEnvironnement(env);
+  definirReglagesMaintenance({
+    journalRecent,
+    ...(versionsDeployees !== undefined ? { versions: versionsDeployees } : {}),
+    ...(redemarrage !== undefined ? { redemarrage } : {}),
+  });
   const local = (niveau: string, message: string, champs?: Record<string, unknown>): void => {
     process.stderr.write(`${JSON.stringify({ niveau, message, ...champs })}\n`);
+    journalRecent.ajouter(niveau, message, champs);
   };
-  const astreintes =
+  const astreintesBrutes =
     urlAlertes === undefined
       ? undefined
       : alerteurHttp(urlAlertes, {
@@ -754,6 +768,19 @@ export async function demarrer(
             local('erreur', 'alerte non remise aux astreintes', { alerte: m });
           },
         });
+  // Fenêtre de maintenance en cours qui suspend les alertes : le niveau « alerte » n'est pas envoyé aux astreintes (il reste
+  // dans le journal local) ; le niveau « erreur » passe toujours.
+  const astreintes =
+    astreintesBrutes === undefined
+      ? undefined
+      : {
+          ...astreintesBrutes,
+          envoyer: filtreAlertesMaintenance(pool, astreintesBrutes.envoyer, {
+            retenue: (m) => {
+              local('info', 'alerte retenue : fenêtre de maintenance en cours', { alerte: m });
+            },
+          }),
+        };
   const proxy = env['SOUVERAIN_PROXY_SORTIE'];
   const [hoteProxy, portProxy] = proxy?.split(':') ?? [];
   const alerter = (niveau: 'alerte' | 'erreur', message: string, champs: Record<string, unknown>): void => {

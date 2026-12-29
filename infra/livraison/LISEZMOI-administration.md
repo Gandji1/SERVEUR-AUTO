@@ -56,6 +56,13 @@ cosign verify-blob --key cosign.pub --signature SHA256SUMS.sig \
 
 (`./installer somme` prouve que l'archive est intacte ; seule la signature prouve qu'elle vient de vous.)
 
+## Poste d'amélioration (Claude Code ou autre assistant, sous contrôle)
+
+Le dossier `poste-amelioration/` est le kit d'un poste d'administration où un assistant aide à améliorer le système : consignes
+à placer dans la copie de travail, récupération d'un diagnostic SANS secret, dépôt de PROPOSITIONS de changement (jamais appliquées
+seules : approbation humaine distincte), liste des portes. Lire `poste-amelioration/LISEZMOI.md` ; cadre complet :
+`docs/exploitation/maintenance-assistee-par-ia.md`. Jamais sur un serveur de production.
+
 ## NON VÉRIFIÉ (ENG-07)
 
 - Tout ce qui exige les machines réelles : démarrage des services par systemd, ports, TPM, disques, chiffrement, bascule réelle d'un poste.

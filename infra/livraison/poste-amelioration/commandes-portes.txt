@@ -1,0 +1,22 @@
+# Commandes des portes du dépôt SouverainNet, à lancer depuis la racine de la copie de travail avant toute proposition.
+# Une proposition dont une porte est rouge n'est pas déposée. Rien ne se lance contre la production.
+#
+# Porte complète (formatage, lint, types, tests, secrets, vulnérabilités, traçabilité) :
+make verifier
+#
+# Portes séparées :
+make -f Makefile.projet fmt
+make -f Makefile.projet lint
+make -f Makefile.projet typecheck
+make -f Makefile.projet test
+make -f Makefile.projet secrets
+make -f Makefile.projet vulnerabilites
+#
+# Équivalents directs :
+npx prettier --check --log-level warn apps tests contracts docs infra clients
+npx eslint --max-warnings 0 --ignore-pattern 'wt/**' --ignore-pattern '.claude/**' --ignore-pattern 'build/**' apps tests contracts
+npx tsc -b --pretty false
+python3 tools/trace.py
+#
+# Un test précis :
+npx vitest run tests/chemin/du/test.ts

@@ -147,6 +147,8 @@ administration() {
   mkdir -p "$D/exemples"
   cp "$D/infra/installation/inventaire.exemple.yaml" "$D/infra/installation/inventaire.exemple-multipostes.yaml" \
     "$D/infra/installation/variables-api.exemple.env" "$D/exemples/"
+  # Poste d'amélioration (IA sous contrôle) : kit à plat, pour qu'on le trouve sans chercher (copié du COMMIT, modes conservés).
+  cp -a "$D/infra/livraison/poste-amelioration" "$D/poste-amelioration"
   # Références d'images par empreinte (versions.lock) : ce que le MOA doit avoir dans son registre interne.
   {
     echo "# Images figées de versions.lock : nom version image@empreinte. Tirées PAR EMPREINTE depuis le registre interne du MOA"

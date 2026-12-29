@@ -181,3 +181,106 @@ export interface Tache {
   readonly tentatives: number;
   readonly creeLe: string;
 }
+
+/** Back-office de maintenance (GET /maintenance/tableau, contrat TableauMaintenance). */
+export interface AlerteMaintenance {
+  readonly source: string;
+  readonly niveau: 'alerte' | 'erreur';
+  readonly code: string;
+  readonly depuis: string | null;
+}
+export interface TableauMaintenance {
+  readonly genereLe: string;
+  readonly versions: { readonly api?: string; readonly panneau?: string; readonly commit?: string };
+  readonly noeuds: {
+    readonly total: number;
+    readonly parEtat: Readonly<Record<string, number>>;
+    readonly liste: readonly {
+      readonly id: string;
+      readonly nomHote: string | null;
+      readonly region: string;
+      readonly roles: readonly string[];
+      readonly etat: string;
+    }[];
+  };
+  readonly services: readonly { readonly code: string; readonly region: string; readonly etat: string }[];
+  readonly applications: readonly {
+    readonly id: string;
+    readonly nom: string;
+    readonly etat: string;
+    readonly deploiement: number | null;
+    readonly deployeLe: string | null;
+  }[];
+  readonly taches: {
+    readonly parEtat: Readonly<Record<string, number>>;
+    readonly seuilBlocageMinutes: number;
+    readonly bloquees: readonly {
+      readonly id: string;
+      readonly type: string;
+      readonly etat: string;
+      readonly tentatives: number;
+      readonly erreurCode: string | null;
+      readonly majLe: string | null;
+    }[];
+  };
+  readonly constructions: { readonly total: number; readonly dernieres24h: number; readonly derniere: string | null };
+  readonly pontCourriel: { readonly file: Readonly<Record<string, number>>; readonly arretsEnVigueur: number };
+  readonly alertes: readonly AlerteMaintenance[];
+  readonly sauvegardes: {
+    readonly derniere: { readonly sujet: string; readonly fin: string | null; readonly declencheur: string } | null;
+    readonly echecsSurSeptJours: number;
+    readonly dernierEssaiRestauration: {
+      readonly type: string;
+      readonly periode: string;
+      readonly etat: string;
+      readonly fin: string | null;
+    } | null;
+  };
+  readonly certificats: {
+    readonly horizonJours: number;
+    readonly proches: readonly {
+      readonly role: string;
+      readonly sujet: string;
+      readonly finValidite: string;
+      readonly joursRestants: number;
+    }[];
+  };
+  readonly quotas: readonly { readonly cle: string; readonly valeur: number }[];
+  readonly fenetres: readonly FenetreMaintenance[];
+}
+export interface FenetreMaintenance {
+  readonly id: string;
+  readonly titre: string;
+  readonly motif?: string;
+  readonly etat: 'PLANIFIEE' | 'EN_COURS' | 'TERMINEE' | 'ANNULEE';
+  readonly debut: string;
+  readonly fin: string;
+  readonly pageMaintenance: boolean;
+  readonly suspendreAlertes: boolean;
+  readonly sites?: readonly string[];
+}
+export interface ServicesRedemarrables {
+  readonly configure: boolean;
+  readonly elements: readonly { readonly nom: string; readonly description: string }[];
+}
+export interface PropositionPoste {
+  readonly id: string;
+  readonly changementId: string;
+  readonly jetonId: string;
+  readonly origine: 'poste_amelioration';
+  readonly diagnosticEmpreinte: string | null;
+  readonly creeLe: string;
+  readonly titre: string;
+  readonly etat: string;
+  readonly cible: string;
+}
+export interface JetonPosteVue {
+  readonly id: string;
+  readonly nom: string;
+  readonly portees: readonly string[];
+  readonly creePar: string;
+  readonly creeLe: string;
+  readonly expireLe: string;
+  readonly revoqueLe: string | null;
+  readonly dernierUsage: string | null;
+}

@@ -1,0 +1,38 @@
+# Poste d'amélioration de SouverainNet — consignes pour l'assistant (Claude Code ou autre)
+
+Copier ce fichier en `CLAUDE.md` (ou `AGENTS.md`, ou le format de votre outil) à la racine de la copie de travail du dépôt,
+puis l'adapter. Il décrit ce qu'un assistant a le droit de faire ici. Ces règles ne remplacent pas celles du dépôt
+(`docs/tdr/`, `docs/errata/`, `docs/decisions/registre.md`) : elles s'y ajoutent.
+
+## Où l'on travaille
+- Ce poste est une machine d'ADMINISTRATION du MOA (jamais un serveur de production, jamais une machine de client).
+- Le travail se fait sur une copie du dépôt, dans une BRANCHE dédiée (`amelioration/<sujet>`). Jamais sur la branche principale.
+- Aucune connexion de cet assistant à la production : ni SSH, ni `kubectl`, ni base de données, ni console d'administration.
+
+## Ce que l'assistant lit
+- Le paquet de diagnostic : `./recuperer-diagnostic.sh` (état et journaux récents SANS secret, adresses privées masquées).
+  L'empreinte du paquet est contrôlée par le script ; un paquet à l'empreinte non concordante n'est pas utilisé.
+- L'état résumé et le journal des changements : `./recuperer-diagnostic.sh --ressource etat` et `--ressource changements`.
+- Le code du dépôt et les documents `docs/`.
+
+## Ce que l'assistant propose
+- Un correctif dans la branche de travail, avec ses tests. Une exigence « faite » est prouvée par un test EXÉCUTÉ ;
+  ce qui n'a pas été exécuté s'écrit « non vérifié ».
+- Une PROPOSITION de changement : `./proposer-changement.sh` (jeton à portée réduite). Elle crée un changement « demandé » ;
+  elle n'applique rien. Un humain évalue, essaie en préproduction, approuve (une autre personne que le demandeur), déclenche.
+
+## Interdits (sans exception)
+- Toucher à la production, à des secrets réels, à des clés, à des mots de passe, à des jetons autres que le jeton du poste.
+- Écrire, afficher ou envoyer un secret : jeton, clé privée, mot de passe, URL avec identifiants. Si un secret apparaît dans un
+  paquet ou un journal, s'arrêter et le signaler au MOA.
+- Affaiblir, ignorer ou supprimer un test ; élargir un seuil sans décision écrite (ADR).
+- Contourner une porte, une revue ou une approbation ; pousser en force ; valider ce que l'on a proposé soi-même.
+- Changer un composant ou une version figée du dépôt sans décision du MOA (`versions.lock`).
+- Déclarer réussi ce qui n'a pas été exécuté.
+- Utiliser le jeton du poste pour autre chose que ces deux scripts.
+
+## Portes à passer avant toute proposition
+Voir `commandes-portes.txt`. Toutes doivent être vertes ; sinon la proposition n'est pas déposée.
+
+## En cas de doute
+Arrêter et demander au MOA. Une ambiguïté, une contradiction entre sources ou un composant à changer ne se résolvent pas seul.

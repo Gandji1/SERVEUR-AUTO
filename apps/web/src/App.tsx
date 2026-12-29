@@ -12,6 +12,7 @@ import { Donnees } from './ecrans/Donnees.js';
 import { Domaines } from './ecrans/Domaines.js';
 import { Facturation } from './ecrans/Facturation.js';
 import { Infrastructure } from './ecrans/Infrastructure.js';
+import { Maintenance } from './ecrans/Maintenance.js';
 import { AccesClients, SupportAbus } from './ecrans/Perimetre.js';
 import { Sauvegardes } from './ecrans/Sauvegardes.js';
 import { Securite } from './ecrans/Securite.js';
@@ -46,11 +47,22 @@ const ECRANS: readonly { readonly id: string; readonly cle: Cle }[] = [
   { id: 'facturation', cle: 'nav.facturation' },
   { id: 'support', cle: 'nav.support' },
   { id: 'autonomie', cle: 'nav.autonomie' },
+  { id: 'maintenance', cle: 'nav.maintenance' },
   { id: 'sessions', cle: 'nav.sessions' },
 ];
 
 /** Écrans qui lisent le plan de contrôle : absents de la démonstration (aucune donnée inventée pour eux). */
-const ECRANS_API = ['donnees', 'sauvegardes', 'securite', 'acces', 'services', 'facturation', 'support', 'autonomie'];
+const ECRANS_API = [
+  'donnees',
+  'sauvegardes',
+  'securite',
+  'acces',
+  'services',
+  'facturation',
+  'support',
+  'autonomie',
+  'maintenance',
+];
 
 function ecranCourant(): string {
   const h = window.location.hash.replace(/^#\/?/, '');
@@ -269,6 +281,7 @@ export function App(): ReactElement {
             {ecran === 'facturation' ? <Facturation api={api} surJournal={noter} /> : null}
             {ecran === 'support' ? <SupportAbus api={api} /> : null}
             {ecran === 'autonomie' ? <Autonomie api={api} surJournal={noter} /> : null}
+            {ecran === 'maintenance' ? <Maintenance api={api} surJournal={noter} /> : null}
           </>
         )}
       </main>

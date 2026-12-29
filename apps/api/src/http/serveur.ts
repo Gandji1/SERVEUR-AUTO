@@ -114,6 +114,7 @@ import {
 } from './pagination.js';
 import { correlationDe, enProbleme, TYPE_PROBLEME } from './problemes.js';
 import { creerControleurChangements } from './routes-changements.js';
+import { creerControleursMaintenance } from './maintenance.js';
 import { PLATEFORME as FLUX_PLATEFORME, RelaisTempsReel } from './temps-reel.js';
 import { validerCorps } from './validation.js';
 import { creerControleurDerogations } from './derogations-routes.js';
@@ -2573,6 +2574,14 @@ const CONTROLEURS = [
   ControleurChangements,
   ControleurMesuresMontantes,
   ControleurRemediations,
+  ...creerControleursMaintenance({
+    CONFIG,
+    Plateforme,
+    contextePlateforme,
+    idempotentPlateforme,
+    envoyer,
+    identifiant,
+  }),
 ] as const;
 
 export interface RoutePlateforme {

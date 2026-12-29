@@ -52,6 +52,8 @@ describe('ADM-01 — matrice complète des droits', () => {
       'derogation.approuver',
       'application.supprimer',
       'jeton_noeud.creer',
+      // Postes d'amélioration (IA sous contrôle) : jetons à portée réduite, réservés aux super-administrateurs.
+      'poste_amelioration.gerer',
     ])
       expect(TABLE_DROITS.actions.has(a), a).toBe(true);
   });

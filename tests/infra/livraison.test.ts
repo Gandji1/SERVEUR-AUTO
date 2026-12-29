@@ -21,6 +21,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
   appendFileSync,
 } from 'node:fs';
@@ -195,6 +196,27 @@ describe('ENG-08 ENG-01 : construction des deux archives', () => {
       .filter((l) => l !== '' && !l.startsWith('#'));
     expect(images.length).toBeGreaterThan(5);
     for (const l of images) expect(l, l).toMatch(/ \S+@sha256:[0-9a-f]{64}$/);
+  });
+
+  it("ENG-10 : l'archive d'administration porte le kit du poste d'amélioration (scripts exécutables, consignes, sans secret) et le dit dans son LISEZMOI", () => {
+    const d = extraire(sortie1, ADMIN, join(racineTmp, 'c-admin'));
+    for (const f of [
+      'CLAUDE.md.exemple',
+      'LISEZMOI.md',
+      'commandes-portes.txt',
+      'poste.env.exemple',
+      'commun.sh',
+      'recuperer-diagnostic.sh',
+      'proposer-changement.sh',
+    ])
+      expect(existsSync(join(d, 'poste-amelioration', f)), f).toBe(true);
+    for (const f of ['recuperer-diagnostic.sh', 'proposer-changement.sh'])
+      expect(statSync(join(d, 'poste-amelioration', f)).mode & 0o111, f).not.toBe(0);
+    expect(readFileSync(join(d, 'LISEZMOI-INSTALLATION.md'), 'utf8')).toContain('poste-amelioration/');
+    expect(existsSync(join(d, 'docs/exploitation/maintenance-assistee-par-ia.md'))).toBe(true);
+    // Les scripts du kit lisent leur environnement : aucun jeton ni adresse réels n'y sont écrits.
+    for (const f of readdirSync(join(d, 'poste-amelioration')))
+      expect(readFileSync(join(d, 'poste-amelioration', f), 'utf8'), f).not.toMatch(/pst_[0-9a-f]{16}/);
   });
 
   it("ENG-08 : l'archive client porte les exécutables, les paquets d'essai construits et le nécessaire pour fabriquer les siens", () => {
