@@ -139,7 +139,8 @@ export function calculerCompteRendu(lignes: readonly LigneJournal[], o: OptionsC
     );
   if (attendues === null) insuffisant.push('pannes injectées non déclarées (E-29 pt 5) : réparations non contrôlables');
   const echecs: string[] = [];
-  if (humaines.length > 0 && plusLongue < seuil * 3_600_000)
+  // E-29 pt 5 : AUCUNE intervention humaine dans la fenêtre, y compris une intervention datée exactement à t0 ou à la fin.
+  if (humaines.length > 0)
     echecs.push(
       `${String(humaines.length)} intervention(s) humaine(s) : plus longue période sans humain ${String(heures(plusLongue))} h < ${String(seuil)} h`,
     );

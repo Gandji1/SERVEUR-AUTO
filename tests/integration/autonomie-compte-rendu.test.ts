@@ -183,6 +183,15 @@ describe('AUT-17 : CALCUL ACCÉLÉRÉ du compte rendu (ne prouve PAS 72 h réell
     expect(c.verdict).toBe('non_atteint');
     expect(c.plusLongueSansHumainHeures).toBe(71);
   });
+
+  it('AUT-17 E-29 pt 5 : une intervention humaine datée exactement à t0 ou à la fin de la fenêtre invalide l\u2019essai', () => {
+    for (const h of [0, 72]) {
+      const c = calc([...essaiIdeal(), ligne(h, 'oidc:eve', 'changement.approuve', 'ch-1')], { pannes: 3 });
+      expect(c.verdict).toBe('non_atteint');
+      expect(c.interventionsHumaines).toHaveLength(1);
+      expect(c.motifs.join(' ')).toMatch(/intervention\(s\) humaine\(s\)/);
+    }
+  });
 });
 
 describe('AUT-17 : journal réel de PostgreSQL (fenêtre courte : jamais « atteint »)', () => {
