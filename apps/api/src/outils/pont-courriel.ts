@@ -56,7 +56,7 @@ export async function tourPont(
   env: Env,
   fabriqueRelais: (c: ContextePont['config']) => PorteRelais = (c) => {
     const machine = hotePort(c.machineRelais) as { hote: string; port: number };
-    const proxy = hotePort(c.proxy) as { hote: string; port: number };
+    const proxy = hotePort(c.proxy, true) as { hote: string; port: number };
     return relaisSmtp({ ...machine, proxy, nomLocal: c.domaineRelais as string, ...transportDeLEnvironnement(env) });
   },
 ): Promise<BilanFile> {

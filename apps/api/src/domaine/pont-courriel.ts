@@ -46,13 +46,14 @@ export interface ConfigurationPont {
 const NOM_DNS = /^(?=.{3,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const HOTE_PORT = /^([a-z0-9.-]{3,253}):([0-9]{1,5})$/;
 
-/** `hôte:port` d'un nom DNS pleinement qualifié ; undefined si mal formé. */
-export function hotePort(v: string | undefined): { hote: string; port: number } | undefined {
+/** `hôte:port` d'un nom DNS pleinement qualifié (ou d'une adresse IPv4 si demandé) ; undefined si mal formé. */
+export function hotePort(v: string | undefined, adresseIpv4 = false): { hote: string; port: number } | undefined {
   const m = HOTE_PORT.exec(v ?? '');
   const hote = m?.[1];
   const port = Number(m?.[2]);
-  if (hote === undefined || !NOM_DNS.test(hote) || /^[0-9.]+$/.test(hote) || !(port >= 1 && port <= 65535))
-    return undefined;
+  if (hote === undefined || !(port >= 1 && port <= 65535)) return undefined;
+  const ipv4 = /^(?:(?:25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})\.){3}(?:25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})$/.test(hote);
+  if (ipv4 ? !adresseIpv4 : !NOM_DNS.test(hote) || /^[0-9.]+$/.test(hote)) return undefined;
   return { hote, port };
 }
 
@@ -67,7 +68,8 @@ export function elementsManquants(c: ConfigurationPont | undefined): string[] {
   if (c.dkimSelecteur === undefined || !/^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/.test(c.dkimSelecteur))
     m.push('dkimSelecteur');
   if (c.dkimCle === undefined || c.dkimCle.trim() === '') m.push('dkimCle');
-  if (hotePort(c.proxy) === undefined) m.push('proxy');
+  // Le proxy de sortie est joint par son nom de service ou son adresse IPv4 (réseau interne de la région).
+  if (hotePort(c.proxy, true) === undefined) m.push('proxy');
   return m;
 }
 
