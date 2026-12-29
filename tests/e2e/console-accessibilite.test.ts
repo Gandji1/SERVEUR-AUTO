@@ -36,6 +36,7 @@ describe('ADM-07 — accessibilité de chaque écran', () => {
   it('ADM-07 : les quinze entrées de la console n’ont aucune violation grave et parlent français', async () => {
     const page = await c.ouvrir('super_administrateur', '#/tableau');
     for (const e of ECRANS) {
+      const avant = c.appels.length;
       await page.goto(`${c.origine}/#/${e}`);
       await page.waitForSelector('h1');
       await page.waitForTimeout(400);
@@ -43,6 +44,13 @@ describe('ADM-07 — accessibilité de chaque écran', () => {
         ['serious', 'critical'].includes(v.impact ?? ''),
       );
       expect([e, violations.map((v) => v.id)]).toEqual([e, []]);
+      // Chaque écran se charge SANS erreur de l'API (hors flux temps réel, et hors facturation dont les routes sont à fusionner,
+      // et hors écrans à jeton qui attendent le jeton) : une requête mal formée serait rendue en alerte ici.
+      if (!['facturation', 'applications', 'donnees'].includes(e)) {
+        const refus = c.appels.slice(avant).filter((a) => a.startsWith('  -> ') && !a.includes('/api/v1/eve'));
+        expect([e, refus]).toEqual([e, []]);
+        expect([e, await page.locator('[role="alert"]').allInnerTexts()]).toEqual([e, []]);
+      }
       // Hors des identifiants techniques (<code> : actions du journal d'audit, droits de la table), jamais un jeton du catalogue.
       const texte = await page.evaluate(() => {
         const copie = document.querySelector('main')?.cloneNode(true) as HTMLElement;

@@ -453,8 +453,8 @@ export const frConsole = {
   'relance.limitation_non_disponible': 'limitation non disponible',
   'support.non_livre':
     'Tickets, signalements, décisions et preuves conservées n’ont aucune route dans le contrat (/support, /abuse) : non livrés. Aucune donnée n’est inventée ici.',
-  'support.noms_en_revue': 'Noms en revue ou bloqués',
-  'support.aucun_nom': 'Aucun nom en revue ou bloqué.',
+  'support.noms_en_revue': 'Noms suspendus ou bloqués',
+  'support.aucun_nom': 'Aucun nom suspendu ou bloqué.',
   'etat.DEMANDE': 'demandé',
   'etat.VERIFIE': 'vérifié',
   'etat.REFUSE': 'refusé',

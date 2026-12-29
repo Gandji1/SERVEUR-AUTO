@@ -8,17 +8,19 @@ import { t } from '../messages.js';
 /**
  * Support et abus (TDR §11.2, §20.2) : tickets, signalements, décisions et preuves n'ont AUCUNE route dans le contrat
  * (`/support`, `/abuse`) : l'écran le dit et ne montre aucune donnée inventée. Seul ce que l'API sert est lu : les noms
- * en revue ou bloqués (machine « nom »), à décider depuis l'écran Domaines.
+ * suspendus ou bloqués (machine « nom »), à décider depuis l'écran Domaines.
  */
 export function SupportAbus(props: { readonly api: ClientApi }): ReactElement {
-  const revue = useLecture(() => props.api.tout<Domaine>('/domains?etat=REVUE'));
+  const suspendus = useLecture(() => props.api.tout<Domaine>('/domains?etat=SUSPENDU'));
   const bloques = useLecture(() => props.api.tout<Domaine>('/domains?etat=BLOQUE'));
   const lignes =
-    revue.valeur === undefined || bloques.valeur === undefined ? undefined : [...revue.valeur, ...bloques.valeur];
+    suspendus.valeur === undefined || bloques.valeur === undefined
+      ? undefined
+      : [...suspendus.valeur, ...bloques.valeur];
   return (
     <>
       <h1>{t('nav.support')}</h1>
-      <Alerte message={revue.erreur ?? bloques.erreur} />
+      <Alerte message={suspendus.erreur ?? bloques.erreur} />
       <Note cle="support.non_livre" />
       <h2>{t('support.noms_en_revue')}</h2>
       <TableDonnees<Domaine>

@@ -114,8 +114,23 @@ describe('A4 — écran Domaines sur l’API réelle', () => {
   }, 60_000);
 
   it('ADM-07 : Support et abus et Logiciels d’accès (clients d’accès du TDR) disent ce qui n’est pas livré, sans donnée inventée', async () => {
+    // Un nom suspendu pour abus (action de la plateforme) apparaît dans la liste à examiner.
+    const id =
+      (await c.b.proprietaire.query<{ id: string }>("SELECT id FROM noms WHERE etiquette = 'lamer'")).rows[0]?.id ?? '';
+    const sus = await c.api('super_administrateur', 'POST', `/api/v1/domains/${id}/actions/suspendre`, {
+      motif: 'Signalement d’abus vérifié par le support',
+    });
+    expect(sus.statut).toBe(200);
+    await expect
+      .poll(
+        async () =>
+          (await c.b.proprietaire.query<{ etat: string }>('SELECT etat FROM noms WHERE id = $1', [id])).rows[0]?.etat,
+        { timeout: 30_000 },
+      )
+      .toBe('SUSPENDU');
     const page = await c.ouvrir('support', '#/support');
     await page.waitForSelector('h1:text("Support et abus")');
+    await page.locator('tr', { has: page.locator('th', { hasText: 'lamer.essaiweb' }) }).waitFor({ timeout: 15_000 });
     expect(await page.locator('main').innerText()).toContain('non livrés');
     await page.goto(`${c.origine}/#/acces`);
     await page.waitForSelector('h1:text("Logiciels d’accès")');

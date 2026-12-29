@@ -28,7 +28,9 @@ describe('A4 — écran Autonomie sur l’API réelle', () => {
   it('EXP-05, EXP-06 : demander, évaluer, essai en pré-production avec preuve, approuver (autre humain), déclencher, terminer', async () => {
     const page = await c.ouvrir('operateur', '#/autonomie');
     await page.waitForSelector('h1:text("Autonomie")');
-    expect(await page.locator('main').innerText()).toContain('Aucune région n’expose encore l’état du disjoncteur');
+    await expect
+      .poll(() => page.locator('main').innerText(), { timeout: 15_000 })
+      .toContain('Aucune région n’expose encore l’état du disjoncteur');
     await page.fill('#chg-titre', 'Délai de l’application A4');
     await page.fill('#chg-desc', 'Passe le délai de 30 à 45 secondes.');
     await page.selectOption('#chg-cible', 'parametre');
