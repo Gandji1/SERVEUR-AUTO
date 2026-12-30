@@ -1792,6 +1792,42 @@
       "lieu": "écrite par l'installateur depuis l'inventaire (rôle `site-sauvegarde`)",
       "renvoi": "infra/installation/roles/site-sauvegarde.sh ; docs/exploitation/installation.md",
       "note": "dépôt restic à purger (inventaire `site_sauvegarde.depot_restic`)"
+    },
+    {
+      "nom": "SOUVERAIN_ANDROID_RACINE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "vide (appareil réel)",
+      "lieu": "environnement de l'opérateur, essais seulement",
+      "renvoi": "infra/installation/lib/android.sh ; docs/exploitation/noeud-stockage-android.md",
+      "note": "préfixe des chemins système de l'appareil (/storage) pour les essais"
+    },
+    {
+      "nom": "SOUVERAIN_ANDROID_BOOT",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "`$HOME/.termux/boot` (dossier lu par Termux:Boot)",
+      "lieu": "environnement Termux, rarement",
+      "renvoi": "infra/installation/lib/android.sh ; docs/exploitation/noeud-stockage-android.md",
+      "note": "dossier du script de démarrage à l'allumage de l'appareil"
+    },
+    {
+      "nom": "SOUVERAIN_ANDROID_ELF",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "b7 (machine ELF aarch64)",
+      "lieu": "essais seulement",
+      "renvoi": "infra/installation/lib/android.sh ; docs/exploitation/noeud-stockage-android.md",
+      "note": "motif accepté pour l'en-tête du binaire ; `script` n'est admis que pour le faux Garage des essais"
+    },
+    {
+      "nom": "SOUVERAIN_ANDROID_ATTENTE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "60 (secondes)",
+      "lieu": "environnement de l'opérateur",
+      "renvoi": "infra/installation/lib/android.sh ; docs/exploitation/noeud-stockage-android.md",
+      "note": "attente maximale du RPC de Garage et de la jonction à la grappe"
     }
   ],
   "fichiers_moa": [
@@ -2406,6 +2442,54 @@
       "defaut": "aucun",
       "renvoi": "docs/exploitation/installation.md §7",
       "note": "miroir interne de signatures (sinon mises à jour coupées avec alerte)"
+    },
+    {
+      "chemin": "machines[].android",
+      "defaut": "aucun",
+      "renvoi": "docs/exploitation/noeud-stockage-android.md ; infra/installation/inventaire.schema.json",
+      "note": "nœud de stockage Android (rôle `noeud-stockage-android`, ADR-07, INV-06) : rejoint la grappe d'objets Garage ; exclusif de tout autre rôle"
+    },
+    {
+      "chemin": "machines[].android.carte",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/noeud-stockage-android.md ; infra/installation/inventaire.schema.json",
+      "note": "dossier de données SUR la carte mémoire (`/storage/<volume>/…`) ; jamais le stockage interne (`/storage/emulated`, `/sdcard`)"
+    },
+    {
+      "chemin": "machines[].android.capacite",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/noeud-stockage-android.md ; infra/installation/inventaire.schema.json",
+      "note": "espace déclaré à Garage ; jamais plus que l'espace libre mesuré sur la carte (refus sinon) ; 2 Gio libres au moins"
+    },
+    {
+      "chemin": "machines[].android.zone",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/noeud-stockage-android.md ; infra/installation/inventaire.schema.json",
+      "note": "zone de réplication de l'appareil ; ne compte pas dans les trois zones de serveurs exigées (DAT-09)"
+    },
+    {
+      "chemin": "machines[].android.grappe",
+      "defaut": "aucun (jonction côté grappe)",
+      "renvoi": "docs/exploitation/noeud-stockage-android.md ; infra/installation/inventaire.schema.json",
+      "note": "`<identité 64 hexadécimaux>@<adresse>:<port>` d'une instance Garage de la grappe, joignable depuis l'appareil ; sans elle, le rôle n'assigne rien et donne les commandes"
+    },
+    {
+      "chemin": "machines[].android.port_rpc",
+      "defaut": "3901",
+      "renvoi": "docs/exploitation/noeud-stockage-android.md ; infra/installation/inventaire.schema.json",
+      "note": "port RPC de Garage sur l'adresse de la machine (jamais sur toutes les adresses)"
+    },
+    {
+      "chemin": "machines[].android.port_s3",
+      "defaut": "3900",
+      "renvoi": "docs/exploitation/noeud-stockage-android.md ; infra/installation/inventaire.schema.json",
+      "note": "API S3 locale de l'appareil (boucle locale seulement)"
+    },
+    {
+      "chemin": "machines[].android.port_admin",
+      "defaut": "3903",
+      "renvoi": "docs/exploitation/noeud-stockage-android.md ; infra/installation/inventaire.schema.json",
+      "note": "administration locale de Garage (boucle locale seulement)"
     }
   ],
   "sans_source": [

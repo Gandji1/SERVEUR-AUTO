@@ -96,8 +96,8 @@ android_controler_carte() {
 }
 
 android_controler_espace() {
-  local declare libre utilise=0 effectif interne d
-  declare=$(android_mo "$INV_ANDROID_CAPACITE") || die "$E_INVENTAIRE" "capacité « $INV_ANDROID_CAPACITE » illisible"
+  local voulu libre utilise=0 effectif interne d
+  voulu=$(android_mo "$INV_ANDROID_CAPACITE") || die "$E_INVENTAIRE" "capacité « $INV_ANDROID_CAPACITE » illisible"
   libre=$(android_libre_mo "$(android_chemin "$INV_ANDROID_CARTE")")
   [[ "$libre" =~ ^[0-9]+$ ]] || die "$E_PREFLIGHT" "espace libre de la carte illisible (df) : refusé"
   d=$(android_donnees)
@@ -105,8 +105,8 @@ android_controler_espace() {
   if [ -d "$d" ]; then utilise=$(($(du -sk "$d" 2>/dev/null | awk '{ print $1 }') / 1024)); fi
   effectif=$((libre + utilise))
   [ "$libre" -ge "$ANDROID_LIBRE_MIN_MO" ] || [ "$utilise" -gt 0 ] || die "$E_PREFLIGHT" "espace libre insuffisant sur la carte : $libre Mio libres, $ANDROID_LIBRE_MIN_MO Mio au moins exigés"
-  [ "$declare" -le "$effectif" ] || die "$E_PREFLIGHT" "capacité déclarée $INV_ANDROID_CAPACITE ($declare Mio) supérieure à l'espace libre mesuré ($effectif Mio) : jamais plus que l'espace libre (corriger l'inventaire)"
-  [ "$((declare * 10))" -le "$((effectif * 9))" ] || journal ALERTE "capacité déclarée $INV_ANDROID_CAPACITE : plus de 90 % de l'espace libre mesuré ($effectif Mio) ; la carte sera pleine"
+  [ "$voulu" -le "$effectif" ] || die "$E_PREFLIGHT" "capacité déclarée $INV_ANDROID_CAPACITE ($voulu Mio) supérieure à l'espace libre mesuré ($effectif Mio) : jamais plus que l'espace libre (corriger l'inventaire)"
+  [ "$((voulu * 10))" -le "$((effectif * 9))" ] || journal ALERTE "capacité déclarée $INV_ANDROID_CAPACITE : plus de 90 % de l'espace libre mesuré ($effectif Mio) ; la carte sera pleine"
   interne=$(android_libre_mo "$(chemin /var)")
   [ -n "$interne" ] || interne=$(android_libre_mo "$(chemin /)")
   [ "${interne:-0}" -ge "$ANDROID_INTERNE_MIN_MO" ] || die "$E_PREFLIGHT" "stockage interne : ${interne:-0} Mio libres, $ANDROID_INTERNE_MIN_MO Mio exigés (binaire et métadonnées de Garage)"
@@ -189,9 +189,7 @@ android_binaire() {
   rm -f "$tmp"
   CHANGE=1
   journal INFO "binaire Garage arm64 installé ($A_BIN, somme vérifiée contre versions.lock)"
-  if [ "$ANDROID_ELF_ATTENDU" = b7 ] || [ "$ANDROID_ELF_ATTENDU" = script ] || "$bin" --version >/dev/null 2>&1; then
-    "$bin" --version 2>/dev/null | grep -qF "$(version_figee garage-android)" || die 1 "le binaire installé ne annonce pas la version figée $(version_figee garage-android)"
-  fi
+  "$bin" --version 2>/dev/null | grep -qF "$(version_figee garage-android)" || die 1 "le binaire installé n'annonce pas la version figée $(version_figee garage-android) (exécutable sur cet appareil ?)"
 }
 
 # --- Secrets, configuration, scripts ---------------------------------------------------------------------------------------------
@@ -233,7 +231,7 @@ data_fsync = true
 replication_factor = 3
 consistency_mode = "consistent"
 
-rpc_bind_addr = "0.0.0.0:$INV_ANDROID_PORT_RPC"
+rpc_bind_addr = "$INV_ADRESSE:$INV_ANDROID_PORT_RPC"
 rpc_public_addr = "$INV_ADRESSE:$INV_ANDROID_PORT_RPC"
 rpc_secret_file = "$SECRETS/garage-rpc"
 
@@ -328,7 +326,7 @@ ecrire_boot() {
     return 0
   fi
   tmp=$(mktemp)
-  printf '#!%s\n# Écrit par infra/installation (noeud-stockage-android) : relance Garage à l'"'"'allumage (Termux:Boot).\nexec %s\n' "$sh" "$(chemin "$A_DEM")" >"$tmp"
+  printf '#!%s\n# Écrit par infra/installation (noeud-stockage-android) : relance Garage à l'"'"'allumage (Termux:Boot).\nexec %s %s\n' "$sh" "$sh" "$(chemin "$A_DEM")" >"$tmp"
   if [ -f "$boot" ] && cmp -s "$tmp" "$boot" && [ -x "$boot" ]; then
     journal INFO "inchangé $boot"
     rm -f "$tmp"
@@ -356,10 +354,10 @@ android_demarrer() {
     journal INFO "Garage déjà actif, inchangé"
   else
     if android_vivant; then
-      "$(chemin "$A_ARR")" >/dev/null
+      sh "$(chemin "$A_ARR")" >/dev/null
       journal INFO "Garage arrêté pour prendre la configuration ou le binaire modifiés"
     fi
-    "$(chemin "$A_DEM")" >/dev/null || die 1 "Garage n'a pas démarré (voir $A_LOG)"
+    sh "$(chemin "$A_DEM")" >/dev/null || die 1 "Garage n'a pas démarré (voir $A_LOG)"
     printf '%s\n' "$empreinte" >"$(chemin "$A_EMPREINTE")"
     journal INFO "Garage démarré"
   fi
@@ -477,7 +475,15 @@ android_verifier() {
   # shellcheck disable=SC2329
   r_ok() { journal INFO "OK $1 : $2"; }
   # shellcheck disable=SC2329
-  r_echec() { journal ERREUR "ECHEC $1 : $2"; echecs=$((echecs + 1)); }
+  r_echec() {
+    # Sans adresse de grappe déclarée, la jonction se fait côté grappe : non joint = alerte forte, pas une panne de l'installation.
+    if [ -z "${INV_ANDROID_GRAPPE:-}" ] && { [ "$1" = garage-android-pairs ] || [ "$1" = garage-android-disposition ]; }; then
+      journal ALERTE "NON JOINT $1 : $2"
+      return 0
+    fi
+    journal ERREUR "ECHEC $1 : $2"
+    echecs=$((echecs + 1))
+  }
   # shellcheck disable=SC2329
   r_ignore() { journal ALERTE "IGNORÉ $1 : $2"; }
   android_sondes r_ok r_echec r_ignore
@@ -501,17 +507,17 @@ android_retirer_de_la_disposition() {
 }
 
 android_desinstaller() { # utilise RETIRER_GRAPPE, PURGER, CONFIRMER (desinstaller.sh)
+  [ "${PURGER:-0}" != 1 ] || [ "${CONFIRMER:-0}" = 1 ] || die "$E_USAGE" "--purger-donnees exige --confirmer-destruction (suppression irréversible des données de la carte) : rien n'a été fait"
   [ "${RETIRER_GRAPPE:-0}" != 1 ] || android_retirer_de_la_disposition
   if [ "$SIMULER" = 1 ]; then
     journal SIMULER "arrêterait Garage proprement, retirerait le script de démarrage, la configuration et les scripts ; GARDE les données de la carte, les métadonnées et les secrets"
     [ "${PURGER:-0}" != 1 ] || journal SIMULER "purgerait les données de Garage sur la carte (irréversible)"
     return 0
   fi
-  if android_vivant; then "$(chemin "$A_ARR")" >/dev/null || journal ALERTE "arrêt de Garage incomplet"; fi
+  if android_vivant; then sh "$(chemin "$A_ARR")" >/dev/null || journal ALERTE "arrêt de Garage incomplet"; fi
   rm -f "$(android_boot)/souverain-garage.sh" "$(chemin "$A_CONF")" "$(chemin "$A_DEM")" "$(chemin "$A_ARR")" "$(chemin "$A_EMPREINTE")" "$(chemin "$A_PID")"
   journal INFO "Garage arrêté, script de démarrage, configuration et scripts retirés ; données (carte), métadonnées et secrets conservés"
   if [ "${PURGER:-0}" = 1 ]; then
-    [ "${CONFIRMER:-0}" = 1 ] || die "$E_USAGE" "--purger-donnees exige --confirmer-destruction (suppression irréversible des données de la carte)"
     local d
     d=$(android_donnees)
     case "$d" in */garage/data) ;; *) die 1 "chemin de données inattendu : $d (purge refusée)" ;; esac
