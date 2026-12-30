@@ -53,7 +53,7 @@ ETAPE identite/fichiers
 ALERTE fichier à fournir par le MOA dans /etc/souverain/secrets : keycloak.env (base, administrateur initial et certificat HTTPS de Keycloak)
 ALERTE fichier à fournir par le MOA dans /etc/souverain/secrets : kc-cert.pem (certificat HTTPS de Keycloak)
 ALERTE fichier à fournir par le MOA dans /etc/souverain/secrets : kc-cle.pem (clé privée HTTPS de Keycloak)
-SIMULER installerait keycloak.conf, le realm plateforme.json, l'extension build/keycloak/souverainnet-keycloak.jar (somme vérifiée) et le certificat HTTPS
+SIMULER installerait keycloak.conf, les realms plateforme.json et visiteurs.json, l'extension build/keycloak/souverainnet-keycloak.jar (somme vérifiée) et le certificat HTTPS
 ETAPE identite/unite
 SIMULER écrirait /etc/systemd/system/souverain-keycloak.service (mode 0644)
 SIMULER activerait et démarrerait souverain-keycloak
