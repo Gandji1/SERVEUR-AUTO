@@ -107,6 +107,9 @@
                 "stockage-blocs",
                 "stockage-objets",
                 "noeud-stockage-android",
+                "noeud-stockage-poste-linux",
+                "noeud-stockage-poste-windows",
+                "noeud-stockage-poste-macos",
                 "bases-postgres",
                 "bases-mariadb",
                 "admission",
@@ -227,6 +230,40 @@
               "port_rpc": { "type": "integer", "minimum": 1024, "maximum": 65535 },
               "port_s3": { "type": "integer", "minimum": 1024, "maximum": 65535 },
               "port_admin": { "type": "integer", "minimum": 1024, "maximum": 65535 }
+            }
+          },
+          "poste": {
+            "description": "Nœud de stockage sur le poste d'un administrateur (rôles noeud-stockage-poste-linux, noeud-stockage-poste-windows, noeud-stockage-poste-macos ; ADR-07, INV-06) : le poste REJOINT la grappe d'objets Garage existante (même version, même empreinte), sans k3s ni base de données ; il s'ajoute aux trois copies sur trois zones de serveurs, il ne les remplace pas (DAT-09). « dossier » : dossier de données DÉDIÉ choisi par le MOA (Linux et macOS : chemin absolu ; Windows : disque et barres obliques, D:/Souverain) ; « capacite » : espace DÉCLARÉ à Garage (jamais plus que l'espace libre mesuré) ; « zone » : zone de réplication du poste ; « grappe » : identité et adresse RPC d'un nœud Garage de la grappe, « <identité 64 hexadécimaux>@<adresse>:<port> » (sans elle, la jonction se fait côté grappe).",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["dossier", "capacite", "zone"],
+            "properties": {
+              "dossier": { "type": "string", "pattern": "^(/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*|[A-Za-z]:(/[A-Za-z0-9._-]+)+)$" },
+              "capacite": { "type": "string", "pattern": "^[0-9]+[MGT]$" },
+              "zone": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,30}$" },
+              "grappe": { "type": "string", "pattern": "^[0-9a-f]{64}@[A-Za-z0-9.-]+:[0-9]{2,5}$" },
+              "port_rpc": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+              "port_s3": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+              "port_admin": { "type": "integer", "minimum": 1024, "maximum": 65535 }
+            }
+          },
+          "windows": {
+            "description": "Poste Windows (rôle noeud-stockage-poste-windows) : Garage tourne dans WSL2, fonction native de Microsoft, aucun logiciel tiers. « distribution » : nom de la distribution WSL2 à utiliser (DÉCISION DU MOA, docs/exploitation/noeuds-stockage-appareils.md) ; « archive_racine » et « archive_racine_sha256 » (facultatifs, ensemble) : archive racine minimale fournie par le MOA, importée comme distribution dédiée si elle est absente (wsl --import) après contrôle de sa somme.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["distribution"],
+            "properties": {
+              "distribution": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+              "archive_racine": { "type": "string", "pattern": "^[A-Za-z]:(/[A-Za-z0-9._-]+)+\\.tar(\\.gz)?$" },
+              "archive_racine_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+            }
+          },
+          "macos": {
+            "description": "Poste macOS (rôle noeud-stockage-poste-macos) : Garage exige un moteur Linux sur le Mac, composant À CHOISIR PAR LE MOA (ENG-01, ENG-11). « moteur » : valeur reconnue par l'installateur (colima, lima, docker-desktop, conteneur-apple) ; absent ou non reconnu, l'installateur refuse de poser (code 9), sans rien changer.",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "moteur": { "type": "string", "pattern": "^[a-z0-9-]{1,30}$" }
             }
           },
           "dhcp": {

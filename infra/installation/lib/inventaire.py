@@ -35,6 +35,9 @@ ROLES_ORDRE = [
     "stockage-blocs",
     "stockage-objets",
     "noeud-stockage-android",
+    "noeud-stockage-poste-linux",
+    "noeud-stockage-poste-windows",
+    "noeud-stockage-poste-macos",
     "bases-postgres",
     "bases-mariadb",
     "admission",
@@ -65,6 +68,19 @@ ALERTES = []
 # Nœud de stockage Android (INV-06 : un nœud de la couche d'objets Garage, pas un nouveau type de stockage) : seule la carte
 # mémoire reçoit les données ; les volumes internes de l'appareil (« emulated », « self ») sont refusés.
 CARTES_INTERNES = ("/storage/emulated", "/storage/self")
+# Nœuds de stockage sur POSTES d'administrateurs (Linux, Windows par WSL2, macOS) : même règle (INV-06, DAT-09). Le dossier de données ne
+# peut être ni une racine ni un dossier du système ; sous Windows, le disque est une lettre (D:/Souverain, barres obliques).
+ROLES_POSTE = {
+    "noeud-stockage-poste-linux": "linux",
+    "noeud-stockage-poste-windows": "windows",
+    "noeud-stockage-poste-macos": "macos",
+}
+DOSSIERS_SYSTEME_EXACTS = ("/", "/home", "/var", "/tmp", "/mnt", "/media", "/opt", "/srv", "/Users", "/Volumes", "/Applications")
+DOSSIERS_SYSTEME_ARBRES = (
+    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/proc", "/root", "/run", "/sbin", "/sys", "/usr",
+    "/System", "/Library", "/private/etc", "/private/var/db",
+)
+DOSSIERS_WINDOWS_ARBRES = ("/Windows", "/Program Files", "/ProgramData", "/System Volume Information", "/$Recycle.Bin")
 
 
 def charger(chemin):
@@ -224,6 +240,7 @@ def valider_semantique(inv, erreurs):
     valider_complements(inv, erreurs)
     valider_donnees(inv, erreurs)
     valider_android(inv, erreurs)
+    valider_postes(inv, erreurs)
     sources = inv.get("sources", {})
     if "k3s_sha256" in sources and "binaires" not in sources and "dossier_local" not in sources:
         pass  # la somme déclarée est recoupée avec la publication, source par défaut comprise
@@ -478,6 +495,101 @@ def valider_android(inv, erreurs):
         )
 
 
+def dossier_poste_refuse(systeme, dossier):
+    """Motif de refus d'un dossier de données de poste, ou None. Les données vont dans un dossier DÉDIÉ choisi par le MOA."""
+    if ".." in dossier.split("/"):
+        return "chemin relatif (..) refusé"
+    if systeme == "windows":
+        if not re.match(r"^[A-Za-z]:/[^/]", dossier):
+            return "un dossier sur un disque Windows est exigé (lettre, barres obliques : D:/Souverain)"
+        reste = dossier[2:]
+        if any(reste.lower() == c.lower() or reste.lower().startswith(c.lower() + "/") for c in DOSSIERS_WINDOWS_ARBRES):
+            return "dossier du système Windows refusé"
+        return None
+    if not dossier.startswith("/"):
+        return "un chemin absolu est exigé"
+    if dossier.rstrip("/") in DOSSIERS_SYSTEME_EXACTS or dossier == "/":
+        return "racine ou dossier commun du système : choisir un dossier DÉDIÉ"
+    if any(dossier == c or dossier.startswith(c + "/") for c in DOSSIERS_SYSTEME_ARBRES):
+        return "dossier du système refusé"
+    return None
+
+
+def valider_postes(inv, erreurs):
+    """Nœuds de stockage sur postes d'administrateurs (rôles noeud-stockage-poste-linux, -windows, -macos ; ADR-07, INV-06). Un poste
+    REJOINT la grappe d'objets Garage existante comme un Android : ni k3s ni base de données, aucune des trois copies de serveurs
+    (DAT-09, CLU-09) n'est remplacée, et les appareils (Android et postes confondus) ne sont jamais majoritaires."""
+    machines = inv["machines"]
+    postes = [m for m in machines if any(r in ROLES_POSTE for r in m["roles"])]
+    androids = [m for m in machines if "noeud-stockage-android" in m["roles"]]
+    for i, m in enumerate(machines):
+        p = f"machines[{i}] ({m['nom']})"
+        roles_poste = [r for r in m["roles"] if r in ROLES_POSTE]
+        if "poste" in m and not roles_poste:
+            erreurs.append(f"{p} : le bloc « poste » exige un rôle noeud-stockage-poste-linux, -windows ou -macos")
+        if "windows" in m and "noeud-stockage-poste-windows" not in m["roles"]:
+            erreurs.append(f"{p} : le bloc « windows » exige le rôle noeud-stockage-poste-windows")
+        if "macos" in m and "noeud-stockage-poste-macos" not in m["roles"]:
+            erreurs.append(f"{p} : le bloc « macos » exige le rôle noeud-stockage-poste-macos")
+    if not postes:
+        return
+    serveurs = [m for m in machines if "objets" in m.get("donnees", {}).get("porte", [])]
+    if not any("stockage-objets" in m["roles"] for m in machines) or "objets" not in inv.get("donnees", {}):
+        erreurs.append(
+            "noeud-stockage-poste : aucune grappe d'objets à rejoindre (le rôle stockage-objets et donnees.objets sont obligatoires) ; "
+            "un poste n'est pas un nouveau type de stockage (INV-06)"
+        )
+    for m in postes:
+        i = machines.index(m)
+        p = f"machines[{i}] ({m['nom']})"
+        roles_poste = [r for r in m["roles"] if r in ROLES_POSTE]
+        if len(roles_poste) > 1:
+            erreurs.append(f"{p} : un poste ne porte qu'un seul rôle noeud-stockage-poste-* ({', '.join(roles_poste)})")
+        systeme = ROLES_POSTE[roles_poste[0]]
+        if "poste" not in m:
+            erreurs.append(f"{p} : le rôle {roles_poste[0]} exige le bloc « poste » (dossier, capacite, zone)")
+            continue
+        autres = [r for r in m["roles"] if r not in ROLES_POSTE]
+        if autres:
+            erreurs.append(f"{p} : un poste ne porte que son rôle noeud-stockage-poste-* (ni k3s ni base de données : {', '.join(autres)})")
+        if "donnees" in m:
+            erreurs.append(f"{p} : un poste n'a pas de bloc « donnees » (il ne porte aucune des trois répliques de la grappe)")
+        if "android" in m:
+            erreurs.append(f"{p} : un poste n'a pas de bloc « android »")
+        if systeme == "windows" and "windows" not in m:
+            erreurs.append(f"{p} : le rôle noeud-stockage-poste-windows exige le bloc « windows » (distribution WSL2 à nommer : décision du MOA)")
+        if systeme == "windows" and "windows" in m:
+            w = m["windows"]
+            if ("archive_racine" in w) != ("archive_racine_sha256" in w):
+                erreurs.append(f"{p}.windows : archive_racine et archive_racine_sha256 vont ensemble (aucune distribution importée sans somme déclarée)")
+        if systeme == "macos" and not m.get("macos", {}).get("moteur"):
+            ALERTES.append(
+                f"{m['nom']} : macos.moteur absent : le moteur Linux d'un Mac est à choisir par le MOA (ENG-01, ENG-11) ; "
+                "l'installateur macOS refusera de poser (code 9) tant qu'il n'est pas renseigné"
+            )
+        a = m["poste"]
+        if systeme == "windows" and a["dossier"][:2].upper() == "C:":
+            ALERTES.append(f"{m['nom']} : les données sont sur le disque système C: : un disque de données dédié est préférable (guide)")
+        motif = dossier_poste_refuse(systeme, a["dossier"])
+        if motif:
+            erreurs.append(f"{p}.poste.dossier : « {a['dossier']} » : {motif}")
+        if "grappe" in a and a["grappe"].split("@", 1)[1].rsplit(":", 1)[0] == m["adresse"]:
+            erreurs.append(f"{p}.poste.grappe : l'adresse d'un pair de la grappe ne peut pas être celle du poste lui-même")
+    if len(androids) <= len(serveurs) and len(androids) + len(postes) > len(serveurs):
+        erreurs.append(
+            f"noeud-stockage-poste : {len(androids)} Android et {len(postes)} poste(s) pour {len(serveurs)} serveur(s) porteur(s) d'objets ; "
+            "les appareils ne doivent jamais être majoritaires (un poste n'est pas un serveur)"
+        )
+    zones_serveurs = {m["donnees"]["zone"] for m in serveurs}
+    zones_android = {m["android"]["zone"] for m in androids if "android" in m}
+    zones_postes = {m["poste"]["zone"] for m in postes if "poste" in m}
+    for z in sorted(zones_postes - zones_serveurs - zones_android):
+        ALERTES.append(
+            f"placement objets : la zone « {z} » n'est portée que par des postes (zone fragile : un portable s'endort, un disque se débranche) ; "
+            "elle ne compte pas dans les trois zones de serveurs exigées (DAT-09)"
+        )
+
+
 def valider(inv, schema):
     ALERTES.clear()
     erreurs = []
@@ -539,6 +651,20 @@ def exporter(inv, nom):
     out["INV_ANDROID_PORT_S3"] = an.get("port_s3", 3900) if an else ""
     out["INV_ANDROID_PORT_ADMIN"] = an.get("port_admin", 3903) if an else ""
     out["INV_ANDROID_NOEUDS"] = " ".join(f"{x['nom']}={x['android']['zone']}" for x in machines if "android" in x)
+    po = m.get("poste")
+    out["INV_POSTE_DOSSIER"] = po["dossier"] if po else ""
+    out["INV_POSTE_CAPACITE"] = po["capacite"] if po else ""
+    out["INV_POSTE_ZONE"] = po["zone"] if po else ""
+    out["INV_POSTE_GRAPPE"] = po.get("grappe", "") if po else ""
+    out["INV_POSTE_PORT_RPC"] = po.get("port_rpc", 3901) if po else ""
+    out["INV_POSTE_PORT_S3"] = po.get("port_s3", 3900) if po else ""
+    out["INV_POSTE_PORT_ADMIN"] = po.get("port_admin", 3903) if po else ""
+    out["INV_POSTE_NOEUDS"] = " ".join(f"{x['nom']}={x['poste']['zone']}" for x in machines if "poste" in x)
+    wi = m.get("windows", {})
+    out["INV_WINDOWS_DISTRIBUTION"] = wi.get("distribution", "")
+    out["INV_WINDOWS_ARCHIVE_RACINE"] = wi.get("archive_racine", "")
+    out["INV_WINDOWS_ARCHIVE_SHA256"] = wi.get("archive_racine_sha256", "")
+    out["INV_MACOS_MOTEUR"] = m.get("macos", {}).get("moteur", "")
     out["INV_CLASSES"] = " ".join(cfg.get("classes", []))
     out["INV_OBJETS_REPLIQUES"] = cfg.get("objets", {}).get("repliques", "")
     out["INV_OBJETS_VOLUME"] = cfg.get("objets", {}).get("volume", "")

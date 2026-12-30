@@ -1,0 +1,306 @@
+# Inventaire d'installation SouverainNet — EXEMPLE MULTI-POSTES AVEC POSTES D'ADMINISTRATEURS (Linux, Windows par WSL2, macOS), à côté d'un Android (aucune valeur réelle, aucun secret).
+# Une région de 9 machines : 2 socles (DHCP Kea et registre Zot par socle, plages DHCP disjointes), 3 serveurs de
+# contrôle, 4 machines de travail réparties sur 3 zones physiques et portant les répliques de données.
+#   - bases (PostgreSQL et MariaDB) : 3 machines db (calcul-1 à 3), une par zone, disque local (DAT-15, INV-06) ;
+#   - objets (Garage) et volumes (Longhorn) : 4 machines sto (calcul-1 à 4), 3 copies sur 3 zones (DAT-09), calcul-4 est
+#     la machine de réserve qui permet la reconstruction après une perte (TDR §8.4 : n ≥ R + 1) ;
+#   - un Android (tel-1, rôle noeud-stockage-android) ajoute un nœud à la grappe d'objets, sans remplacer aucune des 3 copies de serveurs ;
+#   - les rôles de grappe (stockage-blocs, stockage-objets, bases-postgres, bases-mariadb, admission, plateforme) sont posés
+#     UNE fois par région, depuis un serveur de contrôle (poly-1) ; les machines de travail ne reçoivent que noeud-travail.
+# « partitions » : points de montage DÉJÀ préparés par le MOA (partition dédiée aux bases et objets locaux, partition
+# dédiée à Longhorn). L'installateur ne partitionne ni ne formate jamais un disque ; preflight.sh vérifie les montages.
+# Adresses 10.60.0.0/24 (réseau de gestion de l'exemple), 192.0.2.0/24 et 203.0.113.0/24 (RFC 5737) : à remplacer.
+version: 1
+domaine: exemple.invalid
+region: mere
+api_virtuelle: 10.60.0.10/24
+registre_images: registre.site.souverain.internal:5000
+machines:
+  - nom: bas-1
+    adresse: 10.60.0.2
+    interface: eno1
+    roles:
+      - socle
+      - dhcp
+      - registre-images
+    socle:
+      pair: 10.60.0.3
+    dhcp:
+      reseau: 10.60.0.0/24
+      plage_debut: 10.60.0.100
+      plage_fin: 10.60.0.149
+      routeur: 10.60.0.1
+      serveurs_dns:
+        - 10.60.0.2
+        - 10.60.0.3
+      serveurs_ntp:
+        - 10.60.0.2
+        - 10.60.0.3
+      duree_bail: 3600
+    registre:
+      amorcage: present
+  - nom: bas-2
+    adresse: 10.60.0.3
+    interface: eno1
+    roles:
+      - socle
+      - dhcp
+      - registre-images
+    socle:
+      pair: 10.60.0.2
+    dhcp:
+      reseau: 10.60.0.0/24
+      plage_debut: 10.60.0.150
+      plage_fin: 10.60.0.199
+      routeur: 10.60.0.1
+      serveurs_dns:
+        - 10.60.0.2
+        - 10.60.0.3
+      serveurs_ntp:
+        - 10.60.0.2
+        - 10.60.0.3
+      duree_bail: 3600
+    registre:
+      amorcage: present
+  - nom: poly-1
+    adresse: 10.60.0.11
+    interface: eno1
+    roles:
+      - serveur-controle
+      - dns
+      - passerelle
+      - identite
+      - stockage-blocs
+      - stockage-objets
+      - bases-postgres
+      - bases-mariadb
+      - admission
+      - plateforme
+    dns:
+      fonction: primaire
+      adresse_autorite: 10.60.0.11
+      reseau_administration: 10.60.0.0/24
+      secondaires:
+        - 10.60.0.12
+        - 10.60.0.13
+    passerelle:
+      image: registre.site.souverain.internal:5000/souverainnet/passerelle
+      empreinte: sha256:0000000000000000000000000000000000000000000000000000000000000000
+    identite:
+      hote: connexion.exemple.invalid
+      mandataires: 10.60.0.11
+    plateforme:
+      api:
+        depot: registre.site.souverain.internal:5000/souverainnet/api
+        empreinte: sha256:0000000000000000000000000000000000000000000000000000000000000000
+      panneau:
+        depot: registre.site.souverain.internal:5000/souverainnet/panneau
+        empreinte: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  - nom: poly-2
+    adresse: 10.60.0.12
+    interface: eno1
+    roles:
+      - serveur-controle
+      - dns
+      - passerelle
+    dns:
+      fonction: secondaire
+      adresse_autorite: 10.60.0.12
+      reseau_administration: 10.60.0.0/24
+      primaire: 10.60.0.11
+      frontal:
+        adresse: 192.0.2.21
+        reseaux_locaux:
+          - 10.70.8.0/22
+        extensions: []
+        debit_par_source: 50
+        certificat_provisoire: true
+    passerelle:
+      image: registre.site.souverain.internal:5000/souverainnet/passerelle
+      empreinte: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  - nom: poly-3
+    adresse: 10.60.0.13
+    interface: eno1
+    roles:
+      - serveur-controle
+      - dns
+    dns:
+      fonction: secondaire
+      adresse_autorite: 10.60.0.13
+      reseau_administration: 10.60.0.0/24
+      primaire: 10.60.0.11
+      frontal:
+        adresse: 192.0.2.22
+        reseaux_locaux:
+          - 10.70.8.0/22
+        extensions: []
+        debit_par_source: 50
+        certificat_provisoire: true
+  - nom: calcul-1
+    adresse: 10.60.0.21
+    interface: eno1
+    roles:
+      - noeud-travail
+      - falco
+    noeud:
+      id: calcul-1-0001
+    donnees:
+      zone: zone-a
+      porte:
+        - objets
+        - blocs
+        - postgres
+        - mariadb
+      partitions:
+        local: /var/lib/rancher/k3s/storage
+        blocs: /var/lib/longhorn
+  - nom: calcul-2
+    adresse: 10.60.0.22
+    interface: eno1
+    roles:
+      - noeud-travail
+      - falco
+    noeud:
+      id: calcul-2-0002
+    donnees:
+      zone: zone-b
+      porte:
+        - objets
+        - blocs
+        - postgres
+        - mariadb
+      partitions:
+        local: /var/lib/rancher/k3s/storage
+        blocs: /var/lib/longhorn
+  - nom: calcul-3
+    adresse: 10.60.0.23
+    interface: eno1
+    roles:
+      - noeud-travail
+      - falco
+    noeud:
+      id: calcul-3-0003
+    donnees:
+      zone: zone-c
+      porte:
+        - objets
+        - blocs
+        - postgres
+        - mariadb
+      partitions:
+        local: /var/lib/rancher/k3s/storage
+        blocs: /var/lib/longhorn
+  - nom: calcul-4
+    adresse: 10.60.0.24
+    interface: eno1
+    roles:
+      - noeud-travail
+      - falco
+    noeud:
+      id: calcul-4-0004
+    donnees:
+      zone: zone-a
+      porte:
+        - objets
+        - blocs
+      partitions:
+        local: /var/lib/rancher/k3s/storage
+        blocs: /var/lib/longhorn
+  # Nœud de stockage ANDROID (rôle noeud-stockage-android) : un téléphone ou une tablette DU MOA, avec une carte mémoire, REJOINT la
+  # grappe d'objets Garage existante (INV-06 : même technologie et même couche de réplication, un nœud de plus ; ce n'est PAS un nouveau
+  # type de stockage). Il ne porte ni k3s ni PostgreSQL, ne remplace aucune des trois répliques sur serveurs en trois zones (DAT-09) et
+  # reste minoritaire. S'installe DEPUIS TERMUX, sans accès super-utilisateur : ./installer-android.sh (docs/exploitation/noeud-stockage-android.md).
+  # « carte » : dossier sur la carte mémoire (jamais le stockage interne) ; « capacite » : jamais plus que l'espace libre mesuré ;
+  # « grappe » : identité (64 hexadécimaux, `garage node id` d'une instance de la grappe) et adresse RPC joignable depuis l'appareil
+  # (valeur d'exemple : à remplacer ; le RPC de Garage n'est pas exposé hors de la grappe par défaut : décision du MOA).
+  - nom: tel-1
+    adresse: 10.60.0.40
+    interface: wlan0
+    roles:
+      - noeud-stockage-android
+    android:
+      carte: /storage/0000-0000/Android/data/com.termux/files/souverain
+      capacite: 100G
+      zone: zone-c
+      grappe: 0000000000000000000000000000000000000000000000000000000000000000@10.60.0.21:3901
+  # Postes d'administrateurs (h51) : un poste Linux, un poste Windows (WSL2) et un Mac ajoutent chacun un nœud à la grappe d'objets, sans
+  # remplacer aucune des 3 copies de serveurs (DAT-09) ; ensemble avec l'Android, les appareils ne sont jamais majoritaires (4 serveurs, 4 appareils).
+  # « dossier » : dossier DÉDIÉ aux données (Windows : disque et barres obliques) ; « capacite » : jamais plus que l'espace libre mesuré.
+  # windows.distribution et macos.moteur sont des DÉCISIONS DU MOA (valeurs d'exemple : à remplacer) ; macos.moteur absent = installateur macOS refusé (code 9).
+  - nom: pc-linux-1
+    adresse: 10.60.0.41
+    interface: enp3s0
+    roles:
+      - noeud-stockage-poste-linux
+    poste:
+      dossier: /srv/souverain-stockage
+      capacite: 200G
+      zone: zone-c
+      grappe: 0000000000000000000000000000000000000000000000000000000000000000@10.60.0.21:3901
+  - nom: pc-windows-1
+    adresse: 10.60.0.42
+    interface: ethernet
+    roles:
+      - noeud-stockage-poste-windows
+    poste:
+      dossier: D:/SouverainStockage
+      capacite: 500G
+      zone: zone-b
+      grappe: 0000000000000000000000000000000000000000000000000000000000000000@10.60.0.21:3901
+    windows:
+      distribution: Ubuntu-24.04
+  - nom: mac-1
+    adresse: 10.60.0.43
+    interface: en0
+    roles:
+      - noeud-stockage-poste-macos
+    poste:
+      dossier: /Volumes/Stockage/souverain
+      capacite: 300G
+      zone: zone-a
+      grappe: 0000000000000000000000000000000000000000000000000000000000000000@10.60.0.21:3901
+    macos:
+      moteur: colima
+  # Rôles complémentaires (h43) : machine d'administration (autorité de la région, antivirus interne, supervision) et site de sauvegarde
+  # hors grappe (autre site, adresse RFC 5737). gvisor et proxy-sortie : refusés tant que versions.lock n'a pas [gvisor] / [squid].
+  - nom: sup-1
+    adresse: 10.60.0.30
+    interface: eno1
+    roles:
+      - pki
+      - antivirus
+      - supervision
+    pki:
+      hote: ca.site.souverain.internal
+    antivirus:
+      miroir_signatures: http://miroir.site.souverain.internal/clamav
+    supervision:
+      passerelle_sms: http://10.60.0.2:8080/alerte
+  - nom: sauv-1
+    adresse: 198.51.100.10
+    interface: eno1
+    roles:
+      - site-sauvegarde
+    site_sauvegarde:
+      zfs_jeux:
+        - sauvegarde/restic
+        - sauvegarde/garage
+      garage_donnees: /sauvegarde/garage
+      garage_capacite: 20T
+donnees:
+  classes:
+    - bronze
+    - argent
+    - or
+  objets:
+    repliques: 3
+    volume: 200Gi
+    capacite: 180G
+  blocs:
+    repliques: 3
+  postgres:
+    instances: 3
+    volume: 100Gi
+  mariadb:
+    membres: 3
+    volume: 100Gi
