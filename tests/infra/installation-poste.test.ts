@@ -514,7 +514,7 @@ describe('ENG-01 : binaire Garage figé par somme (amd64 et arm64) — refus net
     expect(existsSync(join(b.disque, 'garage'))).toBe(false);
     expect(existsSync(join(b.dir, 'reseau.log'))).toBe(false);
   });
-  it("ENG-01 : le versions.lock du dépôt fige les sommes Garage décidées par le MOA (à signer) : plus de refus « à figer »", () => {
+  it('ENG-01 : le versions.lock du dépôt fige les sommes Garage décidées par le MOA (à signer) : plus de refus « à figer »', () => {
     const lock = readFileSync(`${R}/versions.lock`, 'utf8');
     expect(lock).toMatch(/^\[garage-poste\]$/m);
     expect(lock).toMatch(/^sha256_amd64 = c270bd65431ca32f0b0d5df23bab71e3b64a08517fdf9037968f146ed17c51c7$/m);
