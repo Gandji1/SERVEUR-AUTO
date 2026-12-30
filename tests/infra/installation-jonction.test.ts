@@ -820,13 +820,24 @@ describe('./installer admettre-machine, machines, retirer-machine (serveur de co
   });
 });
 
-describe('garde du rôle stockage-objets sur une grille étendue (INV-04)', () => {
-  it('rejouer l\'installation avec l\'inventaire d\'origine ne réduit jamais le nombre d\'instances et garde le facteur de réplication à 3', () => {
-    const src = readFileSync(`${INST}/roles/stockage-objets.sh`, 'utf8');
-    expect(src).toContain('ne doit JAMAIS réduire le nombre d\'instances');
-    const rendu = spawnSync('python3', ['-I', `${INST}/lib/rendu.py`, 'objets', '--repliques', '5', '--facteur', '3'], { encoding: 'utf8', input: readFileSync(`${R}/infra/platform/garage/grappe-objets.yaml`, 'utf8') });
-    expect(rendu.status).toBe(0);
-    expect(rendu.stdout).toContain('replicas: 5');
-    expect(rendu.stdout).toContain('replication_factor = 3');
+describe('garde du rôle stockage-objets sur une grille étendue (INV-04, INV-06)', () => {
+  it('rejouer l\'installation avec l\'inventaire d\'origine (3) sur une grille à 5 instances n\'en réduit aucune ; le facteur de réplication reste 3', () => {
+    const d = tmp();
+    const capture = join(d, 'apply.yaml');
+    const kc = join(d, 'kc');
+    writeFileSync(
+      kc,
+      `#!/bin/bash\ncase "$*" in\n  *"get statefulset garage -o jsonpath"*) echo 5 ;;\n  *"apply -f -"*) cat >>"${capture}" ;;\nesac\nexit 0\n`,
+    );
+    chmodSync(kc, 0o755);
+    const script = `set -e; export INSTALL_DIR=${INST}; . ${INST}/lib/commun.sh; . ${INST}/lib/donnees.sh; . ${INST}/roles/stockage-objets.sh
+INV_OBJETS_REPLIQUES=3; INV_OBJETS_VOLUME=1Gi; NS_OBJETS=objets; objets_manifeste`;
+    const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: BASE_PATH, SOUVERAIN_RACINE: d, SOUVERAIN_KUBECTL: kc } });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toContain('Garage compte 5 instances');
+    const rendu = readFileSync(capture, 'utf8');
+    expect(rendu).toContain('replicas: 5');
+    expect(rendu).toContain('replication_factor = 3');
+    expect(rendu).not.toContain('replication_factor = 5');
   });
 });
