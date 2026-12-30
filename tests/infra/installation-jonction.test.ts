@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-explicit-any -- états de grille et fiches : documents JSON libres construits et modifiés par les essais */
+/* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-non-null-assertion -- états de grille et fiches : documents JSON libres construits et modifiés par les essais */
 /**
  * Ajouter une machine à une grille EN SERVICE (docs/exploitation/ajouter-une-machine.md) : code de jonction, placement incrémental,
  * admission, retrait. Exigences : DAT-09 (trois copies sur trois zones : jamais abaissé), CLU-09 (machines distinctes), CLU-04
@@ -467,15 +467,15 @@ describe("lecture de l'état de la grille (nœuds Kubernetes + disposition Garag
     ]);
     expect(r.code).toBe(0);
     const e = JSON.parse(r.stdout);
-    const par = (n: string): J => e.machines.find((m: J) => m.nom === n);
-    expect(par('ctl-1').roles).toEqual(['serveur-controle']);
-    expect(par('w2').roles).toEqual(['noeud-travail', 'stockage-objets', 'stockage-blocs']);
-    expect(par('w9').pret).toBe(false);
-    expect(par('w9').admis).toBe(false);
-    expect(par('w9').roles_declares).toEqual(['noeud-travail', 'stockage-objets']);
-    expect(par('w8').pret).toBe(false);
+    const par = (n: string): J => e.machines.find((m: J) => m['nom'] === n);
+    expect(par('ctl-1')['roles']).toEqual(['serveur-controle']);
+    expect(par('w2')['roles']).toEqual(['noeud-travail', 'stockage-objets', 'stockage-blocs']);
+    expect(par('w9')['pret']).toBe(false);
+    expect(par('w9')['admis']).toBe(false);
+    expect(par('w9')['roles_declares']).toEqual(['noeud-travail', 'stockage-objets']);
+    expect(par('w8')['pret']).toBe(false);
     expect(par('3'.repeat(16))).toMatchObject({ type: 'natif', zone: 'zone-c', pret: false });
-    expect(e.machines.some((m: J) => m.nom === '1'.repeat(16))).toBe(false); // une instance de pod n'est pas un natif
+    expect(e.machines.some((m: J) => m['nom'] === '1'.repeat(16))).toBe(false); // une instance de pod n'est pas un natif
     const liste = py(['machines', ecrire(d, 'e.json', e)]);
     expect(liste.out).toContain("en attente d'admission");
     expect(liste.out).toContain('HORS SERVICE');
@@ -946,7 +946,7 @@ describe('./installer joindre (nouvelle machine, inventaire réduit)', () => {
     expect(r.out).toContain('600 exigés');
     chmodSync(p.secret, 0o600);
     // secret dans le dépôt
-    const dansDepot = join(R, 'build', `h54-secret-${process.pid}`);
+    const dansDepot = join(R, 'build', `h54-secret-${String(process.pid)}`);
     mkdirSync(join(R, 'build'), { recursive: true });
     writeFileSync(dansDepot, readFileSync(p.secret));
     chmodSync(dansDepot, 0o600);
@@ -1075,11 +1075,10 @@ describe('./installer admettre-machine, machines, retirer-machine (serveur de co
   });
   it("INV-01 : zone ou rôles déclarés par le nœud autres que ceux du code : refus (code 9) et consigné ; le registre est l'autorité", () => {
     const b = banc();
-    let { etat } = admis(b, { zone_declaree: 'zone-a' });
+    const { etat } = admis(b, { zone_declaree: 'zone-a' });
     let r = sh(['admettre-machine', 'w4', '--etat-grille', etat], b.env);
     expect(r.code).toBe(9);
     expect(r.out).toContain('zone autorisée par le code');
-    ({ etat } = admis(banc(), {}, ['noeud-travail', 'stockage-objets']));
     const b2 = banc();
     const m = admis(b2, { roles_declares: ['noeud-travail', 'bases-postgres'] });
     r = sh(['admettre-machine', 'w4', '--etat-grille', m.etat], b2.env);
