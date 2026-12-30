@@ -12,7 +12,7 @@
 # shellcheck disable=SC2034
 
 ROLE_PASSERELLE_UNITES="souverain-passerelle"
-ROLE_PASSERELLE_FICHIERS="/etc/systemd/system/souverain-passerelle.service /etc/souverain/passerelle/acces-admin.env"
+ROLE_PASSERELLE_FICHIERS="/etc/systemd/system/souverain-passerelle.service /etc/souverain/passerelle/acces-admin.env /etc/souverain/passerelle/portail-clients.env"
 
 passerelle_image() {
   PASSERELLE_REF=$(reference_par_empreinte "$INV_PASSERELLE_IMAGE" "$INV_PASSERELLE_EMPREINTE")
@@ -64,6 +64,18 @@ ENV
   journal ALERTE "accès administrateur déclaré ($INV_ACCES_ADMIN_HOTE pour $INV_ACCES_ADMIN_RESEAU) : la passerelle ne le sert qu'avec la route du panneau au registre et les variables PASSERELLE_ACCES_ADMIN_* de l'API (rôle plateforme) ; les postes d'administration doivent faire confiance à la racine de la PKI interne"
 }
 
+# Repère du lien PUBLIC du portail des clients (aucun secret). N'existe que si l'inventaire déclare `portail_clients`. Contrairement à
+# l'accès administrateur : aucune liste blanche de sources, le lien est public ; la configuration générée ne sert sur cet hôte que le
+# portail et ses routes d'API (404 pour tout le reste), avec le certificat de l'autorité déclarée.
+passerelle_portail_clients() {
+  ecrire_fichier /etc/souverain/passerelle/portail-clients.env 0644 <<ENV
+# Écrit par infra/installation (rôle passerelle). Le portail des clients est servi, sur $INV_PORTAIL_CLIENTS_HOTE, à toute source :
+# la racine donne portail.html et seules les routes d'API du portail passent (jamais la console ni la plateforme, 404 sinon).
+PASSERELLE_PORTAIL_CLIENTS_HOTE=$INV_PORTAIL_CLIENTS_HOTE
+ENV
+  journal ALERTE "portail des clients déclaré (https://$INV_PORTAIL_CLIENTS_HOTE/) : la passerelle ne le sert qu'avec la route du portail au registre et la variable PASSERELLE_PORTAIL_CLIENTS_HOTE de l'API (rôle plateforme) ; le nom doit résoudre vers la passerelle (rôle dns) et obtenir un certificat de l'autorité déclarée (NON VÉRIFIÉ en public)"
+}
+
 role_passerelle() {
   a_le_role passerelle || die "$E_USAGE" "la machine $INV_MACHINE n'a pas le rôle passerelle dans l'inventaire"
   [ -n "${INV_PASSERELLE_IMAGE:-}" ] || die "$E_INVENTAIRE" "bloc passerelle absent pour $INV_MACHINE"
@@ -72,4 +84,5 @@ role_passerelle() {
   etape passerelle dossiers passerelle_dossiers
   etape passerelle unite passerelle_unite
   if [ -n "${INV_ACCES_ADMIN_RESEAU:-}" ]; then etape passerelle acces-admin passerelle_acces_admin; fi
+  if [ -n "${INV_PORTAIL_CLIENTS_HOTE:-}" ]; then etape passerelle portail-clients passerelle_portail_clients; fi
 }

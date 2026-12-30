@@ -9,7 +9,7 @@
 #   serveur-controle k3s, keepalived actifs ; port 6443 ; nœud Ready ; adresse virtuelle de l'API
 #   noeud-travail    k3s-agent actif ; port 10250
 #   dns              souverain-pdns (et souverain-dnsdist) actifs ; ports ; réponse DNS de chaque service
-#   passerelle       souverain-passerelle actif ; ports 80 et 443 ; socket d'administration en mode 0700 ; HTTPS
+#   passerelle       souverain-passerelle actif ; ports 80 et 443 ; socket d'administration en mode 0700 ; HTTPS ; avec portail_clients : lien public, page, console et plateforme introuvables (404)
 #   identite         souverain-keycloak actif ; port 8443 ; document de découverte du realm plateforme
 #   plateforme       déploiements API et panneau prêts ; base prête ; réponse de l'API (401 sans jeton) et du panneau
 #   dhcp             kea-dhcp4-server actif ; port 67/udp ; configuration installée acceptée par kea-dhcp4 -t
@@ -178,6 +178,26 @@ sonde_passerelle() {
       000) ignore admin-liste-blanche "aucune réponse HTTPS de $INV_ACCES_ADMIN_HOTE (route du panneau pas encore appliquée par l'API : une sonde ignorée n'est pas une preuve)" ;;
       *) echec admin-liste-blanche "$INV_ACCES_ADMIN_HOTE répond HTTP $c à une source hors de $INV_ACCES_ADMIN_RESEAU (403 attendu) : le panneau est exposé hors liste blanche" ;;
     esac
+  fi
+  if [ -n "${INV_PORTAIL_CLIENTS_HOTE:-}" ]; then
+    # D32 : le lien public du portail des clients. Affiché (c'est le lien à donner aux clients) ; la page répond ; la console et les
+    # routes de plateforme y restent INTROUVABLES (404). Une réponse autre = exposition de trop : ECHEC.
+    ok portail-lien "lien public des clients : https://$INV_PORTAIL_CLIENTS_HOTE/"
+    c=$(code_http "https://$INV_PORTAIL_CLIENTS_HOTE/" -k --resolve "$INV_PORTAIL_CLIENTS_HOTE:443:127.0.0.1")
+    case "$c" in
+      absent) ignore portail-page "curl absent" ;;
+      200) ok portail-page "$INV_PORTAIL_CLIENTS_HOTE sert la page du portail (HTTP 200)" ;;
+      000) ignore portail-page "aucune réponse HTTPS de $INV_PORTAIL_CLIENTS_HOTE (route du portail pas encore appliquée par l'API : une sonde ignorée n'est pas une preuve)" ;;
+      *) echec portail-page "$INV_PORTAIL_CLIENTS_HOTE répond HTTP $c à la racine (200 attendu)" ;;
+    esac
+    for chemin in /index.html /plateforme/ /api/v1/audit; do
+      c=$(code_http "https://$INV_PORTAIL_CLIENTS_HOTE$chemin" -k --resolve "$INV_PORTAIL_CLIENTS_HOTE:443:127.0.0.1")
+      case "$c" in
+        absent | 000) ignore "portail-ferme$chemin" "pas de réponse de $INV_PORTAIL_CLIENTS_HOTE$chemin (une sonde ignorée n'est pas une preuve)" ;;
+        404) ok "portail-ferme$chemin" "$INV_PORTAIL_CLIENTS_HOTE$chemin est introuvable (404) : la console et la plateforme ne sont pas servies sur le lien public" ;;
+        *) echec "portail-ferme$chemin" "$INV_PORTAIL_CLIENTS_HOTE$chemin répond HTTP $c (404 attendu) : exposé sur le lien public" ;;
+      esac
+    done
   fi
 }
 

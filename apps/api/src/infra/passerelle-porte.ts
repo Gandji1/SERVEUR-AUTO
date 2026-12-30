@@ -13,6 +13,7 @@ import type pg from 'pg';
 import { controlerOptionsAcces } from '../domaine/passerelles-acces.js';
 import {
   controlerAccesAdmin,
+  controlerPortailClients,
   demarrerPlanificateurPasserelles,
   genererConfiguration,
   lireRegistrePasserelle,
@@ -125,6 +126,21 @@ export function accesAdminDeLEnvironnement(
 }
 
 /**
+ * Lien public du portail des clients (D32) : PASSERELLE_PORTAIL_CLIENTS_HOTE, posée par l'installateur depuis l'inventaire
+ * (`portail_clients`). Absente : aucune exposition. Valeur refusée (hôte invalide, ou celui de l'accès administrateur) : refus au
+ * démarrage (échec fermé).
+ */
+export function portailClientsDeLEnvironnement(
+  env: Readonly<Record<string, string | undefined>>,
+): { hote: string } | undefined {
+  const hote = env['PASSERELLE_PORTAIL_CLIENTS_HOTE'] ?? '';
+  if (hote === '') return undefined;
+  const refus = controlerPortailClients({ hote }, accesAdminDeLEnvironnement(env));
+  if (refus.length > 0) throw new Error(refus.join(' ; '));
+  return { hote };
+}
+
+/**
  * SOUVERAIN_PASSERELLES_CONFIG : fichier JSON `{ "regions": [{ "region", "cibles", "acme", "socketAdmin"?,
  * "dossierJournal"?, "dossierDonnees"?, "acces"? }] }` (acces : { amontApi, urlPowerDns? }, T4-01 et T4-02). OBLIGATOIRE en production, comme SOUVERAIN_DNS_CONFIG : sans lui, aucune
  * passerelle ne serait jamais régénérée (ni J+14 ni changement du registre), en silence. En dev, absent : aucune passerelle
@@ -159,6 +175,7 @@ export function passerellesDeLEnvironnement(
     throw new Error('SOUVERAIN_PASSERELLES_CONFIG : « regions » non vide attendu');
   const internes = repertoiresAcmeInternesDepuisEnvironnement(env);
   const accesAdmin = accesAdminDeLEnvironnement(env);
+  const portailClients = portailClientsDeLEnvironnement(env);
   return brut.regions.map((r) => {
     if (typeof r.region !== 'string' || !/^[a-z][a-z0-9-]{1,30}$/.test(r.region))
       throw new Error('SOUVERAIN_PASSERELLES_CONFIG : région invalide');
@@ -171,6 +188,7 @@ export function passerellesDeLEnvironnement(
       // T4-01, T4-02 : amont de l'API pour le domaine d'amorçage, API PowerDNS du certificat générique des contenus.
       ...(r.acces !== undefined ? { acces: controlerOptionsAcces(r.acces) } : {}),
       ...(accesAdmin !== undefined ? { accesAdmin } : {}),
+      ...(portailClients !== undefined ? { portailClients } : {}),
     };
     try {
       genererConfiguration([], [], { ...options, maintenant: new Date(), extensionsAlignees: new Set() });

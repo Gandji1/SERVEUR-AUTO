@@ -34,6 +34,18 @@
         }
       }
     },
+    "portail_clients": {
+      "type": "object",
+      "description": "Facultatif (D32). Absent = aucune exposition du portail des clients. Présent : la passerelle sert `hote` (public, sous le domaine) pour le seul portail et ses routes d'API, jamais la console ni la plateforme.",
+      "additionalProperties": false,
+      "required": ["hote"],
+      "properties": {
+        "hote": {
+          "type": "string",
+          "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$"
+        }
+      }
+    },
     "sources": {
       "type": "object",
       "additionalProperties": false,

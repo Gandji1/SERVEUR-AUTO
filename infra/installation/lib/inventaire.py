@@ -245,6 +245,7 @@ def valider_semantique(inv, erreurs):
     valider_donnees(inv, erreurs)
     valider_android(inv, erreurs)
     valider_acces_admin(inv, erreurs)
+    valider_portail_clients(inv, erreurs)
     valider_postes(inv, erreurs)
     sources = inv.get("sources", {})
     if "k3s_sha256" in sources and "binaires" not in sources and "dossier_local" not in sources:
@@ -280,6 +281,29 @@ def valider_acces_admin(inv, erreurs):
         erreurs.append("acces_admin : aucune machine n'a le rôle passerelle : rien ne servirait l'hôte d'administration")
     if not any("plateforme" in m["roles"] for m in machines):
         erreurs.append("acces_admin : aucune machine n'a le rôle plateforme : il n'y a pas de panneau à servir")
+
+
+def valider_portail_clients(inv, erreurs):
+    # D32 (décision de l'utilisateur, à signer). Facultatif : absent = aucune exposition du portail des clients. Présent : un hôte PUBLIC
+    # sous le domaine déclaré ; la passerelle ne sert sur cet hôte que le portail et ses routes d'API (jamais la console ni la
+    # plateforme), sans liste blanche de sources ; les comptes viennent du realm « locataires » de Keycloak (rôle identite).
+    p = inv.get("portail_clients")
+    if p is None:
+        return
+    hote = p["hote"]
+    if not hote.endswith("." + inv["domaine"]):
+        erreurs.append(f"portail_clients.hote : « {hote} » doit se trouver sous le domaine déclaré « {inv['domaine']} » (par exemple portail.{inv['domaine']})")
+    aa = inv.get("acces_admin")
+    if aa is not None and aa["hote"] == hote:
+        erreurs.append("portail_clients.hote : le même hôte que acces_admin.hote (le portail public ne sert jamais le panneau d'administration)")
+    machines = inv["machines"]
+    for role, raison in (
+        ("passerelle", "rien ne servirait le lien public"),
+        ("plateforme", "il n'y a pas de portail ni d'API à servir"),
+        ("identite", "les clients n'auraient aucun fournisseur d'identité (realm locataires)"),
+    ):
+        if not any(role in m["roles"] for m in machines):
+            erreurs.append(f"portail_clients : aucune machine n'a le rôle {role} : {raison}")
 
 
 def _quorum(n):
@@ -672,6 +696,8 @@ def exporter(inv, nom):
     aa = inv.get("acces_admin")
     out["INV_ACCES_ADMIN_RESEAU"] = aa["reseau"] if aa else ""
     out["INV_ACCES_ADMIN_HOTE"] = aa["hote"] if aa else ""
+    pc = inv.get("portail_clients")
+    out["INV_PORTAIL_CLIENTS_HOTE"] = pc["hote"] if pc else ""
     out["INV_PASSERELLES"] = " ".join(f"{x['nom']}={x['adresse']}" for x in machines if "passerelle" in x["roles"])
     dn = m.get("donnees")
     cfg = inv.get("donnees", {})

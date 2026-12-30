@@ -22,6 +22,11 @@ registre_images: registre.site.souverain.internal:5000
 # acces_admin:
 #   reseau: 10.60.0.0/24
 #   hote: admin.exemple.invalid
+# Facultatif : lien PUBLIC du portail des clients (docs/exploitation/portail-clients.md) : inscription ouverte SANS validation (décision de
+# l'utilisateur, à signer), puis déploiement de leurs sites. ABSENT = aucun portail exposé. Présent : la passerelle sert `hote` à tout le
+# monde, pour le seul portail et ses routes d'API (jamais la console ni la plateforme) ; exige les rôles passerelle, plateforme et identite.
+# portail_clients:
+#   hote: portail.exemple.invalid
 machines:
   - nom: bas-1
     adresse: 10.60.0.2

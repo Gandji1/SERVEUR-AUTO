@@ -140,7 +140,42 @@ export interface OptionsPasserelle {
    * `reseau` (liste blanche, 403 sinon, avant tout relais) et seulement avec une autorité de certificats INTERNE.
    */
   readonly accesAdmin?: AccesAdmin;
+  /**
+   * D32 (décision de l'utilisateur, à signer) : lien PUBLIC du portail des clients (inventaire `portail_clients`). ABSENT = le
+   * comportement d'avant : aucune exposition. Présent : la route du registre nommée `hote` ne sert QUE le portail (racine → portail.html)
+   * et les routes d'API du portail (liste fermée, refus par défaut), jamais la console ni une route de plateforme ; aucune liste blanche
+   * de sources (le lien est public) ; certificat de l'autorité déclarée (publique ou interne).
+   */
+  readonly portailClients?: PortailClients;
 }
+
+/** Hôte public du portail des clients (inventaire `portail_clients`) : `portail.<domaine>`. */
+export interface PortailClients {
+  readonly hote: string;
+}
+
+/** Erreurs d'un hôte de portail ; vide s'il peut entrer dans la configuration (échec fermé sur tout doute). */
+export function controlerPortailClients(p: PortailClients, accesAdmin?: AccesAdmin): string[] {
+  const e: string[] = [];
+  if (!NOM.test(p.hote) || p.hote.startsWith('*')) e.push(`portail des clients : hôte « ${p.hote} » invalide`);
+  if (accesAdmin !== undefined && accesAdmin.hote === p.hote)
+    e.push('portail des clients : le même hôte que l’accès administrateur (le portail ne sert jamais le panneau)');
+  return e;
+}
+
+/**
+ * D32 : tout ce que l'hôte du portail laisse passer, et RIEN d'autre (404 par défaut). Une seule expression anchée, exacte : la racine
+ * (servie comme portail.html), la page, ses ressources, et les routes d'API que les écrans du portail appellent. Jamais la console
+ * (index.html, /assets de la console n'existent pas à part), jamais /api/v1/{organizations sans identifiant, audit, settings, billing,
+ * sessions, nodes…}, jamais une action de plateforme d'une organisation (suspendre, réactiver, supprimer).
+ */
+export const CHEMINS_PORTAIL_REGEXP =
+  '^(/|/portail\\.html|/favicon\\.ico|/assets/[A-Za-z0-9._-]+|' +
+  '/api/v1/(connexion|connexion/retour|moi|tarifs|portail/deconnexion|exercices/perte-de-site|' +
+  'applications(/[A-Za-z0-9._~:@!$&()*+,;=%/-]*)?|depots-sources(/[A-Za-z0-9._~:@!$&()*+,;=%/-]*)?|' +
+  'jobs/[0-9a-f-]+|organizations/[0-9a-f-]+(/consumption(/[a-z-]+)?|/actions/renommer)?))$';
+/** D32 : segments de remontée, doubles barres et barres inverses : refusés avant tout relais (le chemin est celui décodé par Caddy). */
+export const CHEMINS_SUSPECTS_REGEXP = '(^|/)\\.\\.?(/|$)|//|\\\\';
 
 /** Réseau d'administration déclaré par le MOA (inventaire `acces_admin`) : jamais public, jamais « tout le monde ». */
 export interface AccesAdmin {
@@ -549,7 +584,13 @@ export function lignesRelaisHorsConnexion(r: RoutePasserelle, o: OptionsPasserel
   ]);
 }
 
-function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle, reseauAutorise?: string): string {
+function bloc(
+  r: RoutePasserelle,
+  n: NiveauxWaf,
+  o: OptionsPasserelle,
+  reseauAutorise?: string,
+  portail = false,
+): string {
   const i = '\t';
   return [
     `${r.nom} {`,
@@ -575,6 +616,18 @@ function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle, reseauAut
       ? [
           `${i}${i}@hors_reseau_admin not remote_ip ${reseauAutorise}`,
           `${i}${i}respond @hors_reseau_admin "Accès réservé au réseau d'administration" 403`,
+        ]
+      : []),
+    // D32 : hôte PUBLIC du portail des clients : refus par défaut (404) de tout ce qui n'est pas le portail ou ses routes d'API ; la
+    // racine sert portail.html (jamais la console). Aucune liste blanche de sources : le lien est public par décision de l'utilisateur.
+    ...(portail
+      ? [
+          `${i}${i}@portail_suspect path_regexp portail_suspect \`${CHEMINS_SUSPECTS_REGEXP}\``,
+          `${i}${i}respond @portail_suspect "Introuvable" 404`,
+          `${i}${i}@hors_portail not path_regexp portail_permis \`${CHEMINS_PORTAIL_REGEXP}\``,
+          `${i}${i}respond @hors_portail "Introuvable" 404`,
+          `${i}${i}@portail_racine path /`,
+          `${i}${i}rewrite @portail_racine /portail.html`,
         ]
       : []),
     ...lignesRelaisHorsConnexion(r, o, `${i}${i}`),
@@ -625,6 +678,11 @@ export function genererConfiguration(
       throw new Error('accès administrateur refusé : autorité de certificats publique (PKI interne exigée)');
   }
 
+  if (o.portailClients !== undefined) {
+    const refus = controlerPortailClients(o.portailClients, o.accesAdmin);
+    if (refus.length > 0) throw new Error(refus.join(' ; '));
+  }
+
   for (const d of derogations)
     if (!derogationValide(d, o.maintenant)) {
       const expiree = d.valableJusqu.getTime() <= o.maintenant.getTime();
@@ -670,12 +728,18 @@ export function genererConfiguration(
     niveaux.set(r.nom, n);
     if (n.prochaineBascule !== null && (prochaine === null || n.prochaineBascule.getTime() < prochaine))
       prochaine = n.prochaineBascule.getTime();
-    blocs.push(bloc(r, n, o, r.nom === o.accesAdmin?.hote ? o.accesAdmin.reseau : undefined));
+    blocs.push(
+      bloc(r, n, o, r.nom === o.accesAdmin?.hote ? o.accesAdmin.reseau : undefined, r.nom === o.portailClients?.hote),
+    );
     relayes.push({ route: r, niveaux: n });
   }
   if (o.accesAdmin !== undefined && !vus.has(o.accesAdmin.hote))
     anomalies.push(
       `accès administrateur : la route ${o.accesAdmin.hote} est absente du registre (ou écartée) : le panneau n'est PAS exposé`,
+    );
+  if (o.portailClients !== undefined && !vus.has(o.portailClients.hote))
+    anomalies.push(
+      `portail des clients : la route ${o.portailClients.hote} est absente du registre (ou écartée) : le portail n'est PAS exposé`,
     );
   const acces = genererBlocsAcces(relayes, o);
   blocs.push(...acces.blocs);

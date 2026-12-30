@@ -12,7 +12,7 @@
 # shellcheck disable=SC2034
 
 ROLE_DNS_UNITES="souverain-pdns souverain-dnsdist"
-ROLE_DNS_FICHIERS="/etc/souverain/dns/interne/zone-admin.zone /etc/souverain/dns/interne/recursor-admin.yml /etc/powerdns/recursor.d/souverain-admin.yml /etc/souverain/dns/pdns.conf /etc/souverain/dns/dnsdist.conf /etc/souverain/dns/cert.pem /etc/souverain/dns/cle.pem /etc/systemd/system/souverain-pdns.service /etc/systemd/system/souverain-dnsdist.service"
+ROLE_DNS_FICHIERS="/etc/souverain/dns/interne/zone-admin.zone /etc/souverain/dns/portail/enregistrements-portail.json /etc/souverain/dns/interne/recursor-admin.yml /etc/powerdns/recursor.d/souverain-admin.yml /etc/souverain/dns/pdns.conf /etc/souverain/dns/dnsdist.conf /etc/souverain/dns/cert.pem /etc/souverain/dns/cle.pem /etc/systemd/system/souverain-pdns.service /etc/systemd/system/souverain-dnsdist.service"
 
 dns_images() {
   PDNS_IMAGE=$(image_figee pdns-auth "$INV_REGISTRE")
@@ -174,6 +174,20 @@ dns_acces_admin() {
   journal ALERTE "nom d'administration $h : fichiers posés dans /etc/souverain/dns/interne ; à charger par le résolveur des postes d'administration (auth_zones du Recursor) : NON VÉRIFIÉ sur machine réelle"
 }
 
+# Résolution PUBLIQUE du nom du portail des clients (D32). N'existe que si l'inventaire déclare `portail_clients` : sinon rien n'est écrit.
+# INV-05 : les enregistrements publics sont créés par le réconciliateur de l'API depuis la configuration SOUVERAIN_DNS_CONFIG (clé
+# `amorcage`) ; ce rôle n'écrit donc PAS dans une zone : il pose l'enregistrement PRÊT à y copier (adresses des passerelles de l'inventaire).
+dns_portail_clients() {
+  local h=$INV_PORTAIL_CLIENTS_HOTE p liste="" sep=""
+  [ -n "$INV_PASSERELLES" ] || die "$E_INVENTAIRE" "portail_clients : aucune machine passerelle dans l'inventaire : rien à résoudre"
+  for p in $INV_PASSERELLES; do
+    liste="$liste$sep{\"content\":\"${p#*=}\"}"
+    sep=","
+  done
+  printf '{"name":"%s.","type":"A","ttl":300,"records":[%s]}\n' "$h" "$liste" | ecrire_fichier /etc/souverain/dns/portail/enregistrements-portail.json 0644
+  journal ALERTE "nom du portail $h : enregistrement A posé dans /etc/souverain/dns/portail/enregistrements-portail.json ; à ajouter à la clé amorcage de SOUVERAIN_DNS_CONFIG (le réconciliateur le publie, INV-05) : NON VÉRIFIÉ sur zone publique réelle"
+}
+
 role_dns() {
   a_le_role dns || die "$E_USAGE" "la machine $INV_MACHINE n'a pas le rôle dns dans l'inventaire"
   [ -n "${INV_DNS_FONCTION:-}" ] || die "$E_INVENTAIRE" "bloc dns absent pour $INV_MACHINE"
@@ -187,6 +201,7 @@ role_dns() {
   etape dns configuration-frontal dns_dnsdist_conf
   etape dns unite-frontal dns_unite_dnsdist
   if [ -n "${INV_ACCES_ADMIN_RESEAU:-}" ]; then etape dns acces-admin dns_acces_admin; fi
+  if [ -n "${INV_PORTAIL_CLIENTS_HOTE:-}" ]; then etape dns portail-clients dns_portail_clients; fi
 }
 
 dns_tirer_toutes() {

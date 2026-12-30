@@ -52,7 +52,7 @@ plateforme_secrets_locaux() {
 # Fusionne les variables fournies par le MOA et celles générées ; refuse tout manque (liste complète) et toute
 # variable interdite. Écrit un fichier temporaire 0600 (jamais dans le dépôt, jamais affiché).
 plateforme_variables() { # fichier_sortie
-  local sortie=$1 f=$SECRETS/variables-api.env liste=$INSTALL_DIR/variables-api.obligatoires nom origine manquants="" lu
+  local sortie=$1 f=$SECRETS/variables-api.env liste=$INSTALL_DIR/variables-api.obligatoires nom origine manquants="" lu emetteur=""
   if [ ! -s "$f" ]; then
     if [ "$SIMULER" = 1 ]; then
       journal ALERTE "fichier à fournir par le MOA : $SECRETS_LOGIQUE/variables-api.env (modèle : infra/installation/variables-api.exemple.env)"
@@ -71,6 +71,9 @@ plateforme_variables() { # fichier_sortie
         SOUVERAIN_APERCU_DEMO | SOUVERAIN_BANC_SANS_GVISOR) die "$E_PREREQUIS" "variable interdite en production : $nom (variables-api.md §3)" ;;
         SOUVERAIN_PROFIL) [ "${BASH_REMATCH[2]}" = prod ] || die "$E_PREREQUIS" "SOUVERAIN_PROFIL doit valoir prod (ou être absente)" ;;
         PASSERELLE_ACCES_ADMIN_*) die "$E_PREREQUIS" "$nom est posée depuis l'inventaire (bloc acces_admin) : ne pas la fournir dans variables-api.env" ;;
+        PASSERELLE_PORTAIL_CLIENTS_* | SOUVERAIN_PORTAIL_ORIGINE | SOUVERAIN_OIDC_EMETTEUR_LOCATAIRES)
+          die "$E_PREREQUIS" "$nom est posée depuis l'inventaire (bloc portail_clients) : ne pas la fournir dans variables-api.env" ;;
+        SOUVERAIN_OIDC_EMETTEUR) emetteur=${BASH_REMATCH[2]} ;;
         SOUVERAIN_PANNEAU_ORIGINE)
           if [ -n "${INV_ACCES_ADMIN_HOTE:-}" ] && [ "${BASH_REMATCH[2]}" != "https://$INV_ACCES_ADMIN_HOTE" ]; then
             die "$E_PREREQUIS" "SOUVERAIN_PANNEAU_ORIGINE doit valoir https://$INV_ACCES_ADMIN_HOTE (inventaire, bloc acces_admin) ou être absente"
@@ -105,6 +108,14 @@ plateforme_variables() { # fichier_sortie
       if [ -n "${INV_ACCES_ADMIN_RESEAU:-}" ]; then
         printf 'PASSERELLE_ACCES_ADMIN_HOTE=%s\nPASSERELLE_ACCES_ADMIN_RESEAU=%s\n' "$INV_ACCES_ADMIN_HOTE" "$INV_ACCES_ADMIN_RESEAU"
         printf 'SOUVERAIN_PANNEAU_ORIGINE=https://%s\n' "$INV_ACCES_ADMIN_HOTE"
+      fi
+      # Lien public du portail des clients (D32) : posé SEULEMENT si l'inventaire le déclare ; absent, aucune exposition. L'émetteur du
+      # realm « locataires » se déduit de celui du realm « plateforme » (même Keycloak) : un autre schéma de nom est refusé net.
+      if [ -n "${INV_PORTAIL_CLIENTS_HOTE:-}" ]; then
+        [[ "$emetteur" =~ ^(https://.+)/realms/plateforme$ ]] ||
+          die "$E_PREREQUIS" "portail_clients : SOUVERAIN_OIDC_EMETTEUR doit se terminer par /realms/plateforme (l'émetteur du realm locataires s'en déduit)"
+        printf 'PASSERELLE_PORTAIL_CLIENTS_HOTE=%s\nSOUVERAIN_PORTAIL_ORIGINE=https://%s\n' "$INV_PORTAIL_CLIENTS_HOTE" "$INV_PORTAIL_CLIENTS_HOTE"
+        printf 'SOUVERAIN_OIDC_EMETTEUR_LOCATAIRES=%s/realms/locataires\n' "${BASH_REMATCH[1]}"
       fi
     } >>"$sortie"
   fi
@@ -207,6 +218,23 @@ plateforme_acces_admin() {
   journal INFO "route $INV_ACCES_ADMIN_HOTE posée (sources admises : $INV_ACCES_ADMIN_RESEAU)"
 }
 
+# Route de passerelle du PORTAIL DES CLIENTS (infra/passerelle/route-portail.sql, rejouable) : posée SEULEMENT si l'inventaire déclare
+# `portail_clients`. L'amont est le Service du panneau ; ce que l'hôte laisse passer est décidé par la passerelle (liste fermée).
+plateforme_portail_clients() {
+  local ip pod sql=$DEPOT/infra/passerelle/route-portail.sql
+  if [ "$SIMULER" = 1 ]; then
+    journal SIMULER "poserait la route publique $INV_PORTAIL_CLIENTS_HOTE vers le Service souverain-panneau (adresse du Service lue dans la grappe, port 8080) dans la région $INV_REGION : portail et routes d'API du portail seulement, ouverte à toute source"
+    return 0
+  fi
+  ip=$(kc -n "$NS" get service souverain-panneau -o jsonpath='{.spec.clusterIP}')
+  [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "$E_PREREQUIS" "adresse du Service souverain-panneau illisible (« $ip ») : le panneau est-il déployé ?"
+  pod=$(kc -n "$NS" get pod -l "cnpg.io/cluster=souverain-controle-pg,cnpg.io/instanceRole=primary" -o name | head -n 1)
+  [ -n "$pod" ] || die 1 "primaire de la base souverain-controle-pg introuvable (espace $NS)"
+  kc -n "$NS" exec -i "$pod" -c postgres -- psql -v ON_ERROR_STOP=1 -U postgres -d app \
+    -v "nom=$INV_PORTAIL_CLIENTS_HOTE" -v "amont=$ip:8080" -v "region=$INV_REGION" -f - <"$sql" >/dev/null
+  journal INFO "route publique $INV_PORTAIL_CLIENTS_HOTE posée (lien à donner aux clients : https://$INV_PORTAIL_CLIENTS_HOTE/)"
+}
+
 role_plateforme() {
   a_le_role plateforme || die "$E_USAGE" "la machine $INV_MACHINE n'a pas le rôle plateforme dans l'inventaire"
   [ -n "${INV_API_DEPOT:-}" ] || die "$E_INVENTAIRE" "bloc plateforme absent pour $INV_MACHINE"
@@ -218,5 +246,6 @@ role_plateforme() {
   etape plateforme api plateforme_api
   etape plateforme panneau plateforme_panneau
   if [ -n "${INV_ACCES_ADMIN_RESEAU:-}" ]; then etape plateforme acces-admin plateforme_acces_admin; fi
+  if [ -n "${INV_PORTAIL_CLIENTS_HOTE:-}" ]; then etape plateforme portail-clients plateforme_portail_clients; fi
   journal ALERTE "écarts non comblés (variables-api.md §4) : droits du compte de service, volumes de l'ancre d'audit et du journal des passerelles, syft/osv-scanner"
 }
