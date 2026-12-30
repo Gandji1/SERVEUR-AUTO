@@ -35,9 +35,6 @@ ROLES_ORDRE = [
     "stockage-blocs",
     "stockage-objets",
     "noeud-stockage-android",
-    "noeud-stockage-poste-linux",
-    "noeud-stockage-poste-windows",
-    "noeud-stockage-poste-macos",
     "bases-postgres",
     "bases-mariadb",
     "admission",
@@ -46,6 +43,9 @@ ROLES_ORDRE = [
     "plateforme",
     "proxy-sortie",
     "supervision",
+    "noeud-stockage-poste-linux",
+    "noeud-stockage-poste-windows",
+    "noeud-stockage-poste-macos",
 ]
 # Rôles de la grappe (une seule machine par région, depuis un serveur de contrôle) → genre de données qu'ils posent.
 ROLES_GRAPPE = {

@@ -107,9 +107,6 @@
                 "stockage-blocs",
                 "stockage-objets",
                 "noeud-stockage-android",
-                "noeud-stockage-poste-linux",
-                "noeud-stockage-poste-windows",
-                "noeud-stockage-poste-macos",
                 "bases-postgres",
                 "bases-mariadb",
                 "admission",
@@ -117,7 +114,10 @@
                 "constructeur",
                 "plateforme",
                 "proxy-sortie",
-                "supervision"
+                "supervision",
+                "noeud-stockage-poste-linux",
+                "noeud-stockage-poste-windows",
+                "noeud-stockage-poste-macos"
               ]
             }
           },
@@ -238,7 +238,10 @@
             "additionalProperties": false,
             "required": ["dossier", "capacite", "zone"],
             "properties": {
-              "dossier": { "type": "string", "pattern": "^(/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*|[A-Za-z]:(/[A-Za-z0-9._-]+)+)$" },
+              "dossier": {
+                "type": "string",
+                "pattern": "^(/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*|[A-Za-z]:(/[A-Za-z0-9._-]+)+)$"
+              },
               "capacite": { "type": "string", "pattern": "^[0-9]+[MGT]$" },
               "zone": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,30}$" },
               "grappe": { "type": "string", "pattern": "^[0-9a-f]{64}@[A-Za-z0-9.-]+:[0-9]{2,5}$" },
@@ -259,7 +262,7 @@
             }
           },
           "macos": {
-            "description": "Poste macOS (rôle noeud-stockage-poste-macos) : Garage exige un moteur Linux sur le Mac, composant À CHOISIR PAR LE MOA (ENG-01, ENG-11). « moteur » : valeur reconnue par l'installateur (colima, lima, docker-desktop, conteneur-apple) ; absent ou non reconnu, l'installateur refuse de poser (code 9), sans rien changer.",
+            "description": "Poste macOS (rôle noeud-stockage-poste-macos) : Garage exige un moteur Linux sur le Mac, composant désigné par l'utilisateur : Colima, qui s'appuie sur Lima (ADR-56, proposée, à signer). « moteur » : seule la valeur « colima » est reconnue ; absent ou autre, l'installateur refuse de poser (code 9), sans rien changer.",
             "type": "object",
             "additionalProperties": false,
             "properties": {

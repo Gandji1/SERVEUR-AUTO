@@ -25,9 +25,9 @@ macos_moteur_verifier() {
     *" ${INV_MACOS_MOTEUR:-} "*) [ -n "${INV_MACOS_MOTEUR:-}" ] && return 0 ;;
   esac
   if [ -z "${INV_MACOS_MOTEUR:-}" ]; then
-    die "$E_MOTEUR" "moteur à choisir par le MOA : machines[].macos.moteur est absent de l'inventaire pour $INV_MACHINE (valeur reconnue : $MACOS_MOTEURS_RECONNUS). Rien n'est installé"
+    die "$E_MACOS_ENGIN" "moteur à choisir par le MOA : machines[].macos.moteur est absent de l'inventaire pour $INV_MACHINE (valeur reconnue : $MACOS_MOTEURS_RECONNUS). Rien n'est installé"
   fi
-  die "$E_MOTEUR" "moteur « $INV_MACOS_MOTEUR » non pris en charge : le MOA a désigné $MACOS_MOTEURS_RECONNUS (docs/adr/ADR-56-moteur-linux-macos.md) ; un autre moteur est un composant à décider par le MOA (ENG-01, ENG-11). Rien n'est installé"
+  die "$E_MACOS_ENGIN" "moteur « $INV_MACOS_MOTEUR » non pris en charge : le MOA a désigné $MACOS_MOTEURS_RECONNUS (docs/adr/ADR-56-moteur-linux-macos.md) ; un autre moteur est un composant à décider par le MOA (ENG-01, ENG-11). Rien n'est installé"
 }
 
 macos_colima_present() { # refus avec la commande à lancer, sans rien installer
@@ -103,7 +103,6 @@ macos_launchd() {
   plist=$(macos_plist)
   cat >"$plist.nouveau" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key><string>$MACOS_LABEL</string>

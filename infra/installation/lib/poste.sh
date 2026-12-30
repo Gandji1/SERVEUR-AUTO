@@ -17,7 +17,7 @@
 # shellcheck disable=SC2034,SC2153
 
 POSTE_SYSTEME=${POSTE_SYSTEME:-linux} # linux | windows (dans WSL2) | macos (dans la machine virtuelle Colima)
-E_MOTEUR=9                            # moteur Linux de macOS absent ou non reconnu : à choisir par le MOA
+E_MACOS_ENGIN=9                            # moteur Linux de macOS absent ou non reconnu : à choisir par le MOA
 # Seuils posés par l'installateur (valeurs sans source dans le TDR : décision du MOA, docs/suivi/coordination.md).
 POSTE_LIBRE_MIN_MO=2048
 POSTE_INTERNE_MIN_MO=512
@@ -44,7 +44,8 @@ poste_dossier_motif() { # systeme dossier → motif de refus (vide si accepté)
   case "/$d/" in */../*) echo "chemin relatif (..) refusé"; return 0 ;; esac
   if [ "$s" = windows ]; then
     [[ "$d" =~ ^[A-Za-z]:/[^/] ]] || { echo "un dossier sur un disque Windows est exigé (lettre, barres obliques : D:/Souverain)"; return 0; }
-    r=$(printf '%s' "${d:2}" | tr 'A-Z' 'a-z')
+    r=$(printf '%s' "${d:2}" | tr '[:upper:]' '[:lower:]')
+    # shellcheck disable=SC2016  # « $recycle.bin » est un nom de dossier littéral
     for c in /windows "/program files" /programdata "/system volume information" '/$recycle.bin'; do
       if [ "$r" = "$c" ] || [[ "$r" == "$c"/* ]]; then echo "dossier du système Windows refusé"; return 0; fi
     done
@@ -90,7 +91,7 @@ poste_dossier_local() {
   local d=$INV_POSTE_DOSSIER
   if [ "$POSTE_SYSTEME" = windows ]; then
     if command -v wslpath >/dev/null 2>&1; then wslpath -u "$d" 2>/dev/null || return 1
-    else printf '/mnt/%s%s' "$(printf '%s' "${d:0:1}" | tr 'A-Z' 'a-z')" "${d:2}"; fi
+    else printf '/mnt/%s%s' "$(printf '%s' "${d:0:1}" | tr '[:upper:]' '[:lower:]')" "${d:2}"; fi
   else
     printf '%s' "$d"
   fi
@@ -155,7 +156,7 @@ poste_controler_dossier() {
   rm -f "$essai"
 }
 poste_dossier_local_lecteur() { # racine du disque Windows vue de WSL
-  if command -v wslpath >/dev/null 2>&1; then wslpath -u "${INV_POSTE_DOSSIER:0:2}/" 2>/dev/null; else printf '/mnt/%s' "$(printf '%s' "${INV_POSTE_DOSSIER:0:1}" | tr 'A-Z' 'a-z')"; fi
+  if command -v wslpath >/dev/null 2>&1; then wslpath -u "${INV_POSTE_DOSSIER:0:2}/" 2>/dev/null; else printf '/mnt/%s' "$(printf '%s' "${INV_POSTE_DOSSIER:0:1}" | tr '[:upper:]' '[:lower:]')"; fi
 }
 
 poste_controler_espace() {

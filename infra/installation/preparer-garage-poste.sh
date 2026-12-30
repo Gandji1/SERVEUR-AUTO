@@ -28,6 +28,7 @@ somme_de() { printf 'sha256:%s' "$(sha256sum "$1" | cut -d' ' -f1)"; }
 recuperer "$tmp/index.json" "$base/manifests/$empreinte"
 [ "$(somme_de "$tmp/index.json")" = "$empreinte" ] || { echo "ERREUR : l'index reçu n'a pas l'empreinte figée $empreinte" >&2; exit 5; }
 mkdir -p "$sortie"
+SOMME_amd64='' SOMME_arm64='' MANIFESTE_amd64='' MANIFESTE_arm64='' COUCHE_amd64='' COUCHE_arm64=''
 preparer() { # architecture-oci nom-du-fichier octet-ELF
   local arch=$1 fichier=$2 elf=$3 m couche
   m=$(python3 -I -c 'import json,sys

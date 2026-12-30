@@ -1050,7 +1050,7 @@ function bacMac(
   sansColima = false,
 ): BacMac {
   const b = bac({
-    lock: opt.lock,
+    ...(opt.lock === undefined ? {} : { lock: opt.lock }),
     fiche: {
       INV_MACHINE: 'mac-1',
       INV_ROLES: 'noeud-stockage-poste-macos',
@@ -1569,7 +1569,9 @@ describe.skipIf(HOTE === undefined)(
   'INV-06 : jonction RÉELLE — le même rôle, le même fichier de configuration, de vraies instances Garage v2.6.0 (x86_64)',
   () => {
     const procs: number[] = [];
-    afterAll(() => tuer(procs));
+    afterAll(() => {
+      tuer(procs);
+    });
     it('INV-06 : trois serveurs en trois zones + un poste Linux : le nœud rejoint la disposition (4 nœuds, zone et capacité déclarées), idempotent, vérifié, retiré proprement ; ELF amd64 contrôlé', () => {
       const hote = HOTE as string;
       const c = grappeReelle(hote, procs);

@@ -362,10 +362,10 @@ describe('ENG-08 — inventaire : schéma (Ajv) et validateur de l’installateu
         expect(roles.has(x), x).toBe(true);
     }
   });
-  it('le schéma énumère les 23 rôles, dans l’ordre d’installation de l’installateur', () => {
+  it('le schéma énumère les 26 rôles, dans l’ordre d’installation de l’installateur', () => {
     const roles = (schema as any).properties.machines.items.properties.roles.items.enum as string[];
     const ordre = /^ORDRE="([^"]+)"/m.exec(readFileSync(`${INST}/installer.sh`, 'utf8'))?.[1]?.split(' ');
-    expect(roles).toHaveLength(23);
+    expect(roles).toHaveLength(26);
     expect(ordre).toEqual(roles);
     const py = /ROLES_ORDRE = \[([^\]]+)\]/.exec(readFileSync(`${INST}/lib/inventaire.py`, 'utf8'))?.[1];
     expect(py?.match(/"([^"]+)"/g)?.map((x) => x.replace(/"/g, ''))).toEqual(roles);
