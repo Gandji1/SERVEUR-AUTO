@@ -33,6 +33,7 @@ import {
   analyserSite,
   controlerSite,
   inventaireSite,
+  preparerFichiersSite,
   publierSite,
   type FichierSite,
   type PorteSites,
@@ -608,6 +609,12 @@ async function basculerRoutes(c: Client, applicationId: string, actif: boolean):
   );
 }
 
+/** Le manifeste active-t-il le hors connexion (niveau L, A ou N) ? */
+export const horsConnexionActif = (m: Manifeste): boolean => {
+  const l = (m.spec as { offline?: { level?: string } }).offline?.level;
+  return l === 'L' || l === 'A' || l === 'N';
+};
+
 export function executantsApplications(m: Moteur): Readonly<Record<string, Executant>> {
   const delai = m.delaiPretMs ?? DELAI_PRET_DEFAUT_MS;
   const opt = m.options ?? {};
@@ -637,7 +644,12 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
     await m.grappe.appliquer(objetsEspace(m.modeleEspace, id));
     // Chaque ressource est inscrite AVANT d'être créée (APP-01).
     await inscrire(m.pool, app.id, 'compartiment', id);
-    await publierSite(st.sites, id, fichiers, (st.limites ?? LIMITES_ARCHIVE_DEFAUT).totalMax);
+    await publierSite(
+      st.sites,
+      id,
+      preparerFichiersSite(fichiers, horsConnexionActif(app.manifeste)),
+      (st.limites ?? LIMITES_ARCHIVE_DEFAUT).totalMax,
+    );
     const { amont, hote } = await st.sites.amont(id);
     const port = Number(amont.slice(amont.lastIndexOf(':') + 1));
     const noms = [
@@ -689,7 +701,12 @@ export function executantsApplications(m: Moteur): Readonly<Record<string, Execu
   ): Promise<void> => {
     const st = statique();
     const { fichiers, inventaire } = await controlerArchive(st, sha256);
-    await publierSite(st.sites, app.identifiant_technique, fichiers, (st.limites ?? LIMITES_ARCHIVE_DEFAUT).totalMax);
+    await publierSite(
+      st.sites,
+      app.identifiant_technique,
+      preparerFichiersSite(fichiers, horsConnexionActif(app.manifeste)),
+      (st.limites ?? LIMITES_ARCHIVE_DEFAUT).totalMax,
+    );
     await c.query(
       'UPDATE deploiements SET sbom_sha256 = $3, analyse_vulnerabilites = $4, maj_le = now() WHERE application_id = $1 AND numero = $2',
       [app.id, numero, inventaire.sha256, JSON.stringify(preuveStatique(inventaire))],

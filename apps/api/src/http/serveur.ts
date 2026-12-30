@@ -52,6 +52,7 @@ import {
   type ActionApplication,
   type Moteur,
 } from '../domaine/applications.js';
+import { appliquerChoixApplication, manifesteAvecChoix } from '../domaine/hors-connexion-choix.js';
 import { creerTache, lireTache, type Tache } from '../domaine/taches.js';
 import {
   demanderEnvoi,
@@ -122,6 +123,7 @@ import { creerControleurDepotsSources, type ConfigDepotsSources } from './depots
 import { creerControleurSitesStatiques } from './sites-statiques.js';
 import { creerControleurAcces } from './acces.js';
 import { creerControleurHorsConnexion } from './hors-connexion.js';
+import { creerControleurChoixHorsConnexion } from './hors-connexion-choix.js';
 import { creerControleurDomaines } from './domaines.js';
 import { creerControleurIdentiteVisiteurs } from './identite-visiteurs.js';
 import { creerControleurPontCourriel } from './pont-courriel.js';
@@ -1085,7 +1087,11 @@ class ControleurApplications {
     @Res({ passthrough: true }) rep: FastifyReply,
     @Body() corps: unknown,
   ): Promise<unknown> {
-    const n = validerCorps('creerApplication', corps) as { organisationId: string; manifeste: unknown };
+    const n = validerCorps('creerApplication', corps) as {
+      organisationId: string;
+      manifeste: unknown;
+      horsConnexion?: unknown;
+    };
     memeOrganisation(contexteDe(req), n.organisationId);
     const m = this.moteur();
     const r = await idempotent(this.config, req, 'creerApplication', corps, async (c, x) => {
@@ -1101,7 +1107,12 @@ class ControleurApplications {
           typeof q.processeurMillicoeurs === 'number' ? q.processeurMillicoeurs : m.quotas.processeurMillicoeurs,
         disqueOctets: typeof q.disqueOctets === 'number' ? q.disqueOctets : m.quotas.disqueOctets,
       };
-      const d = await demanderCreation(c, x, { ...m, quotas }, n.organisationId, n.manifeste);
+      // Choix « hors connexion » explicite : il prime sur le bloc `offline` écrit dans le manifeste.
+      const manifeste =
+        n.horsConnexion === undefined
+          ? n.manifeste
+          : manifesteAvecChoix(n.manifeste, n.horsConnexion, { quotas, registreInterne: m.registreInterne });
+      const d = await demanderCreation(c, x, { ...m, quotas }, n.organisationId, manifeste);
       return { statut: 202, reponse: { tacheId: d.tacheId, etat: 'EN_FILE', ressourceId: d.applicationId } };
     });
     return envoyer(rep, r, `/api/v1/jobs/${(r.reponse as { tacheId: string }).tacheId}`);
@@ -1122,6 +1133,7 @@ class ControleurApplications {
       confirmationNom?: string;
       source?: unknown;
       migration?: { id: string; compatiblePrecedente: boolean };
+      horsConnexion?: unknown;
     };
     const m = this.moteur();
     const r = await idempotent(this.config, req, 'agirSurApplication', corps ?? null, async (c, x) => {
@@ -1135,6 +1147,8 @@ class ControleurApplications {
       if (evenement === 'mettre_a_jour') {
         if (n.source === undefined)
           throw new ErreurMetier('VALIDATION_FAILED', 400, 'mettre_a_jour : `source` (image par empreinte) requise');
+        if (n.horsConnexion !== undefined)
+          await appliquerChoixApplication(c, x, m, x.principal.organisationId, id, n.horsConnexion);
         ({ tacheId } = await demanderMiseAJour(c, x, m, id, {
           source: n.source,
           ...(n.migration !== undefined ? { migration: n.migration } : {}),
@@ -2571,6 +2585,7 @@ const CONTROLEURS = [
   creerControleurServicesTransverses({ CONFIG }),
   creerControleurPontCourriel({ CONFIG }),
   creerControleurHorsConnexion({ CONFIG, Exige, contexteDe }),
+  creerControleurChoixHorsConnexion({ CONFIG, Exige, contexteDe, memeOrganisation, idempotent, envoyer, identifiant }),
   creerControleurIdentiteVisiteurs({ CONFIG, Exige, contexteDe, idempotent, envoyer, identifiant }),
   ControleurSauvegardes,
   ControleurDerogations,

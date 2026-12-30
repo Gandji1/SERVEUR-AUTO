@@ -85,13 +85,13 @@ export class ClientApi {
     return new ErreurApi(r.status, code, message);
   }
 
-  private async appeler(methode: 'GET' | 'POST', chemin: string, corps?: unknown, accept = 'application/json') {
+  private async appeler(methode: 'GET' | 'POST' | 'PUT', chemin: string, corps?: unknown, accept = 'application/json') {
     const r = await fetch(`${this.base}${chemin}`, {
       method: methode,
-      headers: this.entetes(methode === 'POST', accept),
+      headers: this.entetes(methode !== 'GET', accept),
       credentials: 'same-origin',
       cache: 'no-store',
-      ...(methode === 'POST' ? { body: JSON.stringify(corps ?? {}) } : {}),
+      ...(methode !== 'GET' ? { body: JSON.stringify(corps ?? {}) } : {}),
     });
     if (!r.ok) throw await this.erreurDe(r);
     return r;
@@ -103,6 +103,13 @@ export class ClientApi {
 
   async ecrire<T>(chemin: string, corps: unknown = {}): Promise<T> {
     const r = await this.appeler('POST', chemin, corps);
+    const texte = await r.text();
+    return (texte === '' ? undefined : JSON.parse(texte)) as T;
+  }
+
+  /** Remplacement d'une ressource (PUT, avec clé d'idempotence). */
+  async remplacer<T>(chemin: string, corps: unknown = {}): Promise<T> {
+    const r = await this.appeler('PUT', chemin, corps);
     const texte = await r.text();
     return (texte === '' ? undefined : JSON.parse(texte)) as T;
   }

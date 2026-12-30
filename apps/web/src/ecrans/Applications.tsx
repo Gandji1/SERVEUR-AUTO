@@ -1,12 +1,15 @@
 import { useState, type ReactElement } from 'react';
 import { MACHINES } from '../../../../contracts/src/machines.js';
 import { Actions } from '../composants/Actions.js';
+import { Confirmation } from '../composants/Confirmation.js';
+import { HorsConnexionChoix } from '../composants/HorsConnexionChoix.js';
 import { Etat } from '../composants/Etat.js';
 import { Alerte, Note, TableDonnees, useLecture } from '../composants/Lecture.js';
 import { ErreurLocale, messageErreur, type ClientApi, type TacheAcceptee } from '../donnees/api.js';
+import { CHOIX_DEFAUT, depuisApi, versCorps, type ChoixApi, type ChoixSaisi } from '../donnees/hors-connexion.js';
 import { DROIT_APPLICATION, filtreActions, type Peut } from '../donnees/droits-ecrans.js';
 import type { Application, DepotArchive, Organisation } from '../donnees/types-api.js';
-import { t, tSi } from '../messages.js';
+import { t, tSi, type Cle } from '../messages.js';
 
 /** Empreinte SHA-256 hexadécimale d'un fichier, calculée dans le navigateur (le contenu ne quitte pas la page avant le dépôt). */
 export async function empreinteFichier(f: Blob): Promise<string> {
@@ -106,6 +109,9 @@ export function Applications(props: {
       />
       <Note cle="applications.non_livre" />
       {props.publication === false ? <Note cle="applications.publication_portail" /> : null}
+      {peut('application.deployer') ? (
+        <HorsConnexionApplication api={api} applications={liste.valeur ?? []} surJournal={surJournal} />
+      ) : null}
       {props.publication !== false && peut('application.deployer') ? (
         <PublicationArchive
           api={api}
@@ -116,6 +122,113 @@ export function Applications(props: {
         />
       ) : null}
     </>
+  );
+}
+
+/**
+ * Hors connexion Internet d'une application existante (APP-17, CLI-30) : affiche le choix lu dans le manifeste, le modifie
+ * après confirmation ; le serveur le traduit en `spec.offline`, le valide et le journalise (ADM-06).
+ */
+export function HorsConnexionApplication(props: {
+  readonly api: ClientApi;
+  readonly applications: readonly Application[];
+  readonly surJournal: (m: string) => void;
+}): ReactElement {
+  const { api, surJournal } = props;
+  const [appId, setAppId] = useState('');
+  const [actuel, setActuel] = useState<ChoixApi | undefined>();
+  const [saisie, setSaisie] = useState<ChoixSaisi>(CHOIX_DEFAUT);
+  const [confirmer, setConfirmer] = useState(false);
+  const [echec, setEchec] = useState<string | undefined>();
+  const [occupe, setOccupe] = useState(false);
+  const app = props.applications.find((a) => a.id === appId);
+  const choisir = (id: string): void => {
+    setAppId(id);
+    setActuel(undefined);
+    setSaisie(CHOIX_DEFAUT);
+    setEchec(undefined);
+    if (id === '') return;
+    api.lire<ChoixApi>(`/applications/${id}/hors-connexion`).then(
+      (c) => {
+        setActuel(c);
+        setSaisie(depuisApi(c));
+      },
+      (e: unknown) => {
+        setEchec(messageErreur(e, t('commun.lecture_impossible')));
+      },
+    );
+  };
+  const enregistrer = async (): Promise<void> => {
+    setConfirmer(false);
+    setOccupe(true);
+    setEchec(undefined);
+    try {
+      const c = await api.remplacer<ChoixApi>(`/applications/${appId}/hors-connexion`, versCorps(saisie));
+      setActuel(c);
+      setSaisie(depuisApi(c));
+      surJournal(t('hc.console.journal', { nom: app?.nom ?? appId, mode: t(`hc.mode.${c.mode}` as Cle) }));
+    } catch (e) {
+      setEchec(messageErreur(e, t('commun.action_impossible')));
+    } finally {
+      setOccupe(false);
+    }
+  };
+  return (
+    <section aria-labelledby="hc-titre">
+      <h2 id="hc-titre">{t('hc.console.titre')}</h2>
+      <p className="discret">{t('hc.console.aide')}</p>
+      <Alerte message={echec} />
+      <p>
+        <label htmlFor="hc-application">
+          {t('hc.console.application')}{' '}
+          <select
+            id="hc-application"
+            value={appId}
+            onChange={(e) => {
+              choisir(e.target.value);
+            }}
+          >
+            <option value="">{t('hc.console.choisir')}</option>
+            {props.applications.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.nom}
+              </option>
+            ))}
+          </select>
+        </label>
+      </p>
+      {actuel !== undefined ? (
+        <>
+          <p role="status">{t('hc.console.actuel', { mode: t(`hc.mode.${actuel.mode}` as Cle) })}</p>
+          <HorsConnexionChoix valeur={saisie} surChangement={setSaisie} desactive={occupe} />
+          <p>
+            <button
+              type="button"
+              className="principal"
+              disabled={occupe}
+              onClick={() => {
+                setConfirmer(true);
+              }}
+            >
+              {t('hc.console.enregistrer')}
+            </button>
+          </p>
+          <Confirmation
+            titre={t('hc.console.confirmation.titre')}
+            action={t('hc.console.action')}
+            message={t('hc.console.confirmation', {
+              nom: app?.nom ?? appId,
+              mode: t(`hc.mode.${saisie.mode}` as Cle),
+            })}
+            ouvert={confirmer}
+            surConfirmation={() => void enregistrer()}
+            surAnnulation={() => {
+              setConfirmer(false);
+            }}
+          />
+        </>
+      ) : null}
+    </section>
   );
 }
 

@@ -33,12 +33,17 @@ type Options struct {
 	// MigrationIncompatible : la migration n'est pas compatible avec la version précédente ; le retour arrière restaure alors la
 	// sauvegarde d'avant la migration (les écritures faites entre-temps sont perdues : risque INV-04, choix explicite).
 	MigrationIncompatible bool
-	Parallele             int
-	Essais                int
-	AttenteBuild          time.Duration
-	HTTP                  *http.Client
-	Journal               io.Writer
-	PauseEntreEssa        time.Duration
+	// HorsConnexion : choix du locataire « le site s'ouvre-t-il sans Internet ? » (APP-17, CLI-30), joint au déploiement :
+	// desactive, lecture, lecture_ecriture_differee ou ilot_local. Vide : aucun choix envoyé, le manifeste reste tel qu'écrit.
+	HorsConnexion        string
+	HorsConnexionRoutes  []string // pages disponibles hors connexion (vide : tout le site pour un site statique)
+	HorsConnexionQuotaMo int      // espace maximal sur l'appareil, en Mo (0 : défaut du serveur, 100)
+	Parallele            int
+	Essais               int
+	AttenteBuild         time.Duration
+	HTTP                 *http.Client
+	Journal              io.Writer
+	PauseEntreEssa       time.Duration
 }
 
 type vue struct {
@@ -345,5 +350,49 @@ func Suite(ctx context.Context, o *Options, id string) error {
 			c["retourBase"] = "restauration"
 		}
 	}
+	hc, err := CorpsHorsConnexion(o.HorsConnexion, o.HorsConnexionRoutes, o.HorsConnexionQuotaMo)
+	if err != nil {
+		return err
+	}
+	if hc != nil {
+		c["horsConnexion"] = hc
+	}
 	return o.appel(ctx, http.MethodPost, "/depots-sources/"+id+"/actions/deployer", c, nil)
+}
+
+// ModesHorsConnexion : les quatre valeurs lisibles du choix (la table vers le niveau du manifeste est celle du serveur).
+var ModesHorsConnexion = []string{"desactive", "lecture", "lecture_ecriture_differee", "ilot_local"}
+
+// CorpsHorsConnexion construit le choix joint au déploiement (nil : aucun choix, rien n'est envoyé). Refus clair d'un mode inconnu,
+// de pages ou d'un quota sans mode, d'un quota hors 1 à 1024 ; les motifs de pages sont jugés par le serveur (même grammaire que le manifeste).
+func CorpsHorsConnexion(mode string, routes []string, quotaMo int) (map[string]any, error) {
+	if mode == "" {
+		if len(routes) > 0 || quotaMo != 0 {
+			return nil, errors.New("-hors-connexion-routes et -hors-connexion-quota-mo demandent -hors-connexion (lecture, lecture_ecriture_differee)")
+		}
+		return nil, nil
+	}
+	connu := false
+	for _, m := range ModesHorsConnexion {
+		if m == mode {
+			connu = true
+		}
+	}
+	if !connu {
+		return nil, fmt.Errorf("-hors-connexion : une valeur parmi %s", strings.Join(ModesHorsConnexion, ", "))
+	}
+	if mode == "desactive" && (len(routes) > 0 || quotaMo != 0) {
+		return nil, errors.New("-hors-connexion=desactive n'accepte ni pages ni quota")
+	}
+	if quotaMo != 0 && (quotaMo < 1 || quotaMo > 1024) {
+		return nil, errors.New("-hors-connexion-quota-mo : un entier de 1 à 1024")
+	}
+	c := map[string]any{"mode": mode}
+	if len(routes) > 0 {
+		c["routes"] = routes
+	}
+	if quotaMo != 0 {
+		c["quotaMb"] = quotaMo
+	}
+	return c, nil
 }

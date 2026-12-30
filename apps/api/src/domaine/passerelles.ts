@@ -56,6 +56,12 @@ export interface RoutePasserelle {
    * locataire (ADM-08) l'emporte.
    */
   readonly enMaintenance?: boolean;
+  /**
+   * APP-17, CLI-30 : le locataire a choisi le hors connexion (niveau L, A ou N du manifeste). La passerelle relaie alors
+   * `/_souverain/…` du site vers l'API (service worker, bibliothèque, politique, écritures différées) : le service worker vit
+   * ainsi sur l'origine du site (E-01). Sans le choix, rien n'est relayé : `/_souverain/sw.js` n'existe pas (404 du site).
+   */
+  readonly horsConnexion?: boolean;
 }
 
 export interface DerogationWaf {
@@ -442,6 +448,34 @@ export function interieurRoute(
   ];
 }
 
+/** Chemins du site relayés vers l'API, et leur route (voir docs/exploitation/hors-connexion.md §2). Une seule table. */
+export const RELAIS_HORS_CONNEXION: readonly { readonly chemin: string; readonly api: (nom: string) => string }[] = [
+  { chemin: '/_souverain/sw.js', api: (n) => `/api/v1/hors-connexion/sites/${n}/sw.js` },
+  { chemin: '/_souverain/hors-connexion.js', api: () => '/api/v1/hors-connexion/client.js' },
+  { chemin: '/_souverain/politique', api: (n) => `/api/v1/hors-connexion/sites/${n}/politique` },
+  { chemin: '/_souverain/actions', api: (n) => `/api/v1/hors-connexion/sites/${n}/actions` },
+];
+
+/** Lignes du relais `/_souverain/…` (vide sans choix du locataire ou sans amont d'API déclaré). */
+export function lignesRelaisHorsConnexion(r: RoutePasserelle, o: OptionsPasserelle, p: string): string[] {
+  const amontApi = o.acces?.amontApi;
+  if (r.horsConnexion !== true || amontApi === undefined) return [];
+  const i = '\t';
+  return RELAIS_HORS_CONNEXION.flatMap((x, k) => [
+    `${p}@hc${String(k)} path ${x.chemin}`,
+    `${p}handle @hc${String(k)} {`,
+    `${p}${i}rewrite * ${x.api(r.nom)}`,
+    `${p}${i}reverse_proxy ${amontApi} {`,
+    `${p}${i}${i}header_up Host ${r.nom}`,
+    `${p}${i}${i}transport http {`,
+    `${p}${i}${i}${i}dial_timeout 5s`,
+    `${p}${i}${i}${i}response_header_timeout 15s`,
+    `${p}${i}${i}}`,
+    `${p}${i}}`,
+    `${p}}`,
+  ]);
+}
+
 function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
   const i = '\t';
   return [
@@ -463,6 +497,7 @@ function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
     `${i}}`,
     ...lignesJournal(o),
     `${i}route {`,
+    ...lignesRelaisHorsConnexion(r, o, `${i}${i}`),
     ...interieurRoute(r, n, o, `${i}${i}`),
     `${i}}`,
     `}`,
@@ -603,6 +638,7 @@ export async function lireRegistrePasserelle(db: pg.Pool | pg.PoolClient, region
     hote_amont: string | null;
     suspendu: boolean;
     en_maintenance: boolean;
+    hors_connexion: boolean;
   }>(
     // ADM-08 : un nom servi par une application d'une organisation suspendue est servi par la page d'information.
     `SELECT r.nom, r.amont, r.en_ligne_le, r.niveau_crs, r.websocket, r.corps_max_octets, r.debit_par_minute, r.actif, r.hote_amont,
@@ -613,7 +649,11 @@ export async function lireRegistrePasserelle(db: pg.Pool | pg.PoolClient, region
             -- Back-office de maintenance : fenêtre en cours, non annulée, avec page de maintenance (sites vides = tous).
             EXISTS (SELECT 1 FROM fenetres_maintenance f
                      WHERE f.page_maintenance AND f.annulee_le IS NULL AND f.debut <= now() AND now() < f.fin
-                       AND f.region = r.region AND (cardinality(f.sites) = 0 OR r.nom = ANY (f.sites))) AS en_maintenance
+                       AND f.region = r.region AND (cardinality(f.sites) = 0 OR r.nom = ANY (f.sites))) AS en_maintenance,
+            -- Choix du locataire (APP-17) : niveau L, A ou N dans le manifeste de l'application qui porte ce nom.
+            EXISTS (SELECT 1 FROM routes_application ra
+                      JOIN applications a ON a.id = ra.application_id
+                     WHERE ra.nom_complet = r.nom AND a.manifeste #>> '{spec,offline,level}' IN ('L', 'A', 'N')) AS hors_connexion
        FROM routes_passerelle r WHERE r.region = $1 ORDER BY r.nom`,
     [region],
   );
@@ -676,6 +716,7 @@ export async function lireRegistrePasserelle(db: pg.Pool | pg.PoolClient, region
       ...(x.hote_amont !== null ? { hoteAmont: x.hote_amont } : {}),
       suspendu: x.suspendu,
       ...(x.en_maintenance ? { enMaintenance: true } : {}),
+      ...(x.hors_connexion ? { horsConnexion: true } : {}),
     })),
     derogations: d.rows.map((x) => ({
       nom: x.nom,

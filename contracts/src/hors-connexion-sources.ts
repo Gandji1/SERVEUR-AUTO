@@ -183,14 +183,38 @@ self.addEventListener('fetch', function (e) {
   if (!correspond(ROUTES, u.pathname)) return;
   e.respondWith(servir(e, r));
 });
+var MAX_PRECHARGE = 200;
+function decouvrir(texte, base, type, vus, file) {
+  var re = /css/i.test(type) ? /url\(\s*["']?([^"')#\s]+)/gi : /(?:href|src)\s*=\s*["']([^"'#]+)["']/gi, m;
+  while ((m = re.exec(texte)) !== null) {
+    var u;
+    try { u = new URL(m[1], base); } catch (e) { continue; }
+    if (u.origin !== self.location.origin || u.search !== '' || !cheminSur(u.pathname)) continue;
+    if (!correspond(ROUTES, u.pathname) || vus[u.pathname]) continue;
+    vus[u.pathname] = true;
+    file.push(u.pathname);
+  }
+}
 function precharger() {
-  var exactes = ROUTES.filter(function (m) { return m.charAt(m.length - 1) !== '*' && cheminSur(m); });
-  return exactes.reduce(function (p, m) {
-    return p.then(function () {
-      var r = new Request(new URL(m, self.location.origin).href);
-      return fetch(r, { cache: 'no-cache' }).then(function (res) { return conserver(r, res); }, function () {});
-    });
-  }, Promise.resolve());
+  var file = ROUTES.filter(function (m) { return m.charAt(m.length - 1) !== '*' && cheminSur(m); });
+  var jokers = ROUTES.some(function (m) { return m.charAt(m.length - 1) === '*'; });
+  var vus = {}, n = 0;
+  if (jokers && correspond(ROUTES, '/') && file.indexOf('/') < 0) file.push('/');
+  file.forEach(function (m) { vus[m] = true; });
+  function suivant() {
+    if (file.length === 0 || n >= MAX_PRECHARGE) return Promise.resolve();
+    var m = file.shift();
+    n++;
+    var r = new Request(new URL(m, self.location.origin).href);
+    return fetch(r, { cache: 'no-cache' }).then(function (res) {
+      var type = res.headers.get('content-type') || '';
+      var copie = jokers && res.status === 200 && /(html|css)/i.test(type) ? res.clone() : null;
+      return conserver(r, res).then(function () {
+        return copie === null ? null : copie.text().then(function (t) { decouvrir(t, r.url, type, vus, file); });
+      });
+    }, function () {}).then(suivant, suivant);
+  }
+  return suivant();
 }
 function etat() {
   return Promise.all([lireTout('entrees'), quota(), reglage('session')]).then(function (v) {
@@ -429,6 +453,7 @@ function desenregistrer() {
 }
 function init(o) {
   o = o || {};
+  window.__souverainHcInit = true;
   cfg = { base: o.base || '/_souverain', jeton: o.jeton || null, afficher: o.afficher !== false, delais: o.delaisMs || [2000, 5000, 15000, 60000] };
   if (typeof window !== 'undefined') {
     window.addEventListener('offline', function () { horsLigne = true; rafraichir(); });
@@ -460,7 +485,16 @@ var api = {
   peutChangerDeNiveau: function () { return tout('file').then(function (fs) { return fs.length === 0; }); },
   messages: MSG
 };
-if (typeof window !== 'undefined') window.SouverainHorsConnexion = api;
+if (typeof window !== 'undefined') {
+  window.SouverainHorsConnexion = api;
+  // Enregistrement AUTOMATIQUE : la plateforme ajoute elle-même cette balise (data-souverain-hc="auto") aux pages d'un site
+  // dont le locataire a activé le hors connexion. Le site n'a aucun code à écrire ; s'il a déjà appelé init, rien n'est refait.
+  var balise = document.currentScript;
+  if (balise && balise.getAttribute('data-souverain-hc') === 'auto') {
+    var demarrer = function () { setTimeout(function () { if (!window.__souverainHcInit) api.init({}); }, 0); };
+    if (document.readyState === 'complete') demarrer(); else window.addEventListener('load', demarrer);
+  }
+}
 })();
 `;
 

@@ -56,6 +56,16 @@ cosign verify-blob --key cosign.pub --signature SHA256SUMS.sig \
 
 (`./installer somme` prouve que l'archive est intacte ; seule la signature prouve qu'elle vient de vous.)
 
+## Hors connexion Internet des sites déployés
+
+Chaque client choisit, au déploiement de SON site, que le site s'ouvre sans Internet après une première visite en ligne (désactivé par
+défaut) : option `horsConnexion` du portail (« Déposer du code »), de la console (écran Applications), de `souverain-agent publier
+--hors-connexion=lecture` ou du fichier `souverain.yaml` (`spec.offline`). Un site statique n'a rien à coder : la plateforme ajoute
+elle-même l'enregistrement. Pour que cela fonctionne, la passerelle doit connaître l'amont de l'API (`acces.amontApi` de la
+configuration des passerelles) : elle relaie alors `/_souverain/sw.js`, `/_souverain/hors-connexion.js`, `/_souverain/politique` et
+`/_souverain/actions` vers l'API pour les seuls sites concernés. Non livré : l'îlot local (T4-08) ; sites dynamiques : une balise à
+ajouter par le site (décision du MOA en attente). Détail : `docs/exploitation/hors-connexion-au-deploiement.md`.
+
 ## Poste d'amélioration (Claude Code ou autre assistant, sous contrôle)
 
 Le dossier `poste-amelioration/` est le kit d'un poste d'administration où un assistant aide à améliorer le système : consignes
