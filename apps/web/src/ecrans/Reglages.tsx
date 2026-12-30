@@ -265,7 +265,7 @@ export function Reglages(props: {
                   cellule: (h) =>
                     h.restaureDepuis === null
                       ? h.motif
-                      : `${h.motif} (${t('reglages.historique.restaure', { version: String(h.restaureDepuis) })})`,
+                      : t('reglages.historique.motif_restaure', { motif: h.motif, version: String(h.restaureDepuis) }),
                 },
                 {
                   titre: 'reglages.colonne.actions',
