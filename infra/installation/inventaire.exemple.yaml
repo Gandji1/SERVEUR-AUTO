@@ -2,6 +2,8 @@
 # Copier hors dépôt, remplacer les valeurs, puis : installer.sh --inventaire inventaire.yaml --simuler
 # Les adresses 192.0.2.0/24 et 203.0.113.0/24 sont des adresses de documentation (RFC 5737) : à remplacer par
 # celles attribuées par l'opérateur. Le domaine d'amorçage est celui que le MOA a acquis (décision D2).
+# Nœud de stockage Android (noeud-stockage-android) : sans objet ici. Il REJOINT une grappe d'objets Garage déjà posée sur trois serveurs
+# en trois zones (exemple multi-postes) ; une machine seule n'en porte pas. Voir docs/exploitation/noeud-stockage-android.md.
 version: 1
 domaine: exemple.invalid
 region: mere

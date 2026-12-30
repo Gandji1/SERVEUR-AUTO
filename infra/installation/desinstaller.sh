@@ -17,6 +17,8 @@
 #              --purger-donnees --confirmer-destruction.
 # --purger-donnees --confirmer-destruction : supprime en plus les données locales du rôle (dns, passerelle, registre-images, supervision,
 #              pki, antivirus). JAMAIS les instantanés ZFS ni les jeux de données du site de sauvegarde (BAK-05) : hors de portée de l'installateur.
+# noeud-stockage-android : arrête Garage, retire script de démarrage, configuration et scripts ; GARDE les données de la carte et les secrets.
+#              --retirer-de-la-grappe : retire d'abord le nœud de la disposition de Garage (les données sont recopiées ailleurs).
 # --revenir  : restaure les fichiers remplacés par une exécution de l'installateur (version d'avant) et supprime ceux
 #              qu'elle a créés, en ordre inverse. Les migrations de base ne sont JAMAIS défaites (ENG-09).
 # shellcheck disable=SC2153
@@ -31,6 +33,8 @@ export INSTALL_DIR
 . "$INSTALL_DIR/lib/garage.sh"
 # shellcheck source=lib/complements.sh
 . "$INSTALL_DIR/lib/complements.sh"
+# shellcheck source=lib/android.sh
+. "$INSTALL_DIR/lib/android.sh"
 for f in "$INSTALL_DIR"/roles/*.sh; do
   # shellcheck source=/dev/null
   . "$f"
@@ -42,6 +46,7 @@ ROLE=""
 REVENIR=""
 PURGER=0
 CONFIRMER=0
+RETIRER_GRAPPE=0
 usage() { sed -n '2,17p' "${BASH_SOURCE[0]}" >&2; exit "$E_USAGE"; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -52,6 +57,7 @@ while [ $# -gt 0 ]; do
     --simuler) SIMULER=1; shift ;;
     --purger-donnees) PURGER=1; shift ;;
     --confirmer-destruction) CONFIRMER=1; shift ;;
+    --retirer-de-la-grappe) RETIRER_GRAPPE=1; shift ;;
     -h | --help) usage ;;
     *) echo "argument inconnu : $1" >&2; usage ;;
   esac
@@ -84,6 +90,12 @@ desinstaller_role() {
       ;;
   esac
   a_le_role "$r" || die "$E_INVENTAIRE" "le rôle $r n'est pas attribué à $INV_MACHINE"
+  if [ "$r" = noeud-stockage-android ]; then
+    # Garde données, métadonnées et secrets ; --retirer-de-la-grappe d'abord pour un retrait définitif ; purge seulement sur confirmation.
+    android_desinstaller
+    if [ "$SIMULER" != 1 ]; then rm -rf "${ETAT:?}/etapes/$r" "${ETAT:?}/roles/$r"; fi
+    return 0
+  fi
   majuscule=$(printf '%s' "$r" | tr 'a-z-' 'A-Z_')
   unites=$(eval "printf '%s' \"\${ROLE_${majuscule}_UNITES:-}\"")
   fichiers=$(eval "printf '%s' \"\${ROLE_${majuscule}_FICHIERS:-}\"")

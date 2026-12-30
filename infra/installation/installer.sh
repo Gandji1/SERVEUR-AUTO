@@ -6,7 +6,7 @@
 # Usage : installer.sh --inventaire inventaire.yaml --role <rôle>[,<rôle>…|tout> [--machine nom] [--simuler]
 #                      [--forcer] [--sans-preflight] [--laboratoire]
 # Rôles : socle, dhcp, registre-images, pki, site-sauvegarde, serveur-controle, noeud-travail, gvisor, falco, dns, passerelle,
-#         identite, stockage-blocs, stockage-objets, bases-postgres, bases-mariadb, admission, antivirus, plateforme, proxy-sortie,
+#         identite, stockage-blocs, stockage-objets, noeud-stockage-android, bases-postgres, bases-mariadb, admission, antivirus, plateforme, proxy-sortie,
 #         supervision (ordre d'installation fixe). Les rôles de grappe (stockage-*, bases-*, admission, plateforme, proxy-sortie) sont
 #         posés UNE fois par région, depuis un serveur de contrôle (docs/exploitation/installation-multi-postes.md). gvisor et
 #         proxy-sortie REFUSENT (code 4, « version à figer par le MOA ») tant que versions.lock n'a pas de section [gvisor] / [squid].
@@ -27,6 +27,8 @@ export INSTALL_DIR
 . "$INSTALL_DIR/lib/donnees.sh"
 # shellcheck source=lib/garage.sh
 . "$INSTALL_DIR/lib/garage.sh"
+# shellcheck source=lib/android.sh
+. "$INSTALL_DIR/lib/android.sh"
 # shellcheck source=lib/complements.sh
 . "$INSTALL_DIR/lib/complements.sh"
 
@@ -57,7 +59,7 @@ command -v python3 >/dev/null || die "$E_PREREQUIS" "python3 absent"
 
 charger_inventaire "$INVENTAIRE" "$MACHINE"
 
-ORDRE="socle dhcp registre-images pki site-sauvegarde serveur-controle noeud-travail gvisor falco dns passerelle identite stockage-blocs stockage-objets bases-postgres bases-mariadb admission antivirus constructeur plateforme proxy-sortie supervision"
+ORDRE="socle dhcp registre-images pki site-sauvegarde serveur-controle noeud-travail gvisor falco dns passerelle identite stockage-blocs stockage-objets noeud-stockage-android bases-postgres bases-mariadb admission antivirus constructeur plateforme proxy-sortie supervision"
 ROLES_DEMANDES=${ROLES_DEMANDES//,/ }
 if [[ " $ROLES_DEMANDES " == *" tout "* ]]; then ROLES_DEMANDES=$INV_ROLES; fi
 A_INSTALLER=""
@@ -84,6 +86,7 @@ sections_du_role() {
     registre-images) echo "zot" ;;
     stockage-blocs) echo "longhorn" ;;
     stockage-objets) echo "garage" ;;
+    noeud-stockage-android) echo "garage garage-android" ;;
     bases-postgres) echo "cloudnative-pg postgresql pgbouncer" ;;
     bases-mariadb) echo "mariadb-operator mariadb-11.8" ;;
     admission) echo "kyverno kyverno-pre kyverno-background kyverno-cleanup kyverno-reports" ;;

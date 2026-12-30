@@ -4,6 +4,7 @@
 #   - bases (PostgreSQL et MariaDB) : 3 machines db (calcul-1 à 3), une par zone, disque local (DAT-15, INV-06) ;
 #   - objets (Garage) et volumes (Longhorn) : 4 machines sto (calcul-1 à 4), 3 copies sur 3 zones (DAT-09), calcul-4 est
 #     la machine de réserve qui permet la reconstruction après une perte (TDR §8.4 : n ≥ R + 1) ;
+#   - un Android (tel-1, rôle noeud-stockage-android) ajoute un nœud à la grappe d'objets, sans remplacer aucune des 3 copies de serveurs ;
 #   - les rôles de grappe (stockage-blocs, stockage-objets, bases-postgres, bases-mariadb, admission, plateforme) sont posés
 #     UNE fois par région, depuis un serveur de contrôle (poly-1) ; les machines de travail ne reçoivent que noeud-travail.
 # « partitions » : points de montage DÉJÀ préparés par le MOA (partition dédiée aux bases et objets locaux, partition
@@ -205,6 +206,23 @@ machines:
       partitions:
         local: /var/lib/rancher/k3s/storage
         blocs: /var/lib/longhorn
+  # Nœud de stockage ANDROID (rôle noeud-stockage-android) : un téléphone ou une tablette DU MOA, avec une carte mémoire, REJOINT la
+  # grappe d'objets Garage existante (INV-06 : même technologie et même couche de réplication, un nœud de plus ; ce n'est PAS un nouveau
+  # type de stockage). Il ne porte ni k3s ni PostgreSQL, ne remplace aucune des trois répliques sur serveurs en trois zones (DAT-09) et
+  # reste minoritaire. S'installe DEPUIS TERMUX, sans accès super-utilisateur : ./installer-android.sh (docs/exploitation/noeud-stockage-android.md).
+  # « carte » : dossier sur la carte mémoire (jamais le stockage interne) ; « capacite » : jamais plus que l'espace libre mesuré ;
+  # « grappe » : identité (64 hexadécimaux, `garage node id` d'une instance de la grappe) et adresse RPC joignable depuis l'appareil
+  # (valeur d'exemple : à remplacer ; le RPC de Garage n'est pas exposé hors de la grappe par défaut : décision du MOA).
+  - nom: tel-1
+    adresse: 10.60.0.40
+    interface: wlan0
+    roles:
+      - noeud-stockage-android
+    android:
+      carte: /storage/0000-0000/Android/data/com.termux/files/souverain
+      capacite: 100G
+      zone: zone-c
+      grappe: 0000000000000000000000000000000000000000000000000000000000000000@10.60.0.21:3901
   # Rôles complémentaires (h43) : machine d'administration (autorité de la région, antivirus interne, supervision) et site de sauvegarde
   # hors grappe (autre site, adresse RFC 5737). gvisor et proxy-sortie : refusés tant que versions.lock n'a pas [gvisor] / [squid].
   - nom: sup-1

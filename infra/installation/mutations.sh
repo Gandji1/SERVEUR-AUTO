@@ -82,6 +82,31 @@ mutation C16-ordre-pki-apres-plateforme "$INV" '    "pki",
     "site-sauvegarde",' '    "site-sauvegarde",
     "pki",' "$C"
 
+# Nœud de stockage Android (h49, noeud-stockage-android) : INV-06, DAT-09, INV-04, ENG-01, ENG-08, ENG-10. Les essais sont filtrés (-t) sur ceux qui gardent la règle.
+AND=tests/infra/installation-android.test.ts
+ALIB=infra/installation/lib/android.sh
+AFIC=infra/installation/lib/android-fiche.sh
+mutation A1-capacite-superieure-au-libre-acceptee "$ALIB" '[ "$voulu" -le "$effectif" ] ||' 'true ||' "$AND" -t 'capacité déclarée supérieure'
+mutation A2-somme-du-binaire-non-verifiee "$ALIB" 'if [ "$reel" != "$somme" ]; then' 'if false; then' "$AND" -t 'somme fausse'
+mutation A3-donnees-hors-de-la-carte "$ALIB" "android_donnees() { printf '%s/garage/data' \"\$(android_chemin \"\$INV_ANDROID_CARTE\")\"; }" "android_donnees() { printf '%s/garage/data' \"\$(chemin /var/lib/souverain/android)\"; }" "$AND" -t 'poser — binaire figé'
+mutation A4-secret-rpc-recopie-dans-la-configuration "$ALIB" 'rpc_secret_file = "$SECRETS/garage-rpc"' 'rpc_secret = "$(cat "$SECRETS/garage-rpc")"' "$AND" -t 'poser — binaire figé'
+mutation A5-refus-32-bits-retire "$ALIB" 'armv7* | armv8l | armv6* | arm | i?86) die' 'armv7x | armv8x | armv6x | armx | i?86x) die' "$AND" -t 'architecture 32 bits'
+mutation A6-espace-utilisateur-32-bits-accepte "$ALIB" '[ "$bits" = 64 ] ||' 'true ||' "$AND" -t 'x86_64 et architecture inconnue'
+mutation A7-binaire-arm64-sans-section-accepte-comme-ordinaire infra/installation/lib/complements.sh 'SECTIONS_A_FIGER_MOA=" squid gvisor garage-android "' 'SECTIONS_A_FIGER_MOA=" squid gvisor "' "$AND" -t 'sans section'
+mutation A8-carte-absente-non-detectee "$ALIB" '[ -d "$(android_chemin "$volume")" ] ||' 'true ||' "$AND" -t 'carte mémoire absente'
+mutation A9-secret-rpc-genere-au-lieu-d-etre-fourni "$ALIB" 'secret_fourni garage-rpc "secret RPC' 'secret_local garage-rpc 32 hex >/dev/null; : "secret RPC' "$AND" -t 'sans le secret RPC'
+mutation A10-disposition-d-un-noeud-isole "$ALIB" '[ "${version:-0}" -ge 1 ] 2>/dev/null; do' 'true; do' "$AND" -t 'disposition isolée refusée'
+mutation A11-purge-des-donnees-sans-confirmation "$ALIB" 'if [ "${PURGER:-0}" = 1 ]; then' 'if true; then' "$AND" -t 'désinstaller garde'
+mutation A12-carte-etrangere-acceptee-au-demarrage "$ALIB" "if ! cmp -s '\$marque' '\$(chemin \"\$A_CARTE_ID\")' 2>/dev/null; then" 'if false; then' "$AND" -t 'démarrage refusé si la carte'
+mutation A13-en-tete-elf-arm64-non-controle "$ALIB" 'if [ "$machine" != "$ANDROID_ELF_ATTENDU" ]; then' 'if false; then' "$AND" -t 'ELF arm64'
+mutation A14-capacite-posee-differente-de-la-declaree "$ALIB" 'layout assign "$id" -z "$INV_ANDROID_ZONE" -c "$INV_ANDROID_CAPACITE"' 'layout assign "$id" -z "$INV_ANDROID_ZONE" -c 1G' "$AND" -t 'poser — binaire figé'
+mutation A15-android-majoritaires-acceptes "$INV" 'if len(androids) > len(serveurs):' 'if False:' "$AND" -t 'majoritaires'
+mutation A16-carte-interne-acceptee "$INV" 'CARTES_INTERNES = ("/storage/emulated", "/storage/self")' 'CARTES_INTERNES = ("/storage/x", "/storage/y")' "$AND" -t 'stockage interne'
+mutation A17-redemarrage-a-chaque-passage "$ALIB" 'if android_vivant && [ "$courant" = "$empreinte" ]; then' 'if false; then' "$AND" -t 'deux exécutions'
+mutation A18-validateur-shell-android-majoritaires "$AFIC" '[ "$androids" -le "$serveurs" ] ||' 'true ||' "$AND" -t 'validateur shell refuse'
+mutation A19-android-sans-grappe-d-objets-accepte "$INV" 'if not any("stockage-objets" in m["roles"] for m in machines) or "objets" not in inv.get("donnees", {}):' 'if False:' "$AND" -t "aucune grappe d'objets"
+mutation A20-android-avec-k3s-accepte "$INV" 'if autres:' 'if False:' "$AND" -t 'avec k3s'
+
 rm -f "$journal"
 if [ "$survivantes" -gt 0 ]; then
   echo "$survivantes mutation(s) survivante(s) ou inapplicable(s)"
