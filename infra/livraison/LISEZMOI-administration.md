@@ -66,6 +66,15 @@ configuration des passerelles) : elle relaie alors `/_souverain/sw.js`, `/_souve
 `/_souverain/actions` vers l'API pour les seuls sites concernés. Non livré : l'îlot local (T4-08) ; sites dynamiques : une balise à
 ajouter par le site (décision du MOA en attente). Détail : `docs/exploitation/hors-connexion-au-deploiement.md`.
 
+## Appareils d'administrateurs comme espace de stockage
+
+Les appareils du MOA (Android, Linux, Windows, Mac) peuvent ajouter de l'espace à la grappe d'objets Garage, sans remplacer aucune des trois
+copies sur trois zones de serveurs. Un point d'entrée par système, à la racine de l'archive : `installer-android.sh` (Termux),
+`installer-noeud-linux.sh`, `installer-noeud-windows.ps1` (WSL2, fonction de Windows) et `installer-noeud-macos.sh` (Colima, moteur désigné
+par le MOA). Tous : `controler`, `simuler`, `poser`, `verifier`, `desinstaller`. Exemple d'inventaire : `exemples/inventaire.exemple-postes.yaml`.
+Les sommes du binaire Garage (amd64, arm64) sont à figer par le MOA dans `versions.lock` : sans elles, refus « version à figer par le MOA ».
+Guide : `docs/exploitation/noeuds-stockage-appareils.md`.
+
 ## Poste d'amélioration (Claude Code ou autre assistant, sous contrôle)
 
 Le dossier `poste-amelioration/` est le kit d'un poste d'administration où un assistant aide à améliorer le système : consignes

@@ -38,7 +38,7 @@ done
 ROLES_DEMANDES=${ROLES_DEMANDES//,/ }
 for r in $ROLES_DEMANDES; do
   case "$r" in
-    socle | dhcp | registre-images | serveur-controle | noeud-travail | dns | passerelle | identite | stockage-blocs | stockage-objets | noeud-stockage-android | bases-postgres | bases-mariadb | admission | plateforme | pki | site-sauvegarde | gvisor | falco | antivirus | constructeur | proxy-sortie | supervision) ;;
+    socle | dhcp | registre-images | serveur-controle | noeud-travail | dns | passerelle | identite | stockage-blocs | stockage-objets | noeud-stockage-android | noeud-stockage-poste-linux | noeud-stockage-poste-windows | noeud-stockage-poste-macos | bases-postgres | bases-mariadb | admission | plateforme | pki | site-sauvegarde | gvisor | falco | antivirus | constructeur | proxy-sortie | supervision) ;;
     *) echo "rôle inconnu : $r" >&2; exit "$E_USAGE" ;;
   esac
 done
@@ -54,13 +54,21 @@ if [ -n "$INVENTAIRE" ]; then
   charger_inventaire "$INVENTAIRE" "$MACHINE"
   [ -n "$ROLES_DEMANDES" ] || ROLES_DEMANDES=$INV_ROLES
 fi
-[ -n "$ROLES_DEMANDES" ] || ROLES_DEMANDES="socle dhcp registre-images pki site-sauvegarde serveur-controle noeud-travail gvisor falco dns passerelle identite stockage-blocs stockage-objets noeud-stockage-android bases-postgres bases-mariadb admission antivirus constructeur plateforme proxy-sortie supervision"
+[ -n "$ROLES_DEMANDES" ] || ROLES_DEMANDES="socle dhcp registre-images pki site-sauvegarde serveur-controle noeud-travail gvisor falco dns passerelle identite stockage-blocs stockage-objets noeud-stockage-android noeud-stockage-poste-linux noeud-stockage-poste-windows noeud-stockage-poste-macos bases-postgres bases-mariadb admission antivirus constructeur plateforme proxy-sortie supervision"
 
 # Un nœud de stockage Android n'est pas une machine de serveur (ni Ubuntu, ni systemd, ni super-utilisateur) : ses contrôles (Termux,
 # architecture arm64 64 bits, carte, autorisation de stockage, espace libre) sont ceux du rôle lui-même, exécutés sur l'appareil.
 if [ "${ROLES_DEMANDES// /}" = noeud-stockage-android ]; then
   ok noeud-stockage-android "contrôles propres à l'appareil (architecture, carte, espace) : ./installer-android.sh controler <fiche> sur l'Android lui-même"
   printf 'VERDICT : PRÊT (contrôles du poste ignorés : rôle noeud-stockage-android, exécuté dans Termux)\n'
+  exit 0
+fi
+
+# Un poste d'administrateur n'est pas une machine de serveur non plus : ses contrôles (système, architecture, dossier de données, espace
+# libre ; WSL2 ou Colima pour Windows et macOS) sont ceux du rôle lui-même, exécutés sur le poste (installer-noeud-<système> controler).
+if [ "${ROLES_DEMANDES// /}" = noeud-stockage-poste-linux ] || [ "${ROLES_DEMANDES// /}" = noeud-stockage-poste-windows ] || [ "${ROLES_DEMANDES// /}" = noeud-stockage-poste-macos ]; then
+  ok "${ROLES_DEMANDES// /}" "contrôles propres au poste (système, architecture, dossier, espace) : ./installer-noeud-<linux|windows|macos> controler <fiche> sur le poste lui-même"
+  printf 'VERDICT : PRÊT (contrôles du poste ignorés : rôle %s, exécuté sur le poste de l'"'"'administrateur)\n' "${ROLES_DEMANDES// /}"
   exit 0
 fi
 

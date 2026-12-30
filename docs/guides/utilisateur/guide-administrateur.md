@@ -57,15 +57,23 @@ Même archive et **même inventaire** sur chaque poste (modèle : `exemples/inve
 
 Le domaine d'amorçage et les adresses (dans l'inventaire), les machines, un registre d'images interne, les images de l'API, du panneau et de la passerelle construites chez vous (`infra/images/construire.sh`, `infra/passerelle/construire.sh`), l'extension d'identité, les variables de l'API, les clés et certificats posés dans `/etc/souverain/secrets/`. Tout est listé dans `docs/exploitation/reglages.md`, point de départ unique.
 
-### Ajouter un Android avec une grande carte mémoire (facultatif)
+### Ajouter un appareil comme espace de stockage : Android, Linux, Windows ou Mac (facultatif)
 
-Un téléphone ou une tablette **du MOA**, avec une carte mémoire de grande capacité, peut stocker des données de la plateforme. Ce n'est pas un nouveau type de stockage : c'est un nœud de plus de la couche d'objets (Garage). Il ne porte ni k3s ni base de données.
+Un appareil **du MOA** (téléphone, ordinateur portable ou de bureau) peut stocker des données de la plateforme. Ce n'est pas un nouveau type de stockage : c'est un nœud de plus de la couche d'objets (Garage), avec sa zone, une capacité déclarée et un dossier choisi. Il ne porte ni k3s ni base de données, et il **s'ajoute** aux trois copies sur trois zones de serveurs sans les remplacer.
 
-1. Installer **Termux** sur l'appareil (version à jour, F-Droid ou GitHub) et lui accorder l'accès au stockage.
-2. Décrire l'appareil dans l'inventaire (`machines[].android`, chemin de la carte, capacité déclarée, zone).
-3. Depuis Termux, lancer l'installateur d'administration avec l'option Android : `./installer-android.sh` (essayer d'abord en simulation). Il ne pose que le rôle `noeud-stockage-android`.
+| Appareil | Fichier de l'archive d'administration | Ce qu'il faut déjà avoir |
+|---|---|---|
+| Android | `installer-android.sh` | Termux à jour, accès au stockage, carte mémoire |
+| Linux | `installer-noeud-linux.sh` | rien d'autre (sans super-utilisateur si possible) |
+| Windows | `installer-noeud-windows.ps1` | WSL2 et la distribution de l'inventaire |
+| Mac | `installer-noeud-macos.sh` | Colima (et Lima), installés par vous |
 
-Le rôle **refuse** d'installer si l'appareil n'est pas en 64 bits, si la carte est absente ou si l'espace libre est insuffisant. Il refuse aussi tant que le MOA n'a pas figé la somme du binaire Garage arm64 dans `versions.lock`. Un Android ne remplace jamais les trois copies sur trois zones de serveurs : il s'ajoute. **NON VÉRIFIÉ sur un Android réel et sur arm64 : la logique est essayée par simulation, et la jonction à une vraie grappe Garage a été essayée.** Détail : `docs/exploitation/noeud-stockage-android.md`.
+1. Décrire l'appareil dans l'inventaire (rôle de l'appareil, dossier de données, capacité déclarée, zone) puis valider l'inventaire.
+2. Produire la fiche de l'appareil et déposer le secret de la grappe (fourni par vous, jamais généré par l'installateur).
+3. Lancer, dans l'ordre : `controler`, `simuler`, `poser`, `verifier`. Rejouer `poser` ne change rien.
+4. Pour retirer l'appareil : `desinstaller` (les données restent) ; `--retirer-de-la-grappe` d'abord, pour que les données soient recopiées ailleurs.
+
+L'installateur **refuse** si l'architecture n'est pas prise en charge, si le dossier est absent ou celui du système, si la capacité dépasse l'espace libre, si WSL2 ou Colima est absent (il donne alors la commande à lancer), ou tant que vous n'avez pas figé la somme du binaire Garage dans `versions.lock`. Un portable qui s'endort ou un disque débranché est un nœud absent : la réplication le tolère, mais ne comptez jamais sur un seul appareil. **NON VÉRIFIÉ sur un vrai Windows, un vrai Mac, un vrai Android et sur arm64 : la logique est essayée par simulation, et la jonction à une vraie grappe Garage a été essayée.** Détail : `docs/exploitation/noeuds-stockage-appareils.md` et `docs/exploitation/noeud-stockage-android.md`.
 
 ### Vérifier que tout marche
 

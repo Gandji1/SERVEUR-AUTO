@@ -1900,6 +1900,69 @@
       "lieu": "environnement de l'opérateur",
       "renvoi": "infra/installation/lib/android.sh ; docs/exploitation/noeud-stockage-android.md",
       "note": "attente maximale du RPC de Garage et de la jonction à la grappe"
+    },
+    {
+      "nom": "SOUVERAIN_POSTE_SERVICE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "auto",
+      "lieu": "environnement de l'opérateur, rarement",
+      "renvoi": "infra/installation/lib/poste.sh ; docs/exploitation/noeuds-stockage-appareils.md",
+      "note": "`auto`, `systemd-systeme`, `systemd-utilisateur` ou `script` : comment Garage est lancé sur un poste ; `auto` = script sous Windows (WSL2) et macOS (Colima), unité systemd sous Linux (système si root, sinon utilisateur)"
+    },
+    {
+      "nom": "SOUVERAIN_POSTE_UNITE_DIR",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "`/etc/systemd/system` (root) ou `~/.config/systemd/user`",
+      "lieu": "essais, rarement",
+      "renvoi": "infra/installation/lib/poste.sh ; docs/exploitation/noeuds-stockage-appareils.md",
+      "note": "dossier où l'unité systemd du nœud de poste est écrite"
+    },
+    {
+      "nom": "SOUVERAIN_POSTE_ELF",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "3e (amd64) ou b7 (arm64), selon l'architecture",
+      "lieu": "essais seulement",
+      "renvoi": "infra/installation/lib/poste.sh ; docs/exploitation/noeuds-stockage-appareils.md",
+      "note": "motif accepté pour l'en-tête du binaire ; `script` n'est admis que pour le faux Garage des essais"
+    },
+    {
+      "nom": "SOUVERAIN_POSTE_ATTENTE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "60 (secondes)",
+      "lieu": "environnement de l'opérateur",
+      "renvoi": "infra/installation/lib/poste.sh ; docs/exploitation/noeuds-stockage-appareils.md",
+      "note": "attente maximale du RPC de Garage et de la jonction à la grappe"
+    },
+    {
+      "nom": "SOUVERAIN_POSTE_PLATEFORME",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "vide (Linux)",
+      "lieu": "posée par `installer-noeud-windows.ps1` et `installer-noeud-macos.sh`, essais",
+      "renvoi": "infra/installation/lib/poste.sh ; docs/exploitation/noeuds-stockage-appareils.md",
+      "note": "`windows` (rôle lancé dans WSL2) ou `macos` (rôle lancé dans la machine virtuelle Colima) : choisit le rôle de poste"
+    },
+    {
+      "nom": "SOUVERAIN_POSTE_PROC_VERSION",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "`/proc/version`",
+      "lieu": "essais seulement",
+      "renvoi": "infra/installation/lib/poste.sh ; docs/exploitation/noeuds-stockage-appareils.md",
+      "note": "fichier lu pour reconnaître WSL2 (un faux fichier sert aux essais)"
+    },
+    {
+      "nom": "SOUVERAIN_POSTE_LAUNCHD_DIR",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "`~/Library/LaunchAgents`",
+      "lieu": "essais, rarement",
+      "renvoi": "infra/installation/lib/poste-macos.sh ; docs/exploitation/noeuds-stockage-appareils.md",
+      "note": "dossier où l'agent `launchd` du nœud macOS est écrit"
     }
   ],
   "fichiers_moa": [
@@ -2580,6 +2643,90 @@
       "defaut": "3903",
       "renvoi": "docs/exploitation/noeud-stockage-android.md ; infra/installation/inventaire.schema.json",
       "note": "administration locale de Garage (boucle locale seulement)"
+    },
+    {
+      "chemin": "machines[].poste",
+      "defaut": "aucun",
+      "renvoi": "docs/exploitation/noeuds-stockage-appareils.md ; infra/installation/inventaire.schema.json",
+      "note": "nœud de stockage sur un poste Linux, Windows ou Mac (rôles `noeud-stockage-poste-*`, ADR-07, INV-06) : rejoint la grappe d'objets Garage ; exclusif de tout autre rôle"
+    },
+    {
+      "chemin": "machines[].poste.dossier",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/noeuds-stockage-appareils.md ; infra/installation/inventaire.schema.json",
+      "note": "dossier de données du poste (Linux : `/…` ; Windows : `D:/…` ; Mac : `/Volumes/…` ou `/Users/…`) ; jamais un dossier du système ; absent : refus"
+    },
+    {
+      "chemin": "machines[].poste.capacite",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/noeuds-stockage-appareils.md ; infra/installation/inventaire.schema.json",
+      "note": "espace déclaré à Garage ; jamais plus que l'espace libre mesuré (refus sinon)"
+    },
+    {
+      "chemin": "machines[].poste.zone",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/noeuds-stockage-appareils.md ; infra/installation/inventaire.schema.json",
+      "note": "zone de réplication de l'appareil ; ne compte pas dans les trois zones de serveurs exigées (DAT-09)"
+    },
+    {
+      "chemin": "machines[].poste.grappe",
+      "defaut": "aucun (jonction côté grappe)",
+      "renvoi": "docs/exploitation/noeuds-stockage-appareils.md ; infra/installation/inventaire.schema.json",
+      "note": "`<identité 64 hexadécimaux>@<adresse>:<port>` d'une instance Garage de la grappe, joignable depuis le poste ; sans elle le rôle n'assigne rien et donne les commandes"
+    },
+    {
+      "chemin": "machines[].poste.port_rpc",
+      "defaut": "3901",
+      "renvoi": "docs/exploitation/noeuds-stockage-appareils.md ; infra/installation/inventaire.schema.json",
+      "note": "port RPC de Garage sur le poste"
+    },
+    {
+      "chemin": "machines[].poste.port_s3",
+      "defaut": "3900",
+      "renvoi": "docs/exploitation/noeuds-stockage-appareils.md ; infra/installation/inventaire.schema.json",
+      "note": "port S3 de Garage, sur 127.0.0.1 seulement"
+    },
+    {
+      "chemin": "machines[].poste.port_admin",
+      "defaut": "3903",
+      "renvoi": "docs/exploitation/noeuds-stockage-appareils.md ; infra/installation/inventaire.schema.json",
+      "note": "port d'administration de Garage, sur 127.0.0.1 seulement"
+    },
+    {
+      "chemin": "machines[].windows",
+      "defaut": "aucun",
+      "renvoi": "docs/exploitation/noeuds-stockage-appareils.md ; infra/installation/inventaire.schema.json",
+      "note": "bloc propre au rôle `noeud-stockage-poste-windows`"
+    },
+    {
+      "chemin": "machines[].windows.distribution",
+      "defaut": "à décider par le MOA",
+      "renvoi": "docs/exploitation/noeuds-stockage-appareils.md ; infra/installation/inventaire.schema.json",
+      "note": "nom de la distribution WSL2 où tourne Garage ; le script n'en choisit aucune"
+    },
+    {
+      "chemin": "machines[].windows.archive_racine",
+      "defaut": "aucun",
+      "renvoi": "docs/exploitation/noeuds-stockage-appareils.md ; infra/installation/inventaire.schema.json",
+      "note": "archive racine MINIMALE du MOA, importée par `wsl --import` seulement si elle est déclarée avec sa somme"
+    },
+    {
+      "chemin": "machines[].windows.archive_racine_sha256",
+      "defaut": "aucun",
+      "renvoi": "docs/exploitation/noeuds-stockage-appareils.md ; infra/installation/inventaire.schema.json",
+      "note": "somme SHA-256 de l'archive racine (64 hexadécimaux, donnée publique) : contrôlée avant tout import ; exigée si `archive_racine` est déclarée"
+    },
+    {
+      "chemin": "machines[].macos",
+      "defaut": "aucun",
+      "renvoi": "docs/exploitation/noeuds-stockage-appareils.md ; infra/installation/inventaire.schema.json",
+      "note": "bloc propre au rôle `noeud-stockage-poste-macos`"
+    },
+    {
+      "chemin": "machines[].macos.moteur",
+      "defaut": "à décider par le MOA (désigné : `colima`)",
+      "renvoi": "docs/exploitation/noeuds-stockage-appareils.md ; infra/installation/inventaire.schema.json",
+      "note": "moteur Linux du Mac : seule la valeur `colima` est acceptée (ADR-56, proposée, à signer) ; autre valeur ou absence : refus, code 9"
     }
   ],
   "sans_source": [
