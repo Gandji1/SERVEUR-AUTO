@@ -1434,3 +1434,207 @@ describe('INV-06 : Windows — installer-noeud-windows.ps1 (NON VÉRIFIÉ sur un
     expect(code).toContain("windows.distribution : nom de distribution WSL2 exigé (décision du MOA)");
   });
 });
+
+// ------------------------------------------------------------------------------------------------------------------
+/** Binaire Garage x86_64 de la MÊME version (image figée, manifeste amd64) pour essayer la vraie jonction. */
+function garageHote(): string | undefined {
+  for (const c of [process.env['SOUVERAIN_GARAGE_HOTE'], '/home/user/SERVEUR-AUTO/build/h49/garage-amd64']) {
+    if (c !== undefined && existsSync(c)) return c;
+  }
+  if (process.arch !== 'x64' || spawnSync('docker', ['info'], { encoding: 'utf8' }).status !== 0) return undefined;
+  const empreinte = /^\[garage\]\n(?:(?!\[).*\n)*?empreinte = (sha256:[0-9a-f]{64})$/m.exec(lire('versions.lock'))?.[1];
+  if (empreinte === undefined) return undefined;
+  const d = tmp('h51-garage-hote-');
+  const nom = `h51-garage-hote-${String(process.pid)}`;
+  const cr = spawnSync('docker', ['create', '--name', nom, `mirror.gcr.io/dxflrs/garage@${empreinte}`, '/garage'], {
+    encoding: 'utf8',
+  });
+  if (cr.status !== 0) return undefined;
+  const cp = spawnSync('docker', ['cp', `${nom}:/garage`, join(d, 'garage')], { encoding: 'utf8' });
+  spawnSync('docker', ['rm', '-f', nom]);
+  return cp.status === 0 ? join(d, 'garage') : undefined;
+}
+const HOTE = garageHote();
+const IMAGE_CONTENEUR = 'mirror.gcr.io/library/python:3.13-slim';
+const CONTENEUR_OK =
+  HOTE !== undefined &&
+  spawnSync('docker', ['image', 'inspect', IMAGE_CONTENEUR], { encoding: 'utf8' }).status === 0;
+
+/** Trois VRAIES instances Garage (127.0.0.1 à 127.0.0.3) en trois zones, disposition appliquée : la grappe d'essai. */
+function grappeReelle(hote: string, procs: number[]): { secret: string; g: (...a: string[]) => ReturnType<typeof spawnSync>; s1id: string; attendre: (c: () => boolean, s?: number) => void } {
+  const d = tmp('h51-reel-');
+  const secret = 'd'.repeat(64);
+  const serveur = (i: number): { conf: string; id: () => string } => {
+    mkdirSync(join(d, `n${String(i)}/meta`), { recursive: true });
+    mkdirSync(join(d, `n${String(i)}/data`), { recursive: true });
+    const conf = join(d, `n${String(i)}.toml`);
+    writeFileSync(
+      conf,
+      `metadata_dir = "${d}/n${String(i)}/meta"\ndata_dir = "${d}/n${String(i)}/data"\ndb_engine = "sqlite"\nreplication_factor = 3\nconsistency_mode = "consistent"\nrpc_bind_addr = "127.0.0.${String(i)}:3901"\nrpc_public_addr = "127.0.0.${String(i)}:3901"\nrpc_secret = "${secret}"\n[s3_api]\ns3_region = "souverain"\napi_bind_addr = "127.0.0.${String(i)}:3900"\n[admin]\napi_bind_addr = "127.0.0.${String(i)}:3903"\n`,
+    );
+    const p = spawn(hote, ['-c', conf, 'server'], { stdio: 'ignore', detached: true, env: { RUST_LOG: 'garage=warn' } });
+    p.unref();
+    procs.push(p.pid as number);
+    return {
+      conf,
+      id: () =>
+        spawnSync(hote, ['-c', conf, 'node', 'id', '-q'], { encoding: 'utf8' }).stdout.trim().split('\n').pop() as string,
+    };
+  };
+  const g = (conf: string, ...a: string[]): ReturnType<typeof spawnSync> => spawnSync(hote, ['-c', conf, ...a], { encoding: 'utf8' });
+  const S = [1, 2, 3].map(serveur) as [ReturnType<typeof serveur>, ReturnType<typeof serveur>, ReturnType<typeof serveur>];
+  const attendre = (cond: () => boolean, s = 30): void => {
+    for (let i = 0; i < s * 2 && !cond(); i++) spawnSync('sleep', ['0.5']);
+    expect(cond()).toBe(true);
+  };
+  const [s1, s2, s3] = S;
+  attendre(() => g(s1.conf, 'status').status === 0);
+  attendre(() => g(s2.conf, 'status').status === 0 && g(s3.conf, 'status').status === 0);
+  expect(g(s1.conf, 'node', 'connect', s2.id()).status).toBe(0);
+  expect(g(s1.conf, 'node', 'connect', s3.id()).status).toBe(0);
+  for (const [i, s] of [s1, s2, s3].entries()) {
+    expect(g(s1.conf, 'layout', 'assign', s.id().slice(0, 16), '-z', `zone-${String.fromCharCode(97 + i)}`, '-c', '1G').status).toBe(0);
+  }
+  expect(g(s1.conf, 'layout', 'apply', '--version', '1').status).toBe(0);
+  return { secret, g: (...a) => g(s1.conf, ...a), s1id: s1.id(), attendre };
+}
+const tuer = (procs: number[]): void => {
+  for (const p of procs) {
+    try {
+      process.kill(p, 'SIGKILL');
+    } catch {
+      /* déjà arrêté */
+    }
+  }
+  procs.length = 0;
+  spawnSync('sleep', ['1']);
+};
+
+describe.skipIf(HOTE === undefined)(
+  'INV-06 : jonction RÉELLE — le même rôle, le même fichier de configuration, de vraies instances Garage v2.6.0 (x86_64)',
+  () => {
+    const procs: number[] = [];
+    afterAll(() => tuer(procs));
+    it('INV-06 : trois serveurs en trois zones + un poste Linux : le nœud rejoint la disposition (4 nœuds, zone et capacité déclarées), idempotent, vérifié, retiré proprement ; ELF amd64 contrôlé', () => {
+      const hote = HOTE as string;
+      const c = grappeReelle(hote, procs);
+      const b = bac({
+        binaire: readFileSync(hote),
+        fiche: {
+          INV_ADRESSE: '127.0.0.9',
+          INV_POSTE_ZONE: 'zone-d',
+          INV_POSTE_CAPACITE: '2G',
+          INV_POSTE_GRAPPE: c.s1id,
+          INV_POSTE_PORT_S3: '3910',
+          INV_POSTE_PORT_ADMIN: '3913',
+        },
+      });
+      deposerSecretRpc(b, c.secret);
+      const env = { SOUVERAIN_POSTE_ELF: '', SOUVERAIN_POSTE_ATTENTE: '60' }; // en-tête ELF réel contrôlé (x86_64 : 3e)
+      const r = poser(b, env);
+      expect(r.code, r.out).toBe(0);
+      const st = (): string => String(c.g('status').stdout);
+      c.attendre(() => (st().match(/^[0-9a-f]{16} /gm) ?? []).length === 4);
+      const lay = String(c.g('layout', 'show').stdout);
+      expect(lay).toMatch(/Current cluster layout version: 2/);
+      expect(lay).toMatch(/^[0-9a-f]{16} +\[\] +zone-d +1[.0-9]* GiB/m); // 2G déclarés
+      const v = lancer(b, 'verifier', [], env);
+      expect(v.code, v.out).toBe(0);
+      expect(v.out).toMatch(/OK +poste-pairs : 3 pair\(s\)/);
+      const e1 = etatArbre(b.racine);
+      const r2 = poser(b, env, ['--forcer']);
+      expect(r2.code, r2.out).toBe(0);
+      expect(etatArbre(b.racine)).toBe(e1);
+      expect(String(c.g('layout', 'show').stdout)).toMatch(/Current cluster layout version: 2/);
+      const dsi = lancer(b, 'desinstaller', ['--retirer-de-la-grappe'], env);
+      expect(dsi.code, dsi.out).toBe(0);
+      expect(String(c.g('layout', 'show').stdout)).toMatch(/Current cluster layout version: 3/);
+      expect(existsSync(join(b.disque, 'garage/data'))).toBe(true);
+      tuer(procs);
+    }, 240_000);
+
+    it.skipIf(!CONTENEUR_OK)(
+      'INV-06 : le même rôle dans un CONTENEUR Linux amd64, utilisateur sans privilège (service utilisateur, racine $HOME) : pose, vérification, retrait de la grappe',
+      () => {
+        const hote = HOTE as string;
+        const c = grappeReelle(hote, procs);
+        const dir = tmp('h51-conteneur-');
+        chmodSync(dir, 0o777);
+        const home = join(dir, 'home');
+        const racine = join(home, '.local/share/souverain');
+        mkdirSync(join(racine, 'src'), { recursive: true });
+        mkdirSync(join(racine, 'etc/souverain/secrets'), { recursive: true, mode: 0o700 });
+        mkdirSync(join(dir, 'disque/souverain'), { recursive: true });
+        writeFileSync(join(racine, 'src/garage-x86_64-v2.6.0'), readFileSync(hote));
+        writeFileSync(join(racine, 'etc/souverain/secrets/garage-rpc'), `${c.secret}\n`, { mode: 0o600 });
+        const lock = lockSansPoste() + sectionPoste(sha(readFileSync(hote)), 'a'.repeat(64));
+        writeFileSync(join(dir, 'versions.lock'), lock);
+        writeFileSync(
+          join(dir, 'fiche.env'),
+          fiche(
+            {
+              INV_ADRESSE: '127.0.0.10',
+              INV_POSTE_ZONE: 'zone-d',
+              INV_POSTE_CAPACITE: '2G',
+              INV_POSTE_GRAPPE: c.s1id,
+              INV_POSTE_PORT_S3: '3920',
+              INV_POSTE_PORT_ADMIN: '3923',
+              INV_SOURCES_LOCALES: '/src',
+            },
+            '/w/disque/souverain',
+          ),
+        );
+        // propriétaire : l'utilisateur 1000 du conteneur
+        spawnSync('chown', ['-R', '1000:1000', dir]);
+        const script = [
+          'set -u',
+          'E=/repo/infra/livraison/installer-noeud-linux.sh',
+          'echo "id=$(id -u) racine=$HOME/.local/share/souverain"',
+          'bash $E controler /w/fiche.env || exit 11',
+          'bash $E poser /w/fiche.env || exit 12',
+          'bash $E verifier /w/fiche.env || exit 13',
+          'bash $E poser /w/fiche.env || exit 14',
+          'bash $E desinstaller /w/fiche.env --retirer-de-la-grappe || exit 15',
+          'echo FIN-OK',
+        ].join('\n');
+        const r = spawnSync(
+          'docker',
+          [
+            'run',
+            '--rm',
+            '--pull=never',
+            '--network=host',
+            '--user=1000:1000',
+            '-e',
+            'HOME=/w/home',
+            '-e',
+            'SOUVERAIN_VERSIONS_LOCK=/w/versions.lock',
+            '-e',
+            'SOUVERAIN_POSTE_ATTENTE=60',
+            '-v',
+            `${R}:/repo:ro`,
+            '-v',
+            `${dir}:/w`,
+            IMAGE_CONTENEUR,
+            'bash',
+            '-c',
+            script,
+          ],
+          { encoding: 'utf8', timeout: 200_000 },
+        );
+        const sortie = r.stdout + r.stderr;
+        expect(r.status, sortie).toBe(0);
+        expect(sortie).toMatch(/id=1000 racine=\/w\/home\/\.local\/share\/souverain/);
+        expect(sortie).toMatch(/VERDICT : PRÊT/);
+        expect(sortie).toMatch(/OK +poste-pairs : 3 pair\(s\)/);
+        expect(sortie).toMatch(/VERDICT : CONFORME/);
+        expect(sortie).toMatch(/FIN-OK/);
+        expect(sortie).not.toContain(c.secret);
+        expect(String(c.g('layout', 'show').stdout)).toMatch(/Current cluster layout version: 3/); // ajout (2) puis retrait (3)
+        expect(existsSync(join(dir, 'disque/souverain/garage/data'))).toBe(true); // les données restent
+        tuer(procs);
+      },
+      360_000,
+    );
+  },
+);
