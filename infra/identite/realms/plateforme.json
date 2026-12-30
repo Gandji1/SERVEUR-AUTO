@@ -184,7 +184,7 @@
         "minimum.acr.value": "cle-securite",
         "default.acr.values": "cle-securite"
       },
-      "redirectUris": ["https://admin.${DOMAINE_PLATEFORME}/connexion/retour"],
+      "redirectUris": ["https://admin.${DOMAINE_PLATEFORME}/api/v1/connexion/retour"],
       "webOrigins": ["+"],
       "protocolMappers": [
         {

@@ -36,7 +36,7 @@ async function echouer(login: string, mot: string): Promise<void> {
     client_id: 'souverain-panneau',
     response_type: 'code',
     scope: 'openid',
-    redirect_uri: 'https://admin.essai.invalid/connexion/retour',
+    redirect_uri: 'https://admin.essai.invalid/api/v1/connexion/retour',
     code_challenge: 'a'.repeat(43),
     code_challenge_method: 'S256',
   });

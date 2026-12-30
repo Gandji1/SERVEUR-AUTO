@@ -80,7 +80,7 @@ beforeAll(async () => {
   // Realm de PRODUCTION, seuls changent son nom, https (essai local) et l'adresse de retour du panneau.
   const prod = JSON.parse(
     readFileSync(new URL('../../infra/identite/realms/plateforme.json', import.meta.url), 'utf8').replaceAll(
-      'https://admin.${DOMAINE_PLATEFORME}/connexion/retour',
+      'https://admin.${DOMAINE_PLATEFORME}/api/v1/connexion/retour',
       RETOUR,
     ),
   ) as Record<string, unknown>;
