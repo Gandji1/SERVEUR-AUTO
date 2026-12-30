@@ -88,7 +88,7 @@ audit() { journal AUDIT "$*"; }
 # jeton-jonction
 # =====================================================================================================================
 cmd_jeton() {
-  local zone="" roles="" duree=24h usages=1 secret_vers="" inventaire=${SOUVERAIN_INVENTAIRE:-} machine="" api=${SOUVERAIN_API:-} revoquer="" liste=0
+  local zone="" roles="" duree=24h usages=1 secret_vers="" inventaire=${SOUVERAIN_INVENTAIRE:-} machine="" api=${SOUVERAIN_API_GRAPPE:-} revoquer="" liste=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --zone) zone=${2:-}; shift 2 ;;

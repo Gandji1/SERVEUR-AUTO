@@ -1893,7 +1893,7 @@
       "note": "inventaire de la région lu par `jeton-jonction` (domaine, région, registre du code) ; sinon `--inventaire`"
     },
     {
-      "nom": "SOUVERAIN_API",
+      "nom": "SOUVERAIN_API_GRAPPE",
       "nature": "config",
       "obligatoire": "non",
       "defaut": "`https://<api_virtuelle de l'inventaire>:6443`",

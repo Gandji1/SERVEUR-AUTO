@@ -85,7 +85,7 @@ mutation J20-secret-lisible-par-tous "$SHJ" '    umask 077
     {' 'chmod 0600 "$dest"' 'chmod 0644 "$dest"' -- "$T"
 mutation J21-refus-du-registre-ignore "$SHJ" '|| { c=$?; audit "admission de $nom REFUSÉE (code $jid)"; exit "$c"; }' '|| true' -- "$T"
 mutation J22-noeud-non-admis-admis "$SHJ" '[ "$admis" = oui ] ||' '[ "$admis" = oui ] || [ 1 = 1 ] ||' -- "$T"
-mutation J23-secret-dans-le-depot-accepte "$SHJ" '"$DEPOT"/*) die "$E_USAGE" "le fichier de secrets $f est dans le dépôt' '"$DEPOT/x"/*) die "$E_USAGE" "le fichier de secrets $f est dans le dépôt' -- "$T"
+mutation J23-secret-dans-le-depot-accepte "$SHJ" '"$DEPOT"/*) die "$E_USAGE" "le fichier de secrets $f est dans le dépôt' '"/nulle-part"/*) die "$E_USAGE" "le fichier de secrets $f est dans le dépôt' -- "$T"
 mutation J24-instances-reduites-au-rejeu "infra/installation/roles/stockage-objets.sh" 'if [[ "$vivantes" =~ ^[0-9]+$ ]] && [ "$vivantes" -gt "$instances" ]; then' 'if false; then' -- "$T"
 mutation J25-facteur-de-replication-egal-aux-instances "infra/installation/lib/rendu.py" 'f"replication_factor = {facteur or repliques}", t)' 'f"replication_factor = {repliques}", t)' 'if t2 == t and f"replication_factor = {facteur or repliques}" not in t:' 'if t2 == t and f"replication_factor = {repliques}" not in t:' -- "$T"
 
