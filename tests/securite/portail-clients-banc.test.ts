@@ -12,7 +12,11 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { genererConfiguration, type RoutePasserelle } from '../../apps/api/src/domaine/passerelles.js';
+import {
+  CHEMINS_SUSPECTS_REGEXP,
+  genererConfiguration,
+  type RoutePasserelle,
+} from '../../apps/api/src/domaine/passerelles.js';
 
 const IMAGE = 'a5-passerelle:essai';
 const IMAGE_AMONT = 'mirror.gcr.io/library/python:3.13-slim';
@@ -89,20 +93,27 @@ describe.skipIf(!disponible)('D32 : Caddy réel, hôte public du portail des cli
     writeFileSync(join(dossier, 'Caddyfile'), c.caddyfile);
     expect(docker(['network', 'create', '--subnet', SOUS_RESEAU, RESEAU]).status).toBe(0);
     // Amont : sert TOUT ce qui existe, y compris la console (index.html) et des routes de plateforme : seule la passerelle les arrête.
-    const amont = [
-      'mkdir -p /w/assets /w/api/v1/applications /w/api/v1/organizations/' + UUID + '/actions /w/plateforme',
-      'cd /w',
-      'echo console-ko > index.html',
-      'echo portail-ok > portail.html',
-      'echo asset-ok > assets/app.js',
-      'for p in moi tarifs connexion audit settings sessions nodes; do echo "$p-ok" > api/v1/$p; done',
-      'echo organisations-ok > api/v1/organizations/index.json',
-      'echo suspendre-ok > api/v1/organizations/' + UUID + '/actions/suspendre',
-      'echo renommer-ok > api/v1/organizations/' + UUID + '/actions/renommer',
-      'echo plateforme-ko > plateforme/index.html',
-      'echo applis-ok > api/v1/applications/liste',
-      'exec python -m http.server 8080',
-    ].join(' && ');
+    // L'amont NORMALISE le chemin (comme un serveur naïf) : sans le refus de la passerelle, `/api/v1/applications/../audit` atteindrait `audit`.
+    const amont = `
+import http.server, posixpath, urllib.parse
+PAGES = {
+  '/index.html': 'console-ko', '/portail.html': 'portail-ok', '/assets/app.js': 'asset-ok',
+  '/api/v1/moi': 'moi-ok', '/api/v1/tarifs': 'tarifs-ok', '/api/v1/connexion': 'connexion-ok', '/api/v1/audit': 'audit-ok',
+  '/api/v1/settings': 'settings-ok', '/api/v1/sessions': 'sessions-ok', '/api/v1/nodes': 'nodes-ok', '/api/v1/events': 'events-ok',
+  '/api/v1/organizations': 'organisations-ok', '/api/v1/organizations/index.json': 'organisations-ok',
+  '/api/v1/organizations/${UUID}/actions/suspendre': 'suspendre-ok', '/api/v1/organizations/${UUID}/actions/renommer': 'renommer-ok',
+  '/plateforme/': 'plateforme-ko', '/plateforme/index.html': 'plateforme-ko', '/api/v1/applications/liste': 'applis-ok',
+}
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        chemin = posixpath.normpath(urllib.parse.unquote(self.path.split('?')[0]))
+        if self.path.endswith('/') and chemin != '/': chemin += '/'
+        corps = PAGES.get(chemin)
+        self.send_response(200 if corps is not None else 404); self.end_headers()
+        self.wfile.write((corps or 'absent').encode())
+    def log_message(self, *a): pass
+http.server.ThreadingHTTPServer(('0.0.0.0', 8080), H).serve_forever()
+`;
     expect(
       docker([
         'run',
@@ -114,7 +125,7 @@ describe.skipIf(!disponible)('D32 : Caddy réel, hôte public du portail des cli
         '--ip',
         IP.amont,
         IMAGE_AMONT,
-        'sh',
+        'python',
         '-c',
         amont,
       ]).status,
@@ -181,6 +192,7 @@ describe.skipIf(!disponible)('D32 : Caddy réel, hôte public du portail des cli
   }, 180_000);
 
   it('D32 : remontée de chemin, double barre, séparateurs encodés : refusés avant tout relais', () => {
+    // Caddy fusionne les barres doubles et nettoie le chemin AVANT la comparaison : `//api/v1/moi` est la route permise `moi`, ce n'est pas un contournement.
     for (const chemin of [
       '/api/v1/applications/../audit',
       '/api/v1/applications/%2e%2e/audit',
@@ -189,10 +201,13 @@ describe.skipIf(!disponible)('D32 : Caddy réel, hôte public du portail des cli
       '//api/v1/audit',
       '/api/v1//audit',
       '/assets/../index.html',
+      // Normalisés, ces chemins donneraient une route PERMISE : la passerelle (refus des chemins suspects, ou pare-feu applicatif) les arrête avant le relais.
+      '/api/v1/audit/../moi',
+      '/assets/../portail.html',
     ]) {
       const r = requete(chemin);
       expect(r.corps, chemin).not.toMatch(/-ok|-ko/);
-      expect(['404', '400'], chemin).toContain(r.statut);
+      expect(['404', '403', '400'], chemin).toContain(r.statut);
     }
   }, 180_000);
 
@@ -222,6 +237,19 @@ describe('D32 : configuration générée pour le portail des clients (sans conte
     expect(c.caddyfile.match(/portail_permis/g)).toHaveLength(1);
     expect(c.caddyfile.match(/rewrite @portail_racine \/portail\.html/g)).toHaveLength(1);
     expect(c.caddyfile).not.toMatch(/remote_ip/);
+  });
+  it('SEC-01 : l’expression des chemins suspects retient les remontées, doubles barres et barres inverses, et laisse passer les chemins du portail', () => {
+    const suspect = new RegExp(CHEMINS_SUSPECTS_REGEXP);
+    for (const ko of ['/a/../b', '/..', '/a/.', '//x', '/a//b', '/a\\\\b', '/./x'])
+      expect(suspect.test(ko), ko).toBe(true);
+    for (const ok of [
+      '/',
+      '/portail.html',
+      '/assets/app-1a2b.js',
+      '/api/v1/moi',
+      `/api/v1/organizations/${UUID}/actions/renommer`,
+    ])
+      expect(suspect.test(ok), ok).toBe(false);
   });
   it('SEC-01 : hôte invalide, ou égal à celui de l’accès administrateur : refusé à la génération (échec fermé)', () => {
     for (const hote of ['PORTAIL', 'portail', 'a b.exemple.invalid', '']) {
