@@ -39,7 +39,7 @@ Console d'administration ouverte sur CE poste : $ADRESSE  (écoute locale 127.0.
 
 Connexion
   1. Keycloak (cas normal) : la console renvoie vers la page de connexion de la plateforme (second facteur, clé de sécurité).
-     La connexion REVIENT à l'origine déclarée du panneau (https://admin.<domaine>) : depuis un tunnel local elle n'aboutit que
+     La connexion REVIENT à l'origine déclarée du panneau (le nom admin.<domaine>, en https) : depuis un tunnel local elle n'aboutit que
      si ce nom est joignable de ce poste (exposition durable, docs/exploitation/acces-administrateur.md §3). Sinon, le tunnel
      sert aux appels de l'API avec un jeton déjà obtenu (voir le §2 du même document).
   2. Keycloak indisponible : compte de secours scellé (docs/securite/secours.md §2). Trois détenteurs saisissent leur part dans
