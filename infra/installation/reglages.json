@@ -1962,7 +1962,176 @@
       "defaut": "`~/Library/LaunchAgents`",
       "lieu": "essais, rarement",
       "renvoi": "infra/installation/lib/poste-macos.sh ; docs/exploitation/noeuds-stockage-appareils.md",
-      "note": "dossier où l'agent `launchd` du nœud macOS est écrit"
+      "note": "dossier où l'agent `launchd` du nœud macOS est écrit",
+      "nom": "SOUVERAIN_INVENTAIRE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "environnement de l'opérateur (serveur de contrôle)",
+      "renvoi": "infra/installation/jonction.sh ; docs/exploitation/ajouter-une-machine.md",
+      "note": "inventaire de la région lu par `jeton-jonction` (domaine, région, registre du code) ; sinon `--inventaire`"
+    },
+    {
+      "nom": "SOUVERAIN_API_GRAPPE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "`https://<api_virtuelle de l'inventaire>:6443`",
+      "lieu": "environnement de l'opérateur (serveur de contrôle)",
+      "renvoi": "infra/installation/jonction.sh ; docs/exploitation/ajouter-une-machine.md",
+      "note": "adresse de l'API portée par le code de jonction"
+    },
+    {
+      "nom": "SOUVERAIN_ETAT_GRILLE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "lecture réelle de la grille (kubectl et Garage)",
+      "lieu": "essais, ou grille décrite par un fichier JSON",
+      "renvoi": "infra/installation/jonction.sh ; docs/exploitation/ajouter-une-machine.md",
+      "note": "état de la grille en JSON, à la place de la lecture sur la grille (essais, simulation hors ligne)"
+    },
+    {
+      "nom": "SOUVERAIN_FICHE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "`fiche-machine.yaml`",
+      "lieu": "environnement de la nouvelle machine",
+      "renvoi": "infra/installation/jonction.sh ; docs/exploitation/ajouter-une-machine.md",
+      "note": "fiche de la machine pour `joindre` (sinon `--fiche`)"
+    },
+    {
+      "nom": "SOUVERAIN_ATTENTE_RETRAIT",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "3600 (secondes)",
+      "lieu": "environnement de l'opérateur (serveur de contrôle)",
+      "renvoi": "infra/installation/jonction.sh ; docs/exploitation/ajouter-une-machine.md",
+      "note": "attente maximale de la recopie des données avant tout arrêt lors de `retirer-machine` ; délai dépassé : rien n'est supprimé"
+    },
+    {
+      "nom": "SOUVERAIN_PAUSE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "5 (secondes)",
+      "lieu": "essais seulement",
+      "renvoi": "infra/installation/jonction.sh ; docs/exploitation/ajouter-une-machine.md",
+      "note": "pause entre deux sondes de la recopie"
+    },
+    {
+      "nom": "SOUVERAIN_GARAGE_PAUSE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "3 (secondes)",
+      "lieu": "essais seulement",
+      "renvoi": "infra/installation/jonction.sh ; docs/exploitation/ajouter-une-machine.md",
+      "note": "pause avant l'assignation de la disposition de Garage après le démarrage d'une instance"
+    },
+    {
+      "nom": "SOUVERAIN_MAINTENANT",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "heure de la machine",
+      "lieu": "essais seulement",
+      "renvoi": "infra/installation/jonction.sh ; docs/exploitation/ajouter-une-machine.md",
+      "note": "heure (secondes Unix UTC) utilisée pour l'expiration d'un code et du registre"
+    },
+    {
+      "nom": "SOUVERAIN_ID_JETON",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "tiré au hasard (12 hexadécimaux)",
+      "lieu": "essais seulement",
+      "renvoi": "infra/installation/jonction.sh ; docs/exploitation/ajouter-une-machine.md",
+      "note": "identifiant imposé au code émis (essais reproductibles)"
+    },
+    {
+      "nom": "SOUVERAIN_K3S",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "`/usr/local/bin/k3s`",
+      "lieu": "essais seulement",
+      "renvoi": "infra/installation/jonction.sh ; docs/exploitation/ajouter-une-machine.md",
+      "note": "exécutable k3s utilisé pour créer et supprimer le jeton d'agent"
+    },
+    {
+      "nom": "SOUVERAIN_CA_FICHIER",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "`/var/lib/rancher/k3s/server/tls/server-ca.crt`",
+      "lieu": "essais seulement",
+      "renvoi": "infra/installation/jonction.sh ; docs/exploitation/ajouter-une-machine.md",
+      "note": "autorité de la grappe dont l'empreinte entre dans le code"
+    },
+    {
+      "nom": "SOUVERAIN_CACERTS_FICHIER",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "`<api>/cacerts` (téléchargé)",
+      "lieu": "essais seulement",
+      "renvoi": "infra/installation/jonction.sh ; docs/exploitation/ajouter-une-machine.md",
+      "note": "autorité présentée par l'API, comparée à l'empreinte du code par `joindre`"
+    },
+    {
+      "nom": "SOUVERAIN_JONCTION_ID",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "posée par `joindre` : ne pas la fournir",
+      "renvoi": "infra/installation/jonction.sh ; docs/exploitation/ajouter-une-machine.md",
+      "note": "identifiant du code ; le rôle `noeud-travail` l'inscrit en étiquette du nœud"
+    },
+    {
+      "nom": "SOUVERAIN_JONCTION_ZONE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "posée par `joindre` : ne pas la fournir",
+      "renvoi": "infra/installation/jonction.sh ; docs/exploitation/ajouter-une-machine.md",
+      "note": "zone déclarée, inscrite en étiquette du nœud et vérifiée par `admettre-machine`"
+    },
+    {
+      "nom": "SOUVERAIN_JONCTION_ROLES",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "posée par `joindre` : ne pas la fournir",
+      "renvoi": "infra/installation/jonction.sh ; docs/exploitation/ajouter-une-machine.md",
+      "note": "rôles déclarés, inscrits en étiquette du nœud et vérifiés par `admettre-machine`"
+    },
+    {
+      "nom": "SOUVERAIN_JONCTION_CAPACITE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "posée par `joindre` : ne pas la fournir",
+      "renvoi": "infra/installation/jonction.sh ; docs/exploitation/ajouter-une-machine.md",
+      "note": "capacité déclarée, inscrite en étiquette du nœud"
+    },
+    {
+      "nom": "SOUVERAIN_INVENTAIRE_REDUIT",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "posée par `joindre` : ne pas la fournir",
+      "renvoi": "infra/installation/jonction.sh ; docs/exploitation/ajouter-une-machine.md",
+      "note": "1 : inventaire d'une seule machine (le plan de contrôle est celui de la grille) ; aucune autre règle n'est assouplie"
+    },
+    {
+      "nom": "SOUVERAIN_SOURCES_LOCALES",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "environnement de la nouvelle machine",
+      "renvoi": "infra/installation/jonction.sh ; docs/exploitation/ajouter-une-machine.md",
+      "note": "dossier local des binaires (machine sans Internet), repris dans l'inventaire réduit"
+    },
+    {
+      "nom": "SOUVERAIN_SOURCES_BINAIRES",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun",
+      "lieu": "environnement de la nouvelle machine",
+      "renvoi": "infra/installation/jonction.sh ; docs/exploitation/ajouter-une-machine.md",
+      "note": "miroir de binaires du MOA, repris dans l'inventaire réduit"
     }
   ],
   "fichiers_moa": [

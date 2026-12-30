@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Rendu des manifestes de données du dépôt selon l'inventaire (placement multi-machines).
 
-Usage (python3 -I) : rendu.py <genre> [--repliques N] [--volume Q] < manifeste.yaml > rendu.yaml
+Usage (python3 -I) : rendu.py <genre> [--repliques N] [--volume Q] [--facteur F] < manifeste.yaml > rendu.yaml
 
 Les manifestes du dépôt (infra/platform/*) sont ceux des bancs : ils NE sont JAMAIS modifiés sur disque. Ce rendu applique,
 en mémoire, uniquement ce que l'inventaire décide : nombre de répliques, taille des volumes, et le sélecteur de nœuds qui
@@ -28,7 +28,8 @@ def selecteur(genre):
     return {f"souverain.internal/donnees-{genre}": "true"}
 
 
-def rendre_documents(docs, genre, repliques, volume):
+def rendre_documents(docs, genre, repliques, volume, facteur=None):
+    """facteur : facteur de réplication de Garage si différent du nombre d'instances (grille étendue : plus d'instances que de copies)."""
     sortie = []
     for d in docs:
         if not isinstance(d, dict):
@@ -49,8 +50,8 @@ def rendre_documents(docs, genre, repliques, volume):
                         v["spec"]["resources"]["requests"]["storage"] = volume
             elif kind == "ConfigMap" and nom == "garage-config":
                 t = d["data"]["garage.toml"]
-                t2 = re.sub(r"(?m)^replication_factor = \d+$", f"replication_factor = {repliques}", t)
-                if t2 == t and f"replication_factor = {repliques}" not in t:
+                t2 = re.sub(r"(?m)^replication_factor = \d+$", f"replication_factor = {facteur or repliques}", t)
+                if t2 == t and f"replication_factor = {facteur or repliques}" not in t:
                     raise SystemExit("garage.toml : replication_factor introuvable (manifeste modifié ?)")
                 d["data"]["garage.toml"] = t2
         elif genre == "postgres":
@@ -111,19 +112,21 @@ def main(argv):
         print(__doc__, file=sys.stderr)
         return 2
     genre = argv[1]
-    repliques, volume = 3, ""
+    repliques, volume, facteur = 3, "", None
     i = 2
     while i < len(argv):
         if argv[i] == "--repliques":
             repliques = int(argv[i + 1])
         elif argv[i] == "--volume":
             volume = argv[i + 1]
+        elif argv[i] == "--facteur":
+            facteur = int(argv[i + 1])
         else:
             print(f"argument inconnu : {argv[i]}", file=sys.stderr)
             return 2
         i += 2
     docs = list(yaml.safe_load_all(sys.stdin.read()))
-    rendu = rendre_documents(docs, genre, repliques, volume)
+    rendu = rendre_documents(docs, genre, repliques, volume, facteur)
     if not rendu:
         print("manifeste vide", file=sys.stderr)
         return 1

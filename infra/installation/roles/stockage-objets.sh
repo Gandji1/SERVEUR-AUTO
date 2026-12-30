@@ -32,7 +32,15 @@ objets_manifeste() {
     journal SIMULER "créerait le Secret garage-secrets (jetons tirés sur place, non affichés)"
     return 0
   fi
-  donnees_rendre objets "$INV_OBJETS_REPLIQUES" "$INV_OBJETS_VOLUME" <"$m" | kc apply -f - >/dev/null
+  # Grille étendue (./installer admettre-machine) : plus d'instances que de copies. Rejouer l'installation avec l'inventaire d'origine
+  # ne doit JAMAIS réduire le nombre d'instances (ce serait retirer des machines en silence) ; le facteur de réplication reste celui du TDR.
+  local vivantes instances=$INV_OBJETS_REPLIQUES
+  vivantes=$(kc -n "$NS_OBJETS" get statefulset garage -o jsonpath='{.spec.replicas}' 2>/dev/null || true)
+  if [[ "$vivantes" =~ ^[0-9]+$ ]] && [ "$vivantes" -gt "$instances" ]; then
+    journal ALERTE "Garage compte $vivantes instances (grille étendue) : conservées ; l'inventaire n'en décrit que $INV_OBJETS_REPLIQUES"
+    instances=$vivantes
+  fi
+  donnees_rendre objets "$instances" "$INV_OBJETS_VOLUME" "$INV_OBJETS_REPLIQUES" <"$m" | kc apply -f - >/dev/null
   # SEC-02 : le Secret n'est jamais versionné ; il est créé (ou mis à jour à l'identique) depuis les fichiers locaux.
   kc -n "$NS_OBJETS" create secret generic garage-secrets \
     --from-file=rpc_secret="$SECRETS/garage-rpc" --from-file=admin_token="$SECRETS/garage-admin" \

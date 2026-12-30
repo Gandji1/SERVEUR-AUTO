@@ -1,0 +1,14 @@
+# Fiche d'UNE machine qui rejoint une grille en service (./installer joindre). Aucune valeur réelle, aucun secret.
+# Seules ces propriétés sont admises ; la zone et les rôles doivent être ceux que le code de jonction autorise.
+nom: calcul-5
+adresse: 10.60.0.25
+interface: eno1
+zone: zone-d
+roles:
+  - noeud-travail
+  - stockage-objets
+# Capacité DÉCLARÉE pour Garage : jamais plus que l'espace réel de la partition (l'installateur ne partitionne ni ne formate).
+capacite: 500G
+# Partition dédiée, déjà montée par le MOA, distincte de la racine (preflight.sh le contrôle).
+dossier_donnees: /srv/souverain/objets
+# dossier_blocs: /srv/souverain/blocs   # seulement avec le rôle stockage-blocs (Longhorn)

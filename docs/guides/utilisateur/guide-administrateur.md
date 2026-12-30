@@ -75,6 +75,17 @@ Un appareil **du MOA** (téléphone, ordinateur portable ou de bureau) peut stoc
 
 L'installateur **refuse** si l'architecture n'est pas prise en charge, si le dossier est absent ou celui du système, si la capacité dépasse l'espace libre, si WSL2 ou Colima est absent (il donne alors la commande à lancer), ou tant que vous n'avez pas figé la somme du binaire Garage dans `versions.lock`. Un portable qui s'endort ou un disque débranché est un nœud absent : la réplication le tolère, mais ne comptez jamais sur un seul appareil. **NON VÉRIFIÉ sur un vrai Windows, un vrai Mac, un vrai Android et sur arm64 : la logique est essayée par simulation, et la jonction à une vraie grappe Garage a été essayée.** Détail : `docs/exploitation/noeuds-stockage-appareils.md` et `docs/exploitation/noeud-stockage-android.md`.
 
+### Ajouter une machine à la grille en service
+
+Quand une machine de plus doit rejoindre la grille (nouvelle machine, nouveau téléphone à grand stockage), on n'y recopie pas l'inventaire complet des autres : on lui donne un **code de jonction**. Le code ne contient aucun secret ; la part secrète se remet à part, par fichier.
+
+1. Sur un serveur de contrôle : `./installer jeton-jonction --zone <zone> --roles noeud-travail,stockage-objets --inventaire inventaire.yaml`. Le code s'affiche ; le fichier de secrets est écrit avec les droits 0600. La commande refuse d'avance ce qui affaiblirait la grille.
+2. Sur la nouvelle machine : écrire la fiche (`fiche-machine.exemple.yaml`), puis `./installer joindre <code> --fiche fiche.yaml --secret-depuis <fichier de secrets> --simuler`, puis sans `--simuler`.
+3. Approuver le nœud (empreinte), puis sur le serveur de contrôle : `./installer admettre-machine <nom> --fiche fiche.yaml`.
+4. Contrôler avec `./installer machines`. Pour retirer une machine : `./installer retirer-machine <nom> --simuler`, puis sans `--simuler` ; le retrait attend la recopie des données et refuse de passer sous trois copies.
+
+Les trois premières machines (trois zones) se posent avec l'inventaire complet ; les téléphones restent minoritaires. **NON VÉRIFIÉ** sur une grille réelle et à l'échelle de centaines de machines. Détail : `docs/exploitation/ajouter-une-machine.md`.
+
 ### Vérifier que tout marche
 
 `./installer verifier` puis la recette de mise en service : `docs/exploitation/mise-en-service-pilote.md`.
