@@ -247,7 +247,7 @@ export function creerControleurAcces(o: { readonly CONFIG: symbol }): new (confi
     /** ADR-21 : manifeste de l'application web de la page d'accès (installable, sans service worker ni cache). */
     @Get('manifest.webmanifest')
     @Publique(POLITIQUE_ACCES)
-    async manifeste(@Res({ passthrough: true }) rep: FastifyReply): Promise<string> {
+    manifeste(@Res({ passthrough: true }) rep: FastifyReply): string {
       void rep
         .header('content-type', 'application/manifest+json; charset=utf-8')
         .header('cache-control', 'public, max-age=3600')
@@ -257,7 +257,7 @@ export function creerControleurAcces(o: { readonly CONFIG: symbol }): new (confi
 
     @Get('icone.svg')
     @Publique(POLITIQUE_ACCES)
-    async icone(@Res({ passthrough: true }) rep: FastifyReply): Promise<string> {
+    icone(@Res({ passthrough: true }) rep: FastifyReply): string {
       void rep
         .header('content-type', 'image/svg+xml; charset=utf-8')
         .header('cache-control', 'public, max-age=3600')

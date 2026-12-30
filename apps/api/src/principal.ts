@@ -303,12 +303,7 @@ export function moteurDeLEnvironnement(
 export function installeursDeLEnvironnement(env: Env): string | undefined {
   const v = env['SOUVERAIN_INSTALLEURS_DIR'];
   if (v === undefined || v === '') return undefined;
-  let dossier = false;
-  try {
-    dossier = statSync(v).isDirectory();
-  } catch {
-    dossier = false;
-  }
+  const dossier = statSync(v, { throwIfNoEntry: false })?.isDirectory() === true;
   if (!isAbsolute(v) || !dossier)
     throw new Error('SOUVERAIN_INSTALLEURS_DIR : chemin absolu d’un dossier existant exigé');
   return v;

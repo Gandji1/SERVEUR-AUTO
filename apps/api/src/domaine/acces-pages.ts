@@ -252,7 +252,7 @@ export function pageProcedureN2(d: DonneesPageN2): PageHtml {
   const attente = d.choisi?.url ?? null;
   if (d.choisi !== undefined && attente !== null && d.choisi.fichier !== null) {
     const c = d.choisi;
-    const etapes = marche(c.systeme as SystemeDetecte, c.fichier ?? '')
+    const etapes = marche(c.systeme, c.fichier ?? '')
       .map((l) => `<li>${l}</li>`)
       .join('');
     const html =

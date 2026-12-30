@@ -87,6 +87,8 @@ async function req(
   const r = await b.serveur.app.getHttpAdapter().getInstance().inject({ method: methode, url, headers: entetes });
   return { statut: r.statusCode, corps: r.body, octets: r.rawPayload, h: r.headers };
 }
+// Lecture typée d'une réponse JSON : le type est celui que l'essai attend.
+// eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters
 const json = <T = Record<string, unknown>>(corps: string): T => JSON.parse(corps) as T;
 const utiliser = (d: string | undefined): void => {
   const c = b.config as { installeursDir?: string };
@@ -210,7 +212,7 @@ afterAll(async () => {
 describe('CLI-29, INV-09 — dossier absent : le comportement d’avant, aucune impasse', () => {
   it('CLI-29 : sans SOUVERAIN_INSTALLEURS_DIR, aucun installateur ; JSON disponible:false ; la liste est vide', async () => {
     utiliser(undefined);
-    const n2 = json<Record<string, unknown>>((await req(`${A}/n2/boutique.bni`)).corps);
+    const n2 = json((await req(`${A}/n2/boutique.bni`)).corps);
     expect(n2['installeurs']).toEqual([]);
     expect(n2['disponible']).toBe(false);
     expect(n2['systemeRecommande']).toBeNull();
@@ -303,7 +305,7 @@ describe('CLI-18, CLI-29 — liste des installateurs, taille et somme recalculé
 
   it('CLI-29 : la procédure N2 (JSON) rend les installateurs, le système recommandé et disponible:true', async () => {
     utiliser(dossier);
-    const j = json<Record<string, unknown>>((await req(`${A}/n2/boutique.bni`, { 'user-agent': UA.windows })).corps);
+    const j = json((await req(`${A}/n2/boutique.bni`, { 'user-agent': UA.windows })).corps);
     expect(j['disponible']).toBe(true);
     expect(j['systemeRecommande']).toBe('windows');
     expect((j['installeurs'] as unknown[]).length).toBe(6);
@@ -398,6 +400,13 @@ describe('CLI-19, INV-03 — téléchargement : octet pour octet, jamais un fich
     expect((await req(`${A}/installeurs/${f}`)).statut).toBe(404);
     writeFileSync(join(dossier, 'installeurs.json'), inv);
     expect((await req(`${A}/installeurs/${f}`)).statut).toBe(200);
+    // Taille déclarée fausse (la somme, elle, est celle du fichier) : l'inventaire est incohérent, rien n'est servi.
+    writeFileSync(
+      join(dossier, 'installeurs.json'),
+      inv.replace(`"taille":${String(original.length)},`, `"taille":${String(original.length + 1)},`),
+    );
+    expect((await req(`${A}/installeurs/${f}`)).statut).toBe(404);
+    writeFileSync(join(dossier, 'installeurs.json'), inv);
   });
 
   it('CLI-19 : un lien symbolique ou un fichier absent, même inscrit à l’inventaire, n’est jamais servi', async () => {
