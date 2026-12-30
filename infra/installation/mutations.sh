@@ -138,7 +138,7 @@ mutation P22-disque-windows-absent-non-detecte "$PLIB" '[ -d "$(poste_dossier_lo
 mutation P23-simulation-powershell-sans-effet-retiree "$PPS" "if (\$Commande -eq 'simuler') { \$Simuler = \$true }" "if (\$false) { \$Simuler = \$true }" "$PT" -t 'Simuler complet'
 mutation P24-wsl2-absent-non-refuse "$PPS" 'Fail 8 "WSL2 est absent' 'Alerte "WSL2 est absent' "$PT" -t 'refus nets annoncés'
 mutation P25-colima-absent-non-refuse "$PMAC" 'command -v "$c" >/dev/null 2>&1 || die "$E_PREREQUIS" "$c est absent de ce Mac' 'true || die "$E_PREREQUIS" "$c est absent de ce Mac' "$PT" -t 'Colima ou Lima absent'
-mutation P26-version-differente-de-la-grappe-acceptee "$PLIB" '[ "$v" = "$vg" ] || die "$E_VERSION" "$section $v' 'true || die "$E_VERSION" "$section $v' "$PT" -t 'même version'
+mutation P26-version-differente-de-la-grappe-acceptee "$PLIB" '[ "$v" = "$vg" ] || die "$E_VERSION" "$section $v' 'true || die "$E_VERSION" "$section $v' "$PT" -t 'version du binaire de poste'
 mutation P27-secret-dans-le-depot "$PMAC" 'MACOS_PROFIL=souverain' 'MACOS_PROFIL=souverain # cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc' "$PT" -t 'aucun secret ni valeur réelle'
 mutation P28-lien-colima-secret-en-argument "$PMAC" '--secret-rpc /dev/stdin "$@" <"$MACOS_SECRET"' '--secret-rpc "$(cat "$MACOS_SECRET")" "$@" </dev/null' "$PT" -t 'le secret traverse'
 

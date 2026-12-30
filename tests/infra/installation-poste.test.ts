@@ -344,13 +344,9 @@ describe("INV-06 : les rôles de poste sont une entrée du schéma, de l'exemple
     ['Linux : bloc windows', (i) => (lin(i)['windows'] = { distribution: 'x' }), /bloc « windows » exige le rôle/],
     ['Linux : bloc macos', (i) => (lin(i)['macos'] = { moteur: 'colima' }), /bloc « macos » exige le rôle/],
     ['capacité sans unité', (i) => (lin(i)['poste'].capacite = '100'), /format attendu/],
+    ['identité de grappe invalide', (i) => (lin(i)['poste'].grappe = 'abc@10.60.0.21:3901'), /format attendu/],
     [
-      'identité de grappe invalide',
-      (i) => (lin(i)['poste'].grappe = 'abc@10.60.0.21:3901'),
-      /format attendu/,
-    ],
-    [
-      "pair = le poste lui-même",
+      'pair = le poste lui-même',
       (i) => (lin(i)['poste'].grappe = `${ID_PAIR}@10.60.0.41:3901`),
       /pas être celle du poste/,
     ],
@@ -362,7 +358,7 @@ describe("INV-06 : les rôles de poste sont une entrée du schéma, de l'exemple
         for (const m of i['machines'] as Inv[])
           m['roles'] = (m['roles'] as string[]).filter((r) => r !== 'stockage-objets');
       },
-      /aucune grappe d'objets à rejoindre/,
+      /noeud-stockage-poste : aucune grappe d'objets à rejoindre/,
     ],
     [
       'appareils majoritaires (Android et postes ensemble)',
@@ -524,7 +520,7 @@ describe('ENG-01 : binaire Garage figé par somme (amd64 et arm64) — refus net
     expect(r.code, r.out).toBe(4);
     expect(r.out).toMatch(/version à figer par le MOA/);
   });
-  it('ENG-01 : sans sha256 de l\'architecture, ou à sha256 invalide, refus code 4', () => {
+  it("ENG-01 : sans sha256 de l'architecture, ou à sha256 invalide, refus code 4", () => {
     const sans = `${lockSansPoste()}\n[garage-poste]\nadr = ADR-07\nversion = v2.6.0\nsha256_arm64 = ${'a'.repeat(64)}\n`;
     const r = lancer(pret({ lock: sans }), 'poser');
     expect(r.code, r.out).toBe(4);
@@ -539,7 +535,7 @@ describe('ENG-01 : binaire Garage figé par somme (amd64 et arm64) — refus net
     expect(r.code, r.out).toBe(4);
     expect(r.out).toMatch(/tous les nœuds de la couche d'objets ont la même version/);
   });
-  it("ENG-01 : arm64 sans [garage-poste] reprend la somme de [garage-android] (même binaire aarch64) ; amd64 reste refusé", () => {
+  it('ENG-01 : arm64 sans [garage-poste] reprend la somme de [garage-android] (même binaire aarch64) ; amd64 reste refusé', () => {
     const lock = `${lockSansPoste()}\n[garage-android]\nadr = ADR-07\nversion = v2.6.0\nfichier = garage-aarch64-v2.6.0\nsha256 = ${sha(FAUX_GARAGE)}\n`;
     const b = pret({ lock });
     const arm = lancer(b, 'poser', [], { FAKE_UNAME: 'aarch64' });
@@ -615,7 +611,7 @@ describe('INV-04 : refus nets du poste (architecture, système, dossier, espace,
       expect(r.out).toMatch(/BINAIRE : Garage (amd64|arm64) figé/);
     }
   });
-  it("INV-04 : « controler » dit que la version est à figer par le MOA, sans refuser ni rien écrire", () => {
+  it('INV-04 : « controler » dit que la version est à figer par le MOA, sans refuser ni rien écrire', () => {
     const b = pret({ lock: lockSansPoste() });
     const r = lancer(b, 'controler');
     expect(r.code, r.out).toBe(0);
@@ -646,7 +642,7 @@ describe('INV-04 : refus nets du poste (architecture, système, dossier, espace,
   it("INV-04 : capacité déclarée supérieure à l'espace libre mesuré refusée (jamais plus que le libre), code 6", () => {
     refuse(pret(), { FAKE_DF_DOSSIER_KO: String(50 * 1048576) }, 6, /supérieure à l'espace libre mesuré/); // 50 Gio libres, 100G déclarés
   });
-  it("INV-04 : capacité égale au libre acceptée ; libre sous 2 Gio refusé même pour une petite capacité", () => {
+  it('INV-04 : capacité égale au libre acceptée ; libre sous 2 Gio refusé même pour une petite capacité', () => {
     const b = pret({ fiche: { INV_POSTE_CAPACITE: '100G' } });
     const ok = lancer(b, 'controler', [], { FAKE_DF_DOSSIER_KO: String(100 * 1048576) });
     expect(ok.code, ok.out).toBe(0);
@@ -686,7 +682,7 @@ describe('INV-06 : pose complète contre un faux Garage — données dans le dos
     expect(s1.out).toMatch(/SIMULER se connecterait à la grappe/);
     expect(b.appels()).toEqual([]);
   });
-  it("INV-06 : poser — binaire figé, données DANS le dossier, métadonnées sur le disque système, config sans secret, nœud en disposition à la capacité déclarée", () => {
+  it('INV-06 : poser — binaire figé, données DANS le dossier, métadonnées sur le disque système, config sans secret, nœud en disposition à la capacité déclarée', () => {
     const b = pret();
     const r = poser(b);
     expect(r.code, r.out).toBe(0);
@@ -721,6 +717,8 @@ describe('INV-06 : pose complète contre un faux Garage — données dans le dos
       'infra/livraison/installer-noeud-linux.sh',
       'infra/livraison/installer-noeud-macos.sh',
       'infra/livraison/installer-noeud-windows.ps1',
+      'infra/installation/lib/poste-macos.sh',
+      'infra/installation/preparer-garage-poste.sh',
       'infra/installation/inventaire.exemple-postes.yaml',
     ]) {
       const t = lire(f);
@@ -782,7 +780,7 @@ describe('INV-06 : pose complète contre un faux Garage — données dans le dos
     expect(b.appels().some((a) => a.startsWith('layout apply'))).toBe(false);
     arreter(b);
   });
-  it('INV-04 : connexion refusée par la grappe (secret, adresse, pare-feu) : refus explicite, pas de disposition ; identité de grappe d\'exemple refusée', () => {
+  it("INV-04 : connexion refusée par la grappe (secret, adresse, pare-feu) : refus explicite, pas de disposition ; identité de grappe d'exemple refusée", () => {
     const b = pret();
     mkdirSync(b.etat, { recursive: true });
     writeFileSync(join(b.etat, 'refuse'), '');
@@ -878,7 +876,7 @@ describe('INV-06 : pose complète contre un faux Garage — données dans le dos
     expect(existsSync(join(b.disque, 'garage/data'))).toBe(false);
     expect(existsSync(join(b.disque))).toBe(true); // le dossier du MOA lui-même n'est jamais supprimé
   });
-  it("ENG-08 : un seul installateur à la fois sur le poste (verrou par dossier, sans flock)", () => {
+  it('ENG-08 : un seul installateur à la fois sur le poste (verrou par dossier, sans flock)', () => {
     const b = pret();
     const verrou = join(b.racine, 'var/lib/souverain-installation/verrou.d');
     mkdirSync(verrou, { recursive: true });
@@ -889,7 +887,7 @@ describe('INV-06 : pose complète contre un faux Garage — données dans le dos
     expect(r.code, r.out).toBe(8);
     expect(r.out).toMatch(/un autre installateur tourne déjà/);
   });
-  it('ENG-08 : --secret-rpc dépose le secret de la grappe en mode 0600 sans jamais l\'afficher', () => {
+  it("ENG-08 : --secret-rpc dépose le secret de la grappe en mode 0600 sans jamais l'afficher", () => {
     const b = bac();
     const f = join(b.dir, 'secret-rpc.txt');
     writeFileSync(f, `${'e'.repeat(64)}\r\n`);
@@ -1104,8 +1102,7 @@ function lancerMac(b: BacMac, cmd: string, args: string[] = [], env: Record<stri
   });
   return { code: r.status, out: r.stdout + r.stderr, stdout: r.stdout };
 }
-const appelsColima = (b: BacMac): string[] =>
-  existsSync(b.log) ? readFileSync(b.log, 'utf8').trim().split('\n') : [];
+const appelsColima = (b: BacMac): string[] => (existsSync(b.log) ? readFileSync(b.log, 'utf8').trim().split('\n') : []);
 
 describe("ENG-01 : macOS — le moteur est lu à l'inventaire ; absent ou non reconnu = refus net (code 9), rien n'est changé", () => {
   const rien = (b: BacMac): void => {
@@ -1142,7 +1139,7 @@ describe("ENG-01 : macOS — le moteur est lu à l'inventaire ; absent ou non re
   });
 });
 
-describe('INV-04 : macOS — contrôle de l\'hôte (système, architecture, dossier, espace, Colima) et simulation', () => {
+describe("INV-04 : macOS — contrôle de l'hôte (système, architecture, dossier, espace, Colima) et simulation", () => {
   it('INV-04 : « controler » accepte un Mac arm64 ou x86_64 avec Colima, sans rien écrire', () => {
     for (const a of ['arm64', 'x86_64']) {
       const b = bacMac();
@@ -1154,7 +1151,7 @@ describe('INV-04 : macOS — contrôle de l\'hôte (système, architecture, doss
       expect(existsSync(join(b.disque, 'garage'))).toBe(false);
     }
   });
-  it('INV-04 : Colima ou Lima absent : refus code 8 avec la commande à lancer (brew install colima), rien n\'est installé', () => {
+  it("INV-04 : Colima ou Lima absent : refus code 8 avec la commande à lancer (brew install colima), rien n'est installé", () => {
     const b = bacMac({}, true);
     for (const cmd of ['controler', 'poser']) {
       const r = lancerMac(b, cmd);
@@ -1183,10 +1180,15 @@ describe('INV-04 : macOS — contrôle de l\'hôte (système, architecture, doss
     rmSync(sans.disque, { recursive: true });
     refus(sans, {}, 6, /dossier de données absent/);
     refus(bacMac(), { FAKE_DF_DOSSIER_KO: String(50 * 1048576) }, 6, /supérieure à l'espace libre mesuré/);
-    refus(bacMac({ fiche: { INV_POSTE_CAPACITE: '500M' } }), { FAKE_DF_DOSSIER_KO: '1048576' }, 6, /espace libre insuffisant/);
+    refus(
+      bacMac({ fiche: { INV_POSTE_CAPACITE: '500M' } }),
+      { FAKE_DF_DOSSIER_KO: '1048576' },
+      6,
+      /espace libre insuffisant/,
+    );
     refus(bacMac({ fiche: { INV_POSTE_DOSSIER: '/System/Volumes/x' } }), {}, 3, /dossier du système refusé/);
   });
-  it("ENG-01 : sans somme figée par le MOA, simuler et poser refusent (code 4) avant de toucher à Colima", () => {
+  it('ENG-01 : sans somme figée par le MOA, simuler et poser refusent (code 4) avant de toucher à Colima', () => {
     const b = bacMac({ lock: lockSansPoste() });
     for (const cmd of ['simuler', 'poser']) {
       const r = lancerMac(b, cmd);
@@ -1201,7 +1203,9 @@ describe('INV-04 : macOS — contrôle de l\'hôte (système, architecture, doss
     const s2 = lancerMac(b, 'simuler');
     expect(s1.code, s1.out).toBe(0);
     expect(s1.out).toBe(s2.out);
-    expect(s1.out).toMatch(/ALERTE colima absent de ce Mac : « poser » refusera ; commande à lancer : brew install colima \(non exécutée\)/);
+    expect(s1.out).toMatch(
+      /ALERTE colima absent de ce Mac : « poser » refusera ; commande à lancer : brew install colima \(non exécutée\)/,
+    );
     expect(s1.out).toMatch(/SIMULER démarrerait la machine virtuelle Colima « souverain »/);
     expect(s1.out).toMatch(/SIMULER écrirait le script de lancement .* et le LaunchAgent/);
     expect(existsSync(b.plist)).toBe(false);
@@ -1228,7 +1232,9 @@ describe('INV-06 : macOS — pose complète (Colima simulé par un faux colima) 
     expect(plist).toContain('<key>Label</key><string>souverainnet.noeud-stockage-poste</string>');
     expect(plist).toContain('<key>RunAtLoad</key><true/>');
     const lancement = readFileSync(join(b.hote, 'usr/local/bin/souverain-garage-colima'), 'utf8');
-    expect(lancement).toContain(`colima start --profile souverain --mount ${R}/infra/livraison:r --mount ${b.disque}:w`);
+    expect(lancement).toContain(
+      `colima start --profile souverain --mount ${R}/infra/livraison:r --mount ${b.disque}:w`,
+    );
     expect(lancement).toContain(`souverain-garage-demarrer --premier-plan`);
     expect(lancement + plist).not.toContain('c'.repeat(64));
     // idempotent : une seconde pose ne redémarre pas Colima, ne réapplique pas la disposition et laisse le LaunchAgent identique
@@ -1242,7 +1248,7 @@ describe('INV-06 : macOS — pose complète (Colima simulé par un faux colima) 
     expect(b.appels().filter((l) => l.startsWith('layout apply'))).toHaveLength(1);
     arreter(b);
   });
-  it('INV-06 : poser avec --secret-rpc : le secret traverse l\'entrée standard (jamais un argument) et arrive en mode 0600', () => {
+  it("INV-06 : poser avec --secret-rpc : le secret traverse l'entrée standard (jamais un argument) et arrive en mode 0600", () => {
     const b = bacMac();
     rmSync(join(b.racine, 'etc/souverain/secrets/garage-rpc'));
     const f = join(b.dir, 'secret.txt');
@@ -1322,7 +1328,7 @@ describe('INV-06 : macOS — pose complète (Colima simulé par un faux colima) 
 describe('INV-06 : Windows — installer-noeud-windows.ps1 (NON VÉRIFIÉ sur un vrai Windows ; logique contrôlée sans PowerShell)', () => {
   const ps = lire('infra/livraison/installer-noeud-windows.ps1');
   const code = ps.replace(/<#[\s\S]*?#>/, '').replace(/^\s*#.*$/gm, '');
-  it('INV-06 : structure — accolades, parenthèses et crochets équilibrés ; chaînes fermées ; commentaire d\'aide fermé', () => {
+  it("INV-06 : structure — accolades, parenthèses et crochets équilibrés ; chaînes fermées ; commentaire d'aide fermé", () => {
     const sansChaines = code.replace(/"(?:`.|[^"`])*"/g, '""').replace(/'(?:''|[^'])*'/g, "''");
     for (const [o, f] of [
       ['{', '}'],
@@ -1336,7 +1342,7 @@ describe('INV-06 : Windows — installer-noeud-windows.ps1 (NON VÉRIFIÉ sur un
     expect(ps).toMatch(/\[CmdletBinding\(\)\]\nparam\(/);
     expect(ps).toMatch(/Set-StrictMode -Version 2\.0\n\$ErrorActionPreference = 'Stop'/);
   });
-  it("INV-01 : aucun téléchargement, aucun logiciel tiers, aucune exécution de texte (Invoke-Expression, iex, DownloadString, winget, choco, scoop, msiexec)", () => {
+  it('INV-01 : aucun téléchargement, aucun logiciel tiers, aucune exécution de texte (Invoke-Expression, iex, DownloadString, winget, choco, scoop, msiexec)', () => {
     for (const interdit of [
       /Invoke-Expression/i,
       /\biex\b/i,
@@ -1346,22 +1352,24 @@ describe('INV-06 : Windows — installer-noeud-windows.ps1 (NON VÉRIFIÉ sur un
     ])
       expect(code).not.toMatch(interdit);
     // la seule installation évoquée est la COMMANDE À LANCER par le MOA, dans un message de refus
-    expect(code).toMatch(/Commande à lancer dans PowerShell en administrateur, puis redémarrer : wsl --install {2}\(ce script ne l'installe pas\)/i);
+    expect(code).toMatch(
+      /Commande à lancer dans PowerShell en administrateur, puis redémarrer : wsl --install {2}\(ce script ne l'installe pas\)/i,
+    );
     expect(code).not.toMatch(/&\s*wsl\.exe\s+--install/);
   });
-  it('ENG-01 : refus nets annoncés — WSL2 absent (code 8, wsl --install), distribution absente ou en WSL 1 (code 8), réseau miroir (code 8), somme de l\'archive racine (code 8)', () => {
+  it("ENG-01 : refus nets annoncés — WSL2 absent (code 8, wsl --install), distribution absente ou en WSL 1 (code 8), réseau miroir (code 8), somme de l'archive racine (code 8)", () => {
     expect(code).toContain('Fail 8 "WSL2 est absent de ce poste');
     expect(code).toContain('wsl --install');
     expect(code).toContain('la distribution WSL2 « $Distribution » est absente. Le MOA décide');
     expect(code).toContain('wsl --install -d $Distribution');
-    expect(code).toContain("WSL2 exigé (wsl --set-version $Distribution 2)");
+    expect(code).toContain('WSL2 exigé (wsl --set-version $Distribution 2)');
     expect(code).toContain('networkingMode=mirrored');
     expect(code).toContain('Fail 8 "somme de l\'archive racine fausse');
-    expect(code).toContain("aucune distribution importée sans somme déclarée");
+    expect(code).toContain('aucune distribution importée sans somme déclarée');
     expect(code).toContain('Get-FileHash');
     expect(code).toContain('wsl.exe --import');
   });
-  it("INV-06 : le MÊME rôle tourne dans WSL2 (installer-noeud-linux.sh, SOUVERAIN_POSTE_PLATEFORME=windows) ; le script ne duplique ni capacité, ni jonction, ni secret", () => {
+  it('INV-06 : le MÊME rôle tourne dans WSL2 (installer-noeud-linux.sh, SOUVERAIN_POSTE_PLATEFORME=windows) ; le script ne duplique ni capacité, ni jonction, ni secret', () => {
     expect(code).toContain('SOUVERAIN_POSTE_PLATEFORME=windows');
     expect(code).toContain('installer-noeud-linux.sh');
     expect(code).not.toMatch(/layout assign|garage\.toml|rpc_secret|sha256sum/);
@@ -1380,12 +1388,12 @@ describe('INV-06 : Windows — installer-noeud-windows.ps1 (NON VÉRIFIÉ sur un
     expect(code).toContain('Register-ScheduledTask');
     expect(code).toContain('New-ScheduledTaskTrigger -AtLogOn');
     expect(code).toContain('New-ScheduledTaskTrigger -AtStartup');
-    expect(code).toContain("-AuDemarrage exige PowerShell en administrateur");
+    expect(code).toContain('-AuDemarrage exige PowerShell en administrateur');
     expect(code).toContain('--premier-plan');
     expect(code).toContain('Unregister-ScheduledTask');
     expect(code).not.toMatch(/&\s*wsl(\.exe)?\s+--unregister|Remove-Item[^\n]*-Recurse/);
-    expect(code).toContain("jamais ici");
-    expect(code).toContain("-PurgerDonnees exige -ConfirmerDestruction");
+    expect(code).toContain('jamais ici');
+    expect(code).toContain('-PurgerDonnees exige -ConfirmerDestruction');
   });
   it('ENG-08 : la lecture de la fiche et les refus de dossier du script ont les MÊMES motifs que le validateur shell (poste-fiche.sh, poste.sh) et que le validateur Python', () => {
     // dossier Windows : même motif que le schéma (partie lettre de disque) ; mêmes dossiers du système que Python et le shell
@@ -1405,21 +1413,44 @@ describe('INV-06 : Windows — installer-noeud-windows.ps1 (NON VÉRIFIÉ sur un
     expect(lire('infra/installation/lib/android-fiche.sh')).toContain('^(INV_[A-Z0-9_]+)=(.*)$');
     expect(lire('infra/installation/lib/android-fiche.sh')).toContain('^[A-Za-z0-9_./:@%+=,\\ |-]*$');
     // les champs lus par le script sont tous exportés par « fiche »
-    for (const champ of ['INV_POSTE_DOSSIER', 'INV_POSTE_CAPACITE', 'INV_POSTE_PORT_RPC', 'INV_WINDOWS_DISTRIBUTION', 'INV_WINDOWS_ARCHIVE_RACINE', 'INV_WINDOWS_ARCHIVE_SHA256']) {
+    for (const champ of [
+      'INV_POSTE_DOSSIER',
+      'INV_POSTE_CAPACITE',
+      'INV_POSTE_PORT_RPC',
+      'INV_WINDOWS_DISTRIBUTION',
+      'INV_WINDOWS_ARCHIVE_RACINE',
+      'INV_WINDOWS_ARCHIVE_SHA256',
+    ]) {
       expect(lire('infra/installation/lib/inventaire.py')).toContain(`"${champ}"`);
     }
   });
   it('ENG-08 : les dossiers refusés par le script (Windows système, Linux, racine) le sont aussi par le rôle et par Python (mêmes cas, exécutés)', () => {
     const cas = ['C:/Windows/x', 'c:/windows', 'D:/Program Files/x'.replace(' ', ''), 'D:/x/../y', '/srv/x'];
     const sh = (d: string): string =>
-      spawnSync('bash', ['-c', `INSTALL_DIR='${INST}'; . '${INST}/lib/commun.sh'; . '${INST}/lib/complements.sh'; poste_dossier_motif windows '${d}'`], {
-        encoding: 'utf8',
-        env: { PATH: BASE_PATH },
-      }).stdout.trim();
+      spawnSync(
+        'bash',
+        [
+          '-c',
+          `INSTALL_DIR='${INST}'; . '${INST}/lib/commun.sh'; . '${INST}/lib/complements.sh'; poste_dossier_motif windows '${d}'`,
+        ],
+        {
+          encoding: 'utf8',
+          env: { PATH: BASE_PATH },
+        },
+      ).stdout.trim();
     const py = (d: string): string =>
-      spawnSync('python3', ['-I', '-c', `import sys; sys.path.insert(0, '${INST}/lib'); import inventaire as i; print(i.dossier_poste_refuse('windows', sys.argv[1]) or '')`, d], {
-        encoding: 'utf8',
-      }).stdout.trim();
+      spawnSync(
+        'python3',
+        [
+          '-I',
+          '-c',
+          `import sys; sys.path.insert(0, '${INST}/lib'); import inventaire as i; print(i.dossier_poste_refuse('windows', sys.argv[1]) or '')`,
+          d,
+        ],
+        {
+          encoding: 'utf8',
+        },
+      ).stdout.trim();
     for (const d of ['C:/Windows/x', 'c:/windows', 'D:/x/../y', '/srv/x']) {
       expect(sh(d), d).not.toBe('');
       expect(sh(d), d).toBe(py(d));
@@ -1429,9 +1460,11 @@ describe('INV-06 : Windows — installer-noeud-windows.ps1 (NON VÉRIFIÉ sur un
     expect(cas.length).toBeGreaterThan(0);
   });
   it('INV-06 : le script ne crée jamais de distribution sans décision du MOA (archive racine ET somme déclarées), et ne choisit aucune distribution', () => {
-    expect(code).toMatch(/\$F\.ContainsKey\('INV_WINDOWS_ARCHIVE_RACINE'\) -and \$F\['INV_WINDOWS_ARCHIVE_RACINE'\] -ne ''/);
+    expect(code).toMatch(
+      /\$F\.ContainsKey\('INV_WINDOWS_ARCHIVE_RACINE'\) -and \$F\['INV_WINDOWS_ARCHIVE_RACINE'\] -ne ''/,
+    );
     expect(code).not.toMatch(/Ubuntu|Debian|Alpine|kali|openSUSE/i); // aucune distribution nommée en dur
-    expect(code).toContain("windows.distribution : nom de distribution WSL2 exigé (décision du MOA)");
+    expect(code).toContain('windows.distribution : nom de distribution WSL2 exigé (décision du MOA)');
   });
 });
 
@@ -1457,11 +1490,18 @@ function garageHote(): string | undefined {
 const HOTE = garageHote();
 const IMAGE_CONTENEUR = 'mirror.gcr.io/library/python:3.13-slim';
 const CONTENEUR_OK =
-  HOTE !== undefined &&
-  spawnSync('docker', ['image', 'inspect', IMAGE_CONTENEUR], { encoding: 'utf8' }).status === 0;
+  HOTE !== undefined && spawnSync('docker', ['image', 'inspect', IMAGE_CONTENEUR], { encoding: 'utf8' }).status === 0;
 
 /** Trois VRAIES instances Garage (127.0.0.1 à 127.0.0.3) en trois zones, disposition appliquée : la grappe d'essai. */
-function grappeReelle(hote: string, procs: number[]): { secret: string; g: (...a: string[]) => ReturnType<typeof spawnSync>; s1id: string; attendre: (c: () => boolean, s?: number) => void } {
+function grappeReelle(
+  hote: string,
+  procs: number[],
+): {
+  secret: string;
+  g: (...a: string[]) => ReturnType<typeof spawnSync>;
+  s1id: string;
+  attendre: (c: () => boolean, s?: number) => void;
+} {
   const d = tmp('h51-reel-');
   const secret = 'd'.repeat(64);
   const serveur = (i: number): { conf: string; id: () => string } => {
@@ -1472,17 +1512,29 @@ function grappeReelle(hote: string, procs: number[]): { secret: string; g: (...a
       conf,
       `metadata_dir = "${d}/n${String(i)}/meta"\ndata_dir = "${d}/n${String(i)}/data"\ndb_engine = "sqlite"\nreplication_factor = 3\nconsistency_mode = "consistent"\nrpc_bind_addr = "127.0.0.${String(i)}:3901"\nrpc_public_addr = "127.0.0.${String(i)}:3901"\nrpc_secret = "${secret}"\n[s3_api]\ns3_region = "souverain"\napi_bind_addr = "127.0.0.${String(i)}:3900"\n[admin]\napi_bind_addr = "127.0.0.${String(i)}:3903"\n`,
     );
-    const p = spawn(hote, ['-c', conf, 'server'], { stdio: 'ignore', detached: true, env: { RUST_LOG: 'garage=warn' } });
+    const p = spawn(hote, ['-c', conf, 'server'], {
+      stdio: 'ignore',
+      detached: true,
+      env: { RUST_LOG: 'garage=warn' },
+    });
     p.unref();
     procs.push(p.pid as number);
     return {
       conf,
       id: () =>
-        spawnSync(hote, ['-c', conf, 'node', 'id', '-q'], { encoding: 'utf8' }).stdout.trim().split('\n').pop() as string,
+        spawnSync(hote, ['-c', conf, 'node', 'id', '-q'], { encoding: 'utf8' })
+          .stdout.trim()
+          .split('\n')
+          .pop() as string,
     };
   };
-  const g = (conf: string, ...a: string[]): ReturnType<typeof spawnSync> => spawnSync(hote, ['-c', conf, ...a], { encoding: 'utf8' });
-  const S = [1, 2, 3].map(serveur) as [ReturnType<typeof serveur>, ReturnType<typeof serveur>, ReturnType<typeof serveur>];
+  const g = (conf: string, ...a: string[]): ReturnType<typeof spawnSync> =>
+    spawnSync(hote, ['-c', conf, ...a], { encoding: 'utf8' });
+  const S = [1, 2, 3].map(serveur) as [
+    ReturnType<typeof serveur>,
+    ReturnType<typeof serveur>,
+    ReturnType<typeof serveur>,
+  ];
   const attendre = (cond: () => boolean, s = 30): void => {
     for (let i = 0; i < s * 2 && !cond(); i++) spawnSync('sleep', ['0.5']);
     expect(cond()).toBe(true);
@@ -1493,7 +1545,10 @@ function grappeReelle(hote: string, procs: number[]): { secret: string; g: (...a
   expect(g(s1.conf, 'node', 'connect', s2.id()).status).toBe(0);
   expect(g(s1.conf, 'node', 'connect', s3.id()).status).toBe(0);
   for (const [i, s] of [s1, s2, s3].entries()) {
-    expect(g(s1.conf, 'layout', 'assign', s.id().slice(0, 16), '-z', `zone-${String.fromCharCode(97 + i)}`, '-c', '1G').status).toBe(0);
+    expect(
+      g(s1.conf, 'layout', 'assign', s.id().slice(0, 16), '-z', `zone-${String.fromCharCode(97 + i)}`, '-c', '1G')
+        .status,
+    ).toBe(0);
   }
   expect(g(s1.conf, 'layout', 'apply', '--version', '1').status).toBe(0);
   return { secret, g: (...a) => g(s1.conf, ...a), s1id: s1.id(), attendre };
