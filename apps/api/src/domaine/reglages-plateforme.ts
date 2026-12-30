@@ -124,7 +124,7 @@ export const DEFINITIONS: readonly DefinitionReglage[] = [
     unite: 'applications',
     defaut: 3,
     effet:
-      'Quota minimal d’applications (sites) d’une organisation créée par inscription ; relevé par organisation par le super-administrateur.',
+      'Quota minimal d’applications (sites) d’une organisation créée par inscription (copié à la création ; aucune route ne permet encore de le relever pour une organisation).',
   },
   {
     cle: 'inscription.quota_disque_octets',

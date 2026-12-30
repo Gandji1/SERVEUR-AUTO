@@ -16,7 +16,25 @@ Les captures d'écran viennent de données d'exemple fictives (organisation Asso
 
 > **Si ça ne marche pas** : un message en rouge s'affiche toujours en français. Voyez la dernière section de ce guide, Erreurs courantes et remèdes.
 
-## Étape 1. Se connecter au portail
+## Créer mon compte et déployer mon premier site
+
+Si l'administrateur vous a donné **un lien** (par exemple `portail.votre-domaine`), vous n'avez ni identifiant d'organisation ni jeton à demander :
+
+1. Ouvrez le lien. Vous voyez « Déployez votre site sur SouverainNet » et, plus bas, les « Tarifs en vigueur » : lisez-les avant de continuer.
+   Chaque classe de service porte la ligne Tarif en vigueur suivie du nom du plan : c'est ce que la plateforme vous facturera ; si l'usage est gratuit, la page le dit.
+2. Cliquez sur « Se connecter / Créer mon compte ». Vous êtes conduit au formulaire sécurisé de la plateforme : créez votre compte (mot de passe de
+   12 caractères au moins), puis vous revenez ici. Aucune validation n'est attendue : votre espace est prêt tout de suite.
+3. Votre organisation est déjà créée. Vous pouvez changer son nom (« Nom de l’organisation », puis « Enregistrer le nom »).
+4. Déposez votre site comme aux étapes 3 et 4 ci-dessous.
+5. Quand vous avez fini, cliquez sur « Se déconnecter ».
+
+À savoir : votre espace a des **plafonds de protection** (nombre de sites, disque, déploiements par heure) ; ce ne sont pas des tarifs. Les tarifs
+affichés s'appliquent à votre consommation : tarif nul, vous ne payez rien ; sinon vous recevez une facture mensuelle. Une facture impayée entraîne des
+rappels puis la suspension de votre espace (vos sites sont conservés). Le courriel saisi n'est pas vérifié pour l'instant : notez votre mot de passe.
+
+> **Si ça ne marche pas** : « Trop d’inscriptions depuis votre adresse pour l’instant : réessayez dans une heure. » ou « Les inscriptions du jour sont closes : réessayez demain, ou contactez l’administrateur de la plateforme. » : patientez ou contactez l'administrateur.
+
+## Étape 1. Se connecter au portail avec un jeton
 
 1. Ouvrez l'adresse du portail.
 2. Dans « Identifiant de l’organisation », collez l'identifiant donné par l'administrateur.
@@ -223,7 +241,7 @@ Si un déploiement échoue, vous n'avez rien à défaire : le retour arrière es
 
 ## Ce qui n'est pas encore fait ou pas vérifié
 
-- La connexion par compte client (identifiant, second facteur) n'est pas construite : le portail s'ouvre par jeton.
+- La connexion par compte client existe (inscription ouverte, sans validation, décision de l'utilisateur à signer) mais n'a été essayée que contre un Keycloak d'essai ; le courriel n'est pas vérifié ; le jeton reste possible.
 - Le hors connexion est essayé dans un navigateur réel (Chromium) ; les autres navigateurs, les téléphones et la vraie coupure d'Internet ne sont pas vérifiés. Pour un site dynamique, la plateforme n'ajoute pas elle-même la balise d'enregistrement.
 - La construction et le dépôt de très gros paquets (5 à 10 Gio) n'ont pas été éprouvés de bout en bout.
 - Le déploiement sur de vraies machines de production n'a pas été essayé ; les essais utilisent des bases, une API et un navigateur réels.

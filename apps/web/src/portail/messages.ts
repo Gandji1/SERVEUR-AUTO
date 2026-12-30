@@ -101,7 +101,7 @@ export const frDepot = {
     'Pour les scripts et l’intégration continue, un jeton d’API remplace la connexion par compte. Il est tenu en mémoire de cette page seulement.',
   'compte.organisation': 'Votre organisation : {nom} (identifiant {identifiant}).',
   'compte.plafonds':
-    'Plafonds de protection : {applications} application(s), {disque} octets de disque, {deploiements} déploiement(s) par heure. L’administrateur peut les relever pour vous ; ce ne sont pas des tarifs.',
+    'Plafonds de protection : {applications} application(s), {disque} octets de disque, {deploiements} déploiement(s) par heure. Pour en obtenir davantage, contactez l’administrateur ; ce ne sont pas des tarifs.',
   'compte.nom': 'Nom de l’organisation',
   'compte.enregistrer': 'Enregistrer le nom',
   'compte.renomme': 'Nom de l’organisation enregistré.',

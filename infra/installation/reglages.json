@@ -343,6 +343,51 @@
       "note": "liste blanche de sources (CIDR privé) ; réseau public ou 0.0.0.0/0 : démarrage refusé"
     },
     {
+      "nom": "SOUVERAIN_PORTAIL_ORIGINE",
+      "nature": "config",
+      "obligatoire": "non (tout ou rien avec SOUVERAIN_OIDC_EMETTEUR_LOCATAIRES)",
+      "defaut": "aucun : le portail des clients ne peut pas ouvrir de session",
+      "lieu": "posée par l'installateur (rôle `plateforme`) depuis l'inventaire `portail_clients.hote` : ne pas la fournir",
+      "renvoi": "docs/exploitation/portail-clients.md §2 ; D32, ADM-05",
+      "note": "origine seule du lien public des clients (https, hôte `portail.` suivi du domaine) : seule origine acceptée pour les écritures par cookie (CSRF)"
+    },
+    {
+      "nom": "SOUVERAIN_OIDC_EMETTEUR_LOCATAIRES",
+      "nature": "config",
+      "obligatoire": "non (tout ou rien avec SOUVERAIN_PORTAIL_ORIGINE)",
+      "defaut": "aucun : pas d'inscription ni de connexion des clients",
+      "lieu": "posée par l'installateur (rôle `plateforme`) : l'émetteur du realm `plateforme` avec `/realms/locataires`",
+      "renvoi": "docs/exploitation/portail-clients.md §2 ; D32",
+      "note": "émetteur Keycloak du realm `locataires` (inscription ouverte, sans validation, décision de l'utilisateur à signer) ; https exigé"
+    },
+    {
+      "nom": "SOUVERAIN_OIDC_CLES_LOCATAIRES",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "déduite de l'émetteur du realm locataires",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`)",
+      "renvoi": "docs/exploitation/portail-clients.md §2 ; D32",
+      "note": "adresse interne des clés publiques du realm locataires (https), si elle diffère de l'adresse publique"
+    },
+    {
+      "nom": "SOUVERAIN_OIDC_JETON_LOCATAIRES",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "déduite de l'émetteur du realm locataires",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`)",
+      "renvoi": "docs/exploitation/portail-clients.md §2 ; D32",
+      "note": "adresse interne de l'échange de code du realm locataires (https), si elle diffère de l'adresse publique"
+    },
+    {
+      "nom": "PASSERELLE_PORTAIL_CLIENTS_HOTE",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun : le portail des clients n'est pas exposé",
+      "lieu": "posée par l'installateur (rôle `plateforme`) depuis l'inventaire `portail_clients.hote` : ne pas la fournir",
+      "renvoi": "docs/exploitation/portail-clients.md §2 ; D32, SEC-01",
+      "note": "hôte PUBLIC servi par la passerelle pour le seul portail et ses routes d'API (404 pour tout le reste) ; invalide ou égal à l'hôte du panneau : démarrage refusé"
+    },
+    {
       "nom": "PASSERELLE_EAB_ID",
       "nature": "config",
       "obligatoire": "non",
@@ -2280,6 +2325,12 @@
       "defaut": "aucun (par exemple `admin.<domaine>`)",
       "renvoi": "docs/exploitation/acces-administrateur.md §3",
       "note": "nom servi par la passerelle aux seules sources du réseau ; sous le domaine déclaré ; origine de la connexion du panneau (`SOUVERAIN_PANNEAU_ORIGINE`)"
+    },
+    {
+      "chemin": "portail_clients.hote",
+      "defaut": "aucun : le portail n'est pas exposé (décision du MOA)",
+      "renvoi": "docs/exploitation/portail-clients.md §2",
+      "note": "facultatif ; nom PUBLIC servi par la passerelle pour le seul portail des clients (par exemple `portail.<domaine>`), sous le domaine déclaré, distinct de acces_admin.hote ; exige les rôles passerelle, plateforme et identite"
     },
     {
       "chemin": "donnees",
