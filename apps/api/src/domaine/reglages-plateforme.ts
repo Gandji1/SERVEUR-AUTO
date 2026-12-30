@@ -25,7 +25,7 @@ export type ValeurReglage = number | string | boolean;
 export interface DefinitionReglage {
   readonly cle: string;
   /** Famille affichée à l'écran. */
-  readonly groupe: 'debit' | 'consommation';
+  readonly groupe: 'debit' | 'consommation' | 'inscription';
   readonly type: 'entier' | 'enumeration';
   readonly min?: number;
   readonly max?: number;
@@ -90,6 +90,62 @@ export const DEFINITIONS: readonly DefinitionReglage[] = [
     defaut: 300,
     variable: 'SOUVERAIN_CONSOMMATION_INTERVALLE_S',
     effet: 'Période de la collecte de consommation (mémoire, processeur, stockage, trafic, ADM-09).',
+  },
+  // Portail des clients, inscription ouverte (D32, docs/exploitation/portail-clients.md). Valeurs PRUDENTES posées sans source
+  // du TDR : décisions du MOA à signer. Ce sont des plafonds de protection, jamais des prix (les prix sont les plans de FIN-01).
+  {
+    cle: 'inscription.par_adresse_heure',
+    groupe: 'inscription',
+    type: 'entier',
+    min: 0,
+    max: 1000,
+    unite: 'inscriptions par heure et par adresse',
+    defaut: 3,
+    effet:
+      'Organisations créées à la première connexion depuis une même adresse source, par heure ; 0 refuse toute inscription.',
+  },
+  {
+    cle: 'inscription.global_jour',
+    groupe: 'inscription',
+    type: 'entier',
+    min: 0,
+    max: 100_000,
+    unite: 'organisations par jour',
+    defaut: 50,
+    effet:
+      'Plafond de nouvelles organisations créées par inscription, par jour glissant, toutes adresses ; 0 ferme l’inscription.',
+  },
+  {
+    cle: 'inscription.quota_applications',
+    groupe: 'inscription',
+    type: 'entier',
+    min: 1,
+    max: 1000,
+    unite: 'applications',
+    defaut: 3,
+    effet:
+      'Quota minimal d’applications (sites) d’une organisation créée par inscription ; relevé par organisation par le super-administrateur.',
+  },
+  {
+    cle: 'inscription.quota_disque_octets',
+    groupe: 'inscription',
+    type: 'entier',
+    min: 1_048_576,
+    max: 1_099_511_627_776,
+    unite: 'octets',
+    defaut: 1_073_741_824,
+    effet: 'Quota minimal de stockage d’une organisation créée par inscription (1 Gio par défaut).',
+  },
+  {
+    cle: 'inscription.quota_deploiements_heure',
+    groupe: 'inscription',
+    type: 'entier',
+    min: 1,
+    max: 1000,
+    unite: 'déploiements par heure',
+    defaut: 6,
+    effet:
+      'Quota minimal de créations et de mises à jour d’application par heure d’une organisation créée par inscription.',
   },
 ];
 

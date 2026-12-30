@@ -528,16 +528,26 @@ export async function semerDemonstration(
 /** Client OIDC unique du panneau et audience de l'API (realm plateforme, infra/identite/realms/plateforme.json). */
 export const CLIENT_PANNEAU = 'souverain-panneau';
 export const AUDIENCE_API = 'souverain-api';
+/** Client OIDC unique du portail des clients (realm locataires, infra/identite/realms/locataires.json). */
+export const CLIENT_PORTAIL = 'souverain-portail';
 
 /**
  * E-31 et ADM-05 : vérification des jetons Keycloak et connexion du panneau, depuis l'environnement. Sans
  * émetteur, aucune route de plateforme n'est ouverte (le profil prod refuse alors de démarrer).
  */
-export function configurationIdentite(env: Env): Pick<ConfigApi, 'oidc' | 'connexion'> {
+export function configurationIdentite(env: Env): Pick<ConfigApi, 'oidc' | 'connexion' | 'connexionLocataires'> {
   const issuer = env['SOUVERAIN_OIDC_EMETTEUR'];
   if (issuer === undefined || issuer === '') return {};
   const acr = (env['SOUVERAIN_OIDC_ACR'] ?? '').split(',').filter((a) => a !== '');
   const cles = env['SOUVERAIN_OIDC_CLES'];
+  // D32 : realm « locataires » (portail des clients), seulement si son émetteur ET l'origine du portail sont déclarés ensemble.
+  const issuerClients = env['SOUVERAIN_OIDC_EMETTEUR_LOCATAIRES'] ?? '';
+  const originePortail = env['SOUVERAIN_PORTAIL_ORIGINE'] ?? '';
+  if ((issuerClients === '') !== (originePortail === ''))
+    throw new Error('SOUVERAIN_OIDC_EMETTEUR_LOCATAIRES et SOUVERAIN_PORTAIL_ORIGINE vont ensemble (ou aucune)');
+  if (originePortail !== '' && !/^https?:\/\/[^/\s]+$/.test(originePortail))
+    throw new Error('SOUVERAIN_PORTAIL_ORIGINE : origine sans chemin');
+  const clesClients = env['SOUVERAIN_OIDC_CLES_LOCATAIRES'];
   const oidc = new VerificateurOidc([
     {
       issuer,
@@ -547,13 +557,38 @@ export function configurationIdentite(env: Env): Pick<ConfigApi, 'oidc' | 'conne
       ...(acr.length > 0 ? { acr } : {}),
       ...(cles !== undefined && cles !== '' ? { jwks: cles } : {}),
     },
+    ...(issuerClients !== ''
+      ? [
+          {
+            issuer: issuerClients,
+            realm: 'locataires' as const,
+            audience: AUDIENCE_API,
+            clients: [CLIENT_PORTAIL],
+            ...(clesClients !== undefined && clesClients !== '' ? { jwks: clesClients } : {}),
+          },
+        ]
+      : []),
   ]);
+  const jetonClients = env['SOUVERAIN_OIDC_JETON_LOCATAIRES'];
+  const connexionLocataires =
+    issuerClients === ''
+      ? {}
+      : {
+          connexionLocataires: {
+            issuer: issuerClients,
+            client: CLIENT_PORTAIL,
+            redirection: `${originePortail}/api/v1/connexion/retour`,
+            origine: originePortail,
+            ...(jetonClients !== undefined && jetonClients !== '' ? { jetonUrl: jetonClients } : {}),
+          },
+        };
   const origine = env['SOUVERAIN_PANNEAU_ORIGINE'];
-  if (origine === undefined || origine === '') return { oidc };
+  if (origine === undefined || origine === '') return { oidc, ...connexionLocataires };
   if (!/^https?:\/\/[^/\s]+$/.test(origine)) throw new Error('SOUVERAIN_PANNEAU_ORIGINE : origine sans chemin');
   const jeton = env['SOUVERAIN_OIDC_JETON'];
   return {
     oidc,
+    ...connexionLocataires,
     connexion: {
       issuer,
       client: CLIENT_PANNEAU,

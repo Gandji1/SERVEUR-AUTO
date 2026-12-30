@@ -237,6 +237,9 @@ export function refusProdOidc(v: VerificateurOidc): string[] {
     if (!e.issuer.startsWith('https://') || (e.jwks !== undefined && !e.jwks.startsWith('https://')))
       r.push(`émetteur ${e.issuer} : https requis pour l’émetteur et ses clés`);
     if (e.clients === undefined || e.clients.length === 0) r.push(`émetteur ${e.issuer} : clients admis (azp) requis`);
+    // D32 : le realm « locataires » (portail des clients) a un second facteur FACULTATIF, donc aucun acr n'y est exigé ;
+    // ses sessions ne donnent jamais un droit de plateforme (jetons d'organisation, jamais de route de plateforme).
+    if (e.realm === 'locataires') continue;
     if (e.acr === undefined || e.acr.length === 0)
       r.push(`émetteur ${e.issuer} : niveau d’authentification (acr) requis`);
     // ADM-02 : un niveau atteint par le mot de passe seul (0, 1 ou « mot-de-passe ») n'ouvre jamais la plateforme.

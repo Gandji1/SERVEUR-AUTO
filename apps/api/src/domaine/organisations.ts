@@ -11,11 +11,18 @@ export interface Contexte {
 }
 
 /** ADM-13 : l'état, son événement (version 1) et l'audit sont écrits dans la transaction de l'appelant. */
-export async function creerOrganisation(c: Client, x: Contexte, identifiant: string, nom: string): Promise<string> {
+export async function creerOrganisation(
+  c: Client,
+  x: Contexte,
+  identifiant: string,
+  nom: string,
+  /** Quotas posés dès la création (contrat : schéma Organisation) ; absents : aucun quota propre (valeurs du moteur). */
+  quotas?: Readonly<Record<string, number>>,
+): Promise<string> {
   const r = await c
     .query<{ id: string; version: string }>(
-      'INSERT INTO organisations (identifiant, nom) VALUES ($1, $2) RETURNING id, version',
-      [identifiant, nom],
+      'INSERT INTO organisations (identifiant, nom, quotas) VALUES ($1, $2, $3::jsonb) RETURNING id, version',
+      [identifiant, nom, JSON.stringify(quotas ?? {})],
     )
     .catch((e: unknown) => {
       if ((e as { constraint?: string }).constraint === 'organisations_identifiant')
@@ -29,7 +36,7 @@ export async function creerOrganisation(c: Client, x: Contexte, identifiant: str
     agregatId: l.id,
     version: Number(l.version),
     type: 'organisation.creee',
-    donnees: { identifiant, nom },
+    donnees: { identifiant, nom, ...(quotas !== undefined ? { quotas } : {}) },
     correlation: x.correlation,
     organisationId: l.id,
   });
@@ -37,7 +44,7 @@ export async function creerOrganisation(c: Client, x: Contexte, identifiant: str
     auteur: x.auteur,
     action: 'organisation.creer',
     ressource: `organisation/${l.id}`,
-    apres: { identifiant, nom },
+    apres: { identifiant, nom, ...(quotas !== undefined ? { quotas } : {}) },
     ...(x.adresse ? { adresse: x.adresse } : {}),
   });
   return l.id;

@@ -28,6 +28,7 @@ tags:
   - name: infrastructure
   - name: audit
   - name: identite
+  - name: portail
   - name: changements
   - name: sorties
   - name: services
@@ -84,6 +85,30 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Organisation' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /organizations/{organisationId}/actions/renommer:
+    parameters: [{ $ref: '#/components/parameters/OrganisationId' }]
+    post:
+      tags: [organisations]
+      operationId: renommerOrganisation
+      description: D32 — le propriétaire change le nom de SON organisation (nom proposé à l'inscription) ; l'organisation d'un autre est introuvable (404). Audité.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RenommageOrganisation' }
+      responses:
+        '200':
+          description: Organisation renommée
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, nom]
+                properties:
+                  id: { $ref: '#/components/schemas/Uuid' }
+                  nom: { type: string }
         default: { $ref: '#/components/responses/Probleme' }
   /organizations/{organisationId}/actions/{action}:
     parameters:
@@ -2159,6 +2184,11 @@ paths:
       description: |
         ADM-05, E-31 — début de la connexion du panneau : redirection vers Keycloak (code + PKCE S256), état lié
         au navigateur par un témoin temporaire __Host-souverain-connexion (HttpOnly, Secure, SameSite=Lax, 5 min).
+        D32 — PORTAIL DES CLIENTS : sur l'hôte du portail (`portail.<domaine>`) ou avec `realm=locataires`, la connexion
+        passe par le realm « locataires » (client souverain-portail, inscription ouverte) ; le realm est enregistré avec
+        l'état, jamais fourni par le navigateur au retour.
+      parameters:
+        - { name: realm, in: query, required: false, schema: { enum: [locataires] } }
       responses:
         '302':
           description: Redirection vers le formulaire du fournisseur d'identité
@@ -2173,6 +2203,10 @@ paths:
         ADM-05 — retour de Keycloak : état à usage unique lié au témoin du navigateur, code échangé avec le
         vérificateur PKCE, jeton validé (E-31), compte provisionné exigé. Ouvre une session : témoin
         __Host-souverain-session (HttpOnly, Secure, SameSite=Strict, 12 h). Aucun jeton OIDC n'est rendu.
+        D32 — pour le realm « locataires » : première connexion = organisation créée en une transaction (propriétaire,
+        quotas minimaux, audit) puis témoin __Host-souverain-portail (mêmes attributs) ; si l'inscription est refusée
+        (limite par adresse SIGNUP_RATE_LIMITED, plafond du jour SIGNUP_CAPACITY_REACHED, compte ou organisation
+        suspendus), redirection vers le portail avec `?erreur=<code>`, sans session.
       parameters:
         - { name: code, in: query, required: true, schema: { type: string, maxLength: 2048 } }
         - { name: state, in: query, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' } }
@@ -2180,6 +2214,88 @@ paths:
         '302':
           description: Session ouverte, retour au panneau
           headers: { Location: { $ref: '#/components/headers/Location' } }
+        default: { $ref: '#/components/responses/Probleme' }
+  /moi:
+    get:
+      tags: [portail]
+      operationId: lireMoi
+      description: |
+        D32 — portail des clients : l'organisation de l'appelant (identifiant, nom, état, quotas minimaux) et ses portées.
+        `parSession` vaut vrai quand l'appelant est connecté par le témoin __Host-souverain-portail (jamais un droit de
+        plateforme) ; un jeton d'API reçoit la même réponse avec `parSession` faux. Écritures par témoin : en-tête Origin
+        égal à l'origine du portail (CSRF) et Idempotency-Key.
+      responses:
+        '200':
+          description: Organisation et portées
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [organisation, portees, parSession]
+                properties:
+                  organisation: { $ref: '#/components/schemas/Organisation' }
+                  portees: { type: array, items: { type: string } }
+                  parSession: { type: boolean }
+        default: { $ref: '#/components/responses/Probleme' }
+  /tarifs:
+    get:
+      tags: [portail]
+      operationId: lireTarifsEnVigueur
+      security: []
+      description: |
+        D32, FIN-01 — tarifs EN VIGUEUR par classe, publics et en lecture seule (le client les voit avant de s'inscrire) :
+        ceux que le super-administrateur publie dans le panneau, jamais un tarif par défaut. Une classe sans plan en
+        vigueur est dite telle, sans montant. Un tarif nul est un usage gratuit. Aucun coût interne, aucun plan d'une
+        autre organisation. Prix en unités de la devise de facturation, décimales exactes (chaîne).
+      responses:
+        '200':
+          description: Tarifs en vigueur
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [devise, classes]
+                properties:
+                  devise: { type: [string, 'null'] }
+                  classes:
+                    type: array
+                    items:
+                      type: object
+                      required: [classe, enVigueur]
+                      properties:
+                        classe: { type: string }
+                        enVigueur: { type: boolean }
+                        libelle: { type: string }
+                        effetLe: { $ref: '#/components/schemas/Horodatage' }
+                        gratuit: { type: boolean }
+                        lignes:
+                          type: array
+                          items:
+                            type: object
+                            required: [ressource, unite, prix]
+                            properties:
+                              ressource: { type: string }
+                              unite: { type: string }
+                              prix: { type: string }
+        default: { $ref: '#/components/responses/Probleme' }
+  /portail/deconnexion:
+    post:
+      tags: [portail]
+      operationId: deconnecterPortail
+      description: |
+        D32 — révoque définitivement la session du portail, efface le témoin et rend l'adresse de fin de session du
+        fournisseur d'identité (`finSession`).
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      responses:
+        '200':
+          description: Session fermée
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [finSession]
+                properties:
+                  finSession: { type: string, format: uri }
         default: { $ref: '#/components/responses/Probleme' }
   /sessions:
     get:
@@ -3692,6 +3808,12 @@ components:
       properties:
         nom: { type: string, minLength: 2, maxLength: 200 }
         identifiant: { $ref: '#/components/schemas/Etiquette' }
+    RenommageOrganisation:
+      type: object
+      additionalProperties: false
+      required: [nom]
+      properties:
+        nom: { type: string, minLength: 2, maxLength: 200 }
     Organisation:
       type: object
       required: [id, nom, identifiant, etat, creeLe]
@@ -3708,6 +3830,7 @@ components:
             disqueOctets: { type: integer, minimum: 0 }
             applications: { type: integer, minimum: 0 }
             domaines: { type: integer, minimum: 0 }
+            deploiementsHeure: { type: integer, minimum: 0 }
         creeLe: { $ref: '#/components/schemas/Horodatage' }
     EtatNom:
       enum:

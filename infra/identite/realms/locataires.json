@@ -1,0 +1,224 @@
+{
+  "realm": "locataires",
+  "enabled": true,
+  "sslRequired": "all",
+  "_commentaire": "D32 (décision de l'utilisateur, à signer ; E-31, E-32, ADM-04) : realm des CLIENTS du portail (ceux qui déploient des sites), INSCRIPTION OUVERTE SANS VALIDATION. Auto-inscription activée ; mot de passe long (Argon2id, 12 caractères au moins) ; second facteur FACULTATIF (exigé dès qu'un facteur est configuré) ; vérification du courriel ABSENTE (le pont courriel n'est pas signé, E-36) : un compte peut donc porter un courriel non vérifié, risque documenté dans docs/exploitation/portail-clients.md §5 ; ni récupération par lien ni envoi de courriel tant que le pont n'est pas signé. Aucune portée d'administration : le seul client est souverain-portail (code + PKCE S256, adresse de retour exacte). Les limites d'inscription par adresse et par jour, les quotas minimaux et la suspension sont ceux de l'API (réglages inscription.*). Aucun secret dans ce fichier. Non vérifié contre un Keycloak de production.",
+  "registrationAllowed": true,
+  "registrationEmailAsUsername": false,
+  "verifyEmail": false,
+  "resetPasswordAllowed": false,
+  "rememberMe": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "editUsernameAllowed": false,
+  "bruteForceProtected": false,
+  "accessTokenLifespan": 300,
+  "accessCodeLifespan": 60,
+  "accessCodeLifespanLogin": 1800,
+  "accessCodeLifespanUserAction": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 43200,
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 0,
+  "passwordPolicy": "hashAlgorithm(argon2) and length(12) and maxLength(128) and notUsername and notEmail and passwordHistory(5)",
+  "otpPolicyType": "totp",
+  "otpPolicyAlgorithm": "HmacSHA1",
+  "otpPolicyDigits": 6,
+  "otpPolicyPeriod": 30,
+  "webAuthnPolicyUserVerificationRequirement": "preferred",
+  "browserFlow": "souverain-locataires-navigateur",
+  "directGrantFlow": "souverain-refus-direct",
+  "registrationFlow": "registration",
+  "requiredActions": [
+    {
+      "alias": "CONFIGURE_TOTP",
+      "name": "Configure OTP",
+      "providerId": "CONFIGURE_TOTP",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 10
+    },
+    {
+      "alias": "webauthn-register",
+      "name": "Webauthn Register",
+      "providerId": "webauthn-register",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 20
+    },
+    {
+      "alias": "CONFIGURE_RECOVERY_AUTHN_CODES",
+      "name": "Recovery Authentication Codes",
+      "providerId": "CONFIGURE_RECOVERY_AUTHN_CODES",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 30
+    },
+    {
+      "alias": "VERIFY_EMAIL",
+      "name": "Verify Email",
+      "providerId": "VERIFY_EMAIL",
+      "enabled": false,
+      "defaultAction": false,
+      "priority": 40
+    },
+    {
+      "alias": "delete_account",
+      "name": "Delete Account",
+      "providerId": "delete_account",
+      "enabled": false,
+      "defaultAction": false,
+      "priority": 50
+    }
+  ],
+  "authenticationFlows": [
+    {
+      "alias": "souverain-locataires-navigateur",
+      "description": "D32, E-32 : identifiant et mot de passe temporisés (limitation de débit et verrouillage progressif par couple identifiant et adresse) ; second facteur facultatif, exigé dès qu'un facteur est configuré",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "souverain-formulaire-temporise",
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        },
+        {
+          "flowAlias": "souverain-locataires-second-facteur",
+          "requirement": "CONDITIONAL",
+          "priority": 20,
+          "authenticatorFlow": true,
+          "userSetupAllowed": false
+        }
+      ]
+    },
+    {
+      "alias": "souverain-locataires-second-facteur",
+      "description": "Second facteur FACULTATIF : exigé si le compte a configuré une clé, un code ou des codes de secours (flux à plat : un sous-flux imbriqué fait échouer la connexion)",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "conditional-user-configured",
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "webauthn-authenticator",
+          "requirement": "ALTERNATIVE",
+          "priority": 20,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "auth-otp-form",
+          "requirement": "ALTERNATIVE",
+          "priority": 30,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "auth-recovery-authn-code-form",
+          "requirement": "ALTERNATIVE",
+          "priority": 40,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        }
+      ]
+    },
+    {
+      "alias": "souverain-refus-direct",
+      "description": "Aucun mot de passe direct (grant password) sur le realm, quel que soit le client",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "deny-access-authenticator",
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        }
+      ]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "souverain-portail",
+      "description": "D32 : portail des clients (déployer ses sites) : client public, code + PKCE S256, adresse de retour exacte (celle que l'API envoie), aucune portée d'administration",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "authorizationServicesEnabled": false,
+      "bearerOnly": false,
+      "consentRequired": false,
+      "fullScopeAllowed": false,
+      "redirectUris": ["https://portail.${DOMAINE_PLATEFORME}/api/v1/connexion/retour"],
+      "webOrigins": [],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "https://portail.${DOMAINE_PLATEFORME}/",
+        "oauth2.device.authorization.grant.enabled": "false",
+        "access.token.lifespan": "300"
+      },
+      "defaultClientScopes": ["basic"],
+      "optionalClientScopes": [],
+      "protocolMappers": [
+        {
+          "name": "audience-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "souverain-api",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "account",
+      "enabled": false
+    },
+    {
+      "clientId": "account-console",
+      "enabled": false
+    },
+    {
+      "clientId": "security-admin-console",
+      "enabled": false
+    },
+    {
+      "clientId": "admin-cli",
+      "enabled": false
+    },
+    {
+      "clientId": "broker",
+      "enabled": false
+    }
+  ],
+  "eventsEnabled": true,
+  "eventsExpiration": 2592000,
+  "enabledEventTypes": [
+    "LOGIN",
+    "LOGIN_ERROR",
+    "LOGOUT",
+    "REGISTER",
+    "REGISTER_ERROR",
+    "CODE_TO_TOKEN_ERROR",
+    "UPDATE_CREDENTIAL",
+    "REMOVE_CREDENTIAL",
+    "DELETE_ACCOUNT"
+  ],
+  "adminEventsEnabled": true,
+  "adminEventsDetailsEnabled": false
+}

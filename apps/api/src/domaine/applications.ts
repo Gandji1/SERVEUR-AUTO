@@ -53,6 +53,7 @@ import {
 } from './source-deploiement.js';
 import { creerTache, type Executant } from './taches.js';
 import { activerPaire, ouvrirPaire, paireActive } from './paire-code-base.js';
+import { exigerQuotasOrganisation } from './quotas-organisation.js';
 
 /**
  * T2-11 — moteur de déploiement (APP-01, APP-02, APP-03, APP-05, APP-06). Tranche verticale : création,
@@ -280,6 +281,8 @@ export async function demanderCreation(
   ]);
   if (org.rows[0]?.etat !== 'ACTIVE')
     throw new ErreurMetier('ORGANIZATION_SUSPENDED', 403, 'ADM-08 : organisation suspendue ou inconnue');
+  // Plafonds de protection de l'organisation (inscription ouverte) : nombre d'applications, déploiements par heure.
+  await exigerQuotasOrganisation(c, organisationId, 'creation');
   // APP-03 : le manifeste d'une organisation est celui de CETTE organisation, et ses images sont dans SON dépôt.
   const proprietaire = await identifiantOrganisation(c, organisationId);
   if (man.metadata.organization !== proprietaire)
@@ -390,6 +393,7 @@ export async function demanderMiseAJour(
 ): Promise<{ tacheId: string }> {
   const app = await lireAppVerrouillee(c, applicationId);
   await exigerOrganisationActive(c, app.organisation_id);
+  await exigerQuotasOrganisation(c, app.organisation_id, 'deploiement');
   const source = analyserSource(await resoudreSourceGit(c, m, app.organisation_id, d.source), m.registreInterne);
   const statique = app.classe === 'statique';
   if (source.type !== (statique ? 'archive' : 'image'))

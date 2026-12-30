@@ -78,7 +78,7 @@ import { compteActif } from '../domaine/compte-plateforme.js';
 import { capacitesMontantes, enregistrerMesures } from '../domaine/mesures-montantes.js';
 import { activer, sessionSecours } from '../domaine/secours.js';
 import {
-  consommerRetour,
+  consommerRetourDeRealm,
   debuterConnexion,
   effacerTemoin,
   lireTemoin,
@@ -87,6 +87,7 @@ import {
   revoquerSession,
   sessionEncoreValide,
   TEMOIN_CONNEXION,
+  TEMOIN_LOCATAIRE,
   TEMOIN_SESSION,
   temoinConnexion,
   temoinSession,
@@ -123,6 +124,8 @@ import { creerControleurDepotsSources, type ConfigDepotsSources } from './depots
 import { creerControleurReglages } from './reglages-plateforme-routes.js';
 import { serviceReglages } from '../domaine/reglages-plateforme.js';
 import { creerControleurSitesStatiques } from './sites-statiques.js';
+import { creerControleurPortail } from './portail-clients.js';
+import { inscrireOuRetrouver, principalDeSessionLocataire } from '../domaine/inscription-locataires.js';
 import { creerControleurAcces } from './acces.js';
 import { creerControleurHorsConnexion } from './hors-connexion.js';
 import { creerControleurChoixHorsConnexion } from './hors-connexion-choix.js';
@@ -156,6 +159,11 @@ export interface ConfigApi {
   readonly oidc?: VerificateurOidc;
   /** ADM-05 : connexion du panneau (code + PKCE) et sessions par témoin ; absent : aucune session. */
   readonly connexion?: ConfigConnexion;
+  /**
+   * D32 : connexion du PORTAIL DES CLIENTS (realm « locataires », inscription ouverte, docs/exploitation/portail-clients.md).
+   * Absent : aucun portail, aucune session de client. L'émetteur doit figurer parmi ceux de `oidc` avec le realm « locataires ».
+   */
+  readonly connexionLocataires?: ConfigConnexion;
   readonly crochets: ConfigCrochets;
   /** Origines web admises pour le flux temps réel (CSWSH) ; aucune par défaut. */
   readonly originesTempsReel?: readonly string[];
@@ -222,6 +230,13 @@ export function controlerConfig(c: ConfigApi): void {
       refus.push('connexion du panneau : https requis (témoins Secure, ADM-05)');
     if (c.oidc?.emetteurs.some((e) => e.issuer === x.issuer && e.realm === 'plateforme') !== true)
       refus.push('connexion du panneau : l’émetteur doit être celui du realm plateforme vérifié');
+  }
+  if (c.connexionLocataires !== undefined) {
+    const x = c.connexionLocataires;
+    if (![x.issuer, x.redirection, x.origine, x.jetonUrl ?? 'https://'].every((u) => u.startsWith('https://')))
+      refus.push('connexion du portail des clients : https requis (témoins Secure)');
+    if (c.oidc?.emetteurs.some((e) => e.issuer === x.issuer && e.realm === 'locataires') !== true)
+      refus.push('connexion du portail des clients : l’émetteur doit être celui du realm locataires vérifié');
   }
   if (c.crochets.politique.exceptionsPourEssai.length > 0) refus.push('exceptions de sortie réservées aux essais');
   if (c.crochets.politique.proxy === undefined) refus.push('proxy de sortie requis (SVC-11, E-14)');
@@ -352,6 +367,13 @@ class Garde implements CanActivate {
       return this.plateforme(req, rep, action, ctx.getHandler());
     if (portee === undefined) throw new ErreurMetier('FORBIDDEN', 403, 'route sans portée déclarée');
     const brut = jeton(req.headers.authorization);
+    // D32 : sans en-tête Authorization, la session d'un client du portail (témoin distinct de celui du panneau) vaut un jeton
+    // d'organisation. Elle ne sert JAMAIS une route de plateforme (branche ci-dessus : témoin du panneau seulement).
+    if (brut === undefined && this.config.connexionLocataires !== undefined) {
+      const temoinClient = lireTemoin(req.headers.cookie, TEMOIN_LOCATAIRE);
+      if (temoinClient !== undefined)
+        return this.parSessionLocataire(req, rep, portee, temoinClient, this.config.connexionLocataires);
+    }
     // Sans jeton bien formé, l'appelant est limité AVANT toute requête à la base (S4-4).
     if (brut === undefined || !formeValide(brut)) {
       await this.limiter(rep, `ip:${cleAdresse(req.ip)}`, POLITIQUES.anonyme);
@@ -518,6 +540,45 @@ class Garde implements CanActivate {
       },
     };
     if (!lecture) exigerCle(req);
+    return true;
+  }
+
+  /**
+   * D32 : session d'un client du portail. Écriture admise seulement depuis l'origine du portail (CSRF, en plus de SameSite=Strict) ;
+   * le principal est celui d'un propriétaire de SON organisation (portées du rôle actuel, jamais `jetons:gerer`) ; organisation
+   * suspendue : 403 (ADM-08). Mêmes seaux de débit que pour un jeton (par session et par organisation).
+   */
+  private async parSessionLocataire(
+    req: Requete,
+    rep: FastifyReply,
+    portee: Portee,
+    temoin: string,
+    connexion: ConfigConnexion,
+  ): Promise<boolean> {
+    const lecture = req.method === 'GET' || req.method === 'HEAD';
+    if (!lecture && req.headers.origin !== connexion.origine)
+      throw new ErreurMetier('CSRF_REFUSED', 403, 'origine de la requête refusée');
+    await this.limiter(rep, `ip:${cleAdresse(req.ip)}`, POLITIQUES.preAuthentification, false);
+    const maintenant = maintenantSur(this.config, 'validation d’une session du portail');
+    let principal: PrincipalJeton;
+    try {
+      principal = await principalDeSessionLocataire(this.config.pool, temoin, maintenant);
+    } catch (e) {
+      if (e instanceof ErreurMetier && e.code === 'SESSION_EXPIRED')
+        void rep.header('set-cookie', effacerTemoin(TEMOIN_LOCATAIRE));
+      await this.limiter(rep, `ip:${cleAdresse(req.ip)}`, POLITIQUES.anonyme);
+      throw e;
+    }
+    await this.limiter(rep, `jeton:${principal.id}`, lecture ? POLITIQUES.lecture : POLITIQUES.ecriture);
+    await this.limiter(
+      rep,
+      `organisation:${principal.organisationId}`,
+      lecture ? POLITIQUES.organisationLecture : POLITIQUES.organisationEcriture,
+      false,
+    );
+    exigerPortee(principal, portee);
+    req.souverain = { correlation: req.souverain?.correlation ?? '', principal };
+    if (!lecture && req.method !== 'OPTIONS') exigerCle(req);
     return true;
   }
 
@@ -1519,10 +1580,30 @@ class ControleurConnexion {
     return this.config.connexion;
   }
 
+  /**
+   * Connexion du portail des clients (D32) quand la requête arrive sur l'hôte du portail, ou quand `?realm=locataires`
+   * la demande ; sinon connexion du panneau (comportement d'avant). Le realm est enregistré avec l'état (usage unique).
+   */
+  private realmDemande(req: Requete, q: Record<string, unknown>): 'plateforme' | 'locataires' {
+    const l = this.config.connexionLocataires;
+    if (l === undefined) {
+      if (q['realm'] === 'locataires') throw new ErreurMetier('NOT_FOUND', 404, 'portail des clients inactif');
+      return 'plateforme';
+    }
+    const hote = (req.headers.host ?? '').toLowerCase();
+    return q['realm'] === 'locataires' || hote === new URL(l.origine).host.toLowerCase() ? 'locataires' : 'plateforme';
+  }
+
   @Get('connexion')
   @Publique(POLITIQUES.anonyme)
-  async debuter(@Res({ passthrough: true }) rep: FastifyReply): Promise<void> {
-    const d = await debuterConnexion(this.config.pool, this.connexion());
+  async debuter(
+    @Req() req: Requete,
+    @Res({ passthrough: true }) rep: FastifyReply,
+    @Query() q: Record<string, unknown>,
+  ): Promise<void> {
+    const realm = this.realmDemande(req, q);
+    const c = realm === 'locataires' ? (this.config.connexionLocataires as ConfigConnexion) : this.connexion();
+    const d = await debuterConnexion(this.config.pool, c, realm);
     void rep.code(302).header('location', d.adresse).header('set-cookie', temoinConnexion(d.temoin));
     void rep.header('cache-control', 'no-store');
   }
@@ -1534,32 +1615,99 @@ class ControleurConnexion {
     @Res({ passthrough: true }) rep: FastifyReply,
     @Query() q: Record<string, unknown>,
   ): Promise<void> {
-    const c = this.connexion();
+    if (this.config.connexion === undefined && this.config.connexionLocataires === undefined) this.connexion();
     const oidc = this.config.oidc;
     if (oidc === undefined) throw new ErreurMetier('UNAUTHENTICATED', 401, 'aucun fournisseur d’identité configuré');
     // AUT-15 : avant de consommer le code (à usage unique), l'horloge doit être fiable ; la session s'ouvre à cet instant.
     const maintenant = maintenantSur(this.config, 'ouverture d’une session du panneau');
     const texte = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
-    const jetonAcces = await consommerRetour(
+    const {
+      jeton: jetonAcces,
+      realm,
+      config: c,
+    } = await consommerRetourDeRealm(
       this.config.pool,
-      c,
+      (r) => (r === 'plateforme' ? this.config.connexion : this.config.connexionLocataires),
       texte(q['code']),
       texte(q['state']),
       lireTemoin(req.headers.cookie, TEMOIN_CONNEXION),
     );
     // Le jeton reçu est validé comme tout jeton Bearer (E-31 : signature, client, acr, audience, durée).
     const j = await oidc.verifier(jetonAcces);
+    const agent = req.headers['user-agent'];
+    if (realm === 'locataires') {
+      if (j.realm !== 'locataires' || oidc.emetteurs.find((e) => e.issuer === c.issuer)?.realm !== 'locataires')
+        throw new ErreurMetier('FORBIDDEN', 403, 'réservé aux comptes des clients');
+      await this.ouvrirSessionClient(req, rep, c, j.sujet, agent, maintenant);
+      return;
+    }
     if (j.realm !== 'plateforme' || oidc.emetteurs.find((e) => e.issuer === c.issuer)?.realm !== 'plateforme')
       throw new ErreurMetier('FORBIDDEN', 403, 'réservé aux comptes de la plateforme');
     const l = await compteActif(this.config.pool, j.sujet);
     if (!l) throw new ErreurMetier('ACCOUNT_NOT_PROVISIONED', 403, 'compte de la plateforme inconnu ou suspendu');
-    const agent = req.headers['user-agent'];
     const temoin = await ouvrirSession(this.config.pool, l.id, j.sujet, req.ip, agent, maintenant);
     void rep
       .code(302)
       .header('location', `${c.origine}/`)
       .header('cache-control', 'no-store')
       .header('set-cookie', [temoinSession(temoin), effacerTemoin(TEMOIN_CONNEXION)]);
+  }
+
+  /**
+   * D32 : première connexion d'un client = compte, organisation, propriétaire, quotas minimaux (une transaction idempotente) ;
+   * connexions suivantes = la même organisation, rien n'est recréé. Un refus d'abus ou une suspension renvoie le navigateur au
+   * portail avec un code d'erreur du catalogue (aucune session n'est ouverte).
+   */
+  private async ouvrirSessionClient(
+    req: Requete,
+    rep: FastifyReply,
+    c: ConfigConnexion,
+    sujet: string,
+    agent: string | undefined,
+    maintenant: Date,
+  ): Promise<void> {
+    const refuser = (code: string): void => {
+      void rep
+        .code(302)
+        .header('location', `${c.origine}/?erreur=${code}`)
+        .header('cache-control', 'no-store')
+        .header('set-cookie', effacerTemoin(TEMOIN_CONNEXION));
+    };
+    let r;
+    try {
+      r = await inscrireOuRetrouver(this.config.pool, serviceReglages(this.config.pool), {
+        sujet,
+        adresse: req.ip,
+        correlation: req.souverain?.correlation ?? correlationDe(req.headers),
+      });
+    } catch (e) {
+      if (
+        e instanceof ErreurMetier &&
+        ['SIGNUP_RATE_LIMITED', 'SIGNUP_CAPACITY_REACHED', 'ACCOUNT_SUSPENDED'].includes(e.code)
+      ) {
+        refuser(e.code);
+        return;
+      }
+      throw e;
+    }
+    if (r.etatOrganisation !== 'ACTIVE') {
+      refuser('ORGANIZATION_SUSPENDED');
+      return;
+    }
+    const temoin = await ouvrirSession(
+      this.config.pool,
+      r.utilisateurId,
+      sujet,
+      req.ip,
+      agent,
+      maintenant,
+      'locataires',
+    );
+    void rep
+      .code(302)
+      .header('location', `${c.origine}/`)
+      .header('cache-control', 'no-store')
+      .header('set-cookie', [temoinSession(temoin, 'locataires'), effacerTemoin(TEMOIN_CONNEXION)]);
   }
 
   @Get('sessions')
@@ -2470,6 +2618,18 @@ const ControleurReglages = creerControleurReglages({
   idempotentPlateforme,
 });
 
+/** D32, FIN-01 : portail des clients (portail-clients.ts) : /moi, renommer, tarifs publics, déconnexion. */
+const ControleurPortail = creerControleurPortail({
+  CONFIG,
+  Exige,
+  Publique,
+  anonyme: POLITIQUES.anonyme,
+  contexteDe,
+  memeOrganisation,
+  idempotent,
+  envoyer,
+});
+
 /** APP-03 : dépôt de l'archive d'un site statique (fichier à part : sites-statiques.ts). */
 const ControleurSitesStatiques = creerControleurSitesStatiques({
   CONFIG,
@@ -2596,6 +2756,7 @@ const CONTROLEURS = [
   ControleurApplications,
   ControleurMedias,
   ControleurSitesStatiques,
+  ControleurPortail,
   ControleurDepotsSources,
   creerControleurAcces({ CONFIG }),
   creerControleurServicesTransverses({ CONFIG }),

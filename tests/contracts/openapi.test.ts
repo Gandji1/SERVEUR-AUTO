@@ -71,6 +71,8 @@ describe('API-01 — contrat OpenAPI 3.1 écrit avant le code', () => {
       'consulterInstalleursAcces',
       'telechargerInstalleurAcces',
       'lireManifesteAcces',
+      // D32 : tarifs en vigueur, lisibles avant l'inscription (lecture seule, aucun coût interne).
+      'lireTarifsEnVigueur',
     ];
     const agent = ['signalerNoeud', 'adhesionNoeud'];
     // Postes d'amélioration (IA sous contrôle) : jeton « pst_ » à portée réduite, jamais une identité humaine.
