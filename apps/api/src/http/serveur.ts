@@ -196,6 +196,11 @@ export interface ConfigApi {
   readonly medias?: ConfigMedias;
   /** T3-03 : service de sauvegarde (BAK-01, BAK-02, BAK-04) ; absent : routes de sauvegarde en 503, rien n'est simulé. */
   readonly sauvegardes?: MoteurSauvegardes;
+  /**
+   * T4-03 : dossier des installateurs légers de l'accès sans installation (`SOUVERAIN_INSTALLEURS_DIR`), avec
+   * `installeurs.json` ; absent, aucun installateur n'est proposé (`disponible: false`).
+   */
+  readonly installeursDir?: string;
   /** E-14 §2 : plages publiques du MOA (CIDR) où un A/AAAA de locataire peut pointer ; absentes, tout A/AAAA est refusé. */
   readonly plagesPubliquesMoa?: readonly string[];
 }

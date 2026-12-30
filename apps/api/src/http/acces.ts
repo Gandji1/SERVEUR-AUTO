@@ -7,6 +7,9 @@
  *   GET  /acces/ouvrir/{nom}          page d'amorçage d'un site : ouverture immédiate en N0 (CLI-18, CLI-25, E-02) ;
  *                                     message exact de CLI-01 seulement au blocage ; aucune redirection ouverte (CLI-05)
  *   GET  /acces/n2/{nom}              procédure N2 (CLI-29) : le « Oui » vaut consentement à toute la procédure
+ *   GET  /acces/installeurs           installateurs légers proposés (taille, SHA-256 recalculée, système recommandé)
+ *   GET  /acces/installeurs/{fichier} un installateur (ou un paquet) de l'inventaire, contrôlé à la lecture ; rien d'autre
+ *   GET  /acces/manifest.webmanifest, /acces/icone.svg   application web (PWA) de la page d'accès (ADR-21)
  *   GET  /acces/proposition/{nom}     proposition d'un niveau supérieur, à afficher APRÈS l'ouverture (CLI-25)
  *   GET  /acces/amorcage.json[.sig|.sha256]   fichier d'amorçage de repli, signature, empreinte (CLI-03)
  *   GET  /acces/portail               portail du réseau local (CLI-03)
@@ -38,8 +41,23 @@ import {
   metriquesAmorcage,
   type ConfigurationChargee,
 } from '../domaine/acces.js';
-import { fragmentProposition, pageOuverture, pagePortail } from '../domaine/acces-pages.js';
+import {
+  fragmentProposition,
+  ICONE_SVG,
+  manifesteApplicationWeb,
+  pageOuverture,
+  pagePortail,
+  pageProcedureN2,
+} from '../domaine/acces-pages.js';
 import { ErreurMetier } from '../domaine/erreurs.js';
+import {
+  detecterSysteme,
+  fichierAServir,
+  installeursProposables,
+  presenter,
+  SYSTEMES,
+  type Proposition,
+} from '../domaine/installeurs-acces.js';
 import { transaction } from '../donnees/base.js';
 import type { Politique } from './debit.js';
 import { correlationDe } from './problemes.js';
@@ -55,6 +73,7 @@ export const POLITIQUE_CONFIGURATION: Politique = { nom: 'acces-configuration', 
 const PUBLIQUE = 'souverain:publique';
 const Publique = (p: Politique): MethodDecorator => SetMetadata(PUBLIQUE, p);
 
+const enTete = (v: string | string[] | undefined): string | undefined => (Array.isArray(v) ? v[0] : v);
 const ERREURS_NOM = { NOM_INCONNU: 404, NON_CONFIGURE: 503, N0_INDISPONIBLE: 503 } as const;
 
 export function creerControleurAcces(o: { readonly CONFIG: symbol }): new (config: ConfigApi) => object {
@@ -85,6 +104,20 @@ export function creerControleurAcces(o: { readonly CONFIG: symbol }): new (confi
         .header('referrer-policy', 'no-referrer')
         .header('cache-control', 'no-store');
       return html;
+    }
+
+    /** Installateurs contrôlés à cet instant ; une inscription refusée (somme, taille, inventaire) est journalisée, jamais proposée. */
+    private async installeurs(): Promise<Proposition> {
+      const p = await installeursProposables(this.config.installeursDir);
+      if (p.invalide !== undefined)
+        this.config.journal?.('alerte', 'installeurs.json invalide : aucun installateur proposé', {
+          raison: p.invalide,
+        });
+      if (p.refuses.length > 0)
+        this.config.journal?.('alerte', 'installateur refusé au contrôle de la somme : non proposé', {
+          fichiers: p.refuses,
+        });
+      return p;
     }
 
     private async decision(brut: string): ReturnType<typeof decisionOuverture> {
@@ -125,29 +158,112 @@ export function creerControleurAcces(o: { readonly CONFIG: symbol }): new (confi
         cibles: r.cibles,
         bloque: decision.afficherMessage,
         autresHotes: r.hotesAmorcage,
-        installeursDisponibles: false,
+        installeursDisponibles: (await this.installeurs()).installateurs.length > 0,
       });
       return this.page(rep, p.html, p.csp);
     }
 
     @Get('n2/:nom')
     @Publique(POLITIQUE_ACCES)
-    async procedureN2(@Param('nom') brut: string): Promise<unknown> {
+    async procedureN2(
+      @Param('nom') brut: string,
+      @Query('systeme') systeme: string | undefined,
+      @Req() req: Requete,
+      @Res({ passthrough: true }) rep: FastifyReply,
+    ): Promise<unknown> {
       const r = await this.decision(brut);
       if ('refus' in r) this.refuser(r);
+      const proposables = (await this.installeurs()).installateurs;
+      const detecte = detecterSysteme(enTete(req.headers['user-agent']));
+      const vue = presenter(proposables, detecte);
+      void rep.header('vary', 'Accept, User-Agent');
+      if ((enTete(req.headers['accept']) ?? '').includes('text/html')) {
+        let choisi;
+        if (systeme !== undefined) {
+          // « Oui » : l'installateur du système choisi, parmi la liste contrôlée seulement (jamais un nom libre).
+          choisi = vue.entrees.find((e) => e.systeme === systeme && e.fichier !== null);
+          if (choisi === undefined || !(SYSTEMES as readonly string[]).includes(systeme))
+            throw new ErreurMetier('INSTALLER_NOT_AVAILABLE', 404, 'aucun installateur disponible pour ce système');
+        }
+        const p = pageProcedureN2({
+          nom: r.nom.nom,
+          entrees: vue.entrees,
+          recommande: vue.recommande,
+          cibles: r.cibles,
+          ...(choisi !== undefined ? { choisi } : {}),
+        });
+        return this.page(rep, p.html, p.csp);
+      }
       return {
         niveau: 'N2',
         nom: r.nom.nom,
         // CLI-29 : un seul « Oui » pour toute la procédure ; chaque étape est annulable ; seules les confirmations du système paraissent.
         consentement: { porte: 'procedure_n2', etapes: PROCEDURE_N2, annulable: true },
         ceQueCelaInstalle: RUBRIQUES_CE_QUE_CELA_INSTALLE,
-        // Aucun installeur n'est déclaré tant que l'agent (T4-03) et les applications (T4-05) ne sont pas livrés.
-        installeurs: [],
-        disponible: false,
+        // Installateurs légers contrôlés (SOUVERAIN_INSTALLEURS_DIR) ; la liste complète reste, le système recommandé n'est qu'une indication.
+        installeurs: proposables.length === 0 ? [] : vue.entrees,
+        systemeRecommande: proposables.length === 0 ? null : vue.recommande,
+        disponible: proposables.length > 0,
         // INV-09 : l'accès sans installation reste ouvert.
         repli: r.cibles.map((c) => c.cible),
         amorcage: { fichier: '/amorcage.json', signature: '/amorcage.json.sig', empreinte: '/amorcage.json.sha256' },
       };
+    }
+
+    @Get('installeurs')
+    @Publique(POLITIQUE_ACCES)
+    async listerInstalleurs(@Req() req: Requete, @Res({ passthrough: true }) rep: FastifyReply): Promise<unknown> {
+      const proposables = (await this.installeurs()).installateurs;
+      const vue = presenter(proposables, detecterSysteme(enTete(req.headers['user-agent'])));
+      void rep.header('vary', 'User-Agent').header('cache-control', 'no-store');
+      return {
+        disponible: proposables.length > 0,
+        installeurs: proposables.length === 0 ? [] : vue.entrees,
+        systemeRecommande: proposables.length === 0 ? null : vue.recommande,
+      };
+    }
+
+    @Get('installeurs/:fichier')
+    @Publique(POLITIQUE_ACCES)
+    async installeur(@Param('fichier') nom: string, @Res({ passthrough: true }) rep: FastifyReply): Promise<Buffer> {
+      // Les octets servis sont ceux qui viennent d'être contrôlés (taille et SHA-256) ; hors inventaire ou altéré : 404 net.
+      const f = await fichierAServir(this.config.installeursDir, nom);
+      if (f === null) {
+        this.config.journal?.('alerte', 'installateur demandé introuvable ou refusé au contrôle', {
+          fichier: nom.slice(0, 120),
+        });
+        throw new ErreurMetier('INSTALLER_NOT_AVAILABLE', 404, 'installateur introuvable');
+      }
+      void rep
+        .header('content-type', 'application/octet-stream')
+        .header('content-disposition', `attachment; filename="${f.fichier}"`)
+        .header('x-content-type-options', 'nosniff')
+        .header('cache-control', 'no-cache')
+        .header('etag', `"${f.sha256}"`)
+        .header('content-length', String(f.octets.length));
+      return f.octets;
+    }
+
+    /** ADR-21 : manifeste de l'application web de la page d'accès (installable, sans service worker ni cache). */
+    @Get('manifest.webmanifest')
+    @Publique(POLITIQUE_ACCES)
+    async manifeste(@Res({ passthrough: true }) rep: FastifyReply): Promise<string> {
+      void rep
+        .header('content-type', 'application/manifest+json; charset=utf-8')
+        .header('cache-control', 'public, max-age=3600')
+        .header('x-content-type-options', 'nosniff');
+      return manifesteApplicationWeb();
+    }
+
+    @Get('icone.svg')
+    @Publique(POLITIQUE_ACCES)
+    async icone(@Res({ passthrough: true }) rep: FastifyReply): Promise<string> {
+      void rep
+        .header('content-type', 'image/svg+xml; charset=utf-8')
+        .header('cache-control', 'public, max-age=3600')
+        .header('content-security-policy', "default-src 'none'; style-src 'none'")
+        .header('x-content-type-options', 'nosniff');
+      return ICONE_SVG;
     }
 
     @Get('proposition/:nom')

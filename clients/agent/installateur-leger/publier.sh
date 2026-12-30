@@ -3,27 +3,30 @@
 # et écrit l'installateur léger correspondant (quelques Kio), avec l'adresse, la somme SHA-256 et la taille du paquet
 # INCRUSTÉES. Aucune clé, aucun secret : seules des valeurs publiques entrent dans l'installateur.
 #
-#   publier.sh <paquet> <url> [--sortie DOSSIER] [--essai-http]
+#   publier.sh <paquet> <url> [--sortie DOSSIER] [--essai-http] [--avec-paquet]
 #
 #   <paquet>  souverain-agent_X.Y.Z_amd64.deb | souverain-agent-X.Y.Z-1.x86_64.rpm | souverain-agent-X.Y.Z.msi
 #             | souverain-agent-X.Y.Z-darwin-(amd64|arm64).pkg   (les paquets N3 d'un parc administré sont refusés : CLI-26)
 #   <url>     https://<hôte>[:port]/<chemin>/<nom du paquet> : l'adresse de la PLATEFORME du MOA ; jamais d'identifiants dans
 #             l'adresse, jamais d'adresse « http » (sauf --essai-http, pour un essai en laboratoire).
 #   --sortie  dossier d'écriture (défaut : le dossier courant)
+#   --avec-paquet  copie aussi le paquet dans le dossier : la plateforme le sert elle-même (GET /acces/installeurs/<paquet>)
 #
 # Résultat : installer-linux-deb.sh | installer-linux-rpm.sh | installer-windows.ps1 | installer-macos-<arch>.sh, plus
-# SHA256SUMS (somme de chaque installateur écrit ici, à publier à côté pour qu'on puisse la comparer).
+# SHA256SUMS (somme de chaque installateur écrit ici, à publier à côté pour qu'on puisse la comparer), et installeurs.json :
+# l'inventaire (système, fichier, taille, SHA-256) que lit l'API quand SOUVERAIN_INSTALLEURS_DIR désigne ce dossier.
 set -euo pipefail
 export LC_ALL=C
 ICI="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 die() { echo "publier : $*" >&2; exit 1; }
 
-PAQUET="" URL="" SORTIE="." HTTP=non
+PAQUET="" URL="" SORTIE="." HTTP=non AVEC_PAQUET=non
 while [ $# -gt 0 ]; do
   case "$1" in
     --sortie) [ $# -ge 2 ] || die "--sortie demande un dossier"; SORTIE="$2"; shift 2 ;;
     --essai-http) HTTP=oui; shift ;;
-    -h | --help) sed -n '2,15p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
+    --avec-paquet) AVEC_PAQUET=oui; shift ;;
+    -h | --help) sed -n '2,17p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
     -*) die "option inconnue : $1" ;;
     *) if [ -z "$PAQUET" ]; then PAQUET="$1"; elif [ -z "$URL" ]; then URL="$1"; else die "argument en trop : $1"; fi; shift ;;
   esac
@@ -80,4 +83,33 @@ mv -f "$TMP" "$CIBLE"
 trap - EXIT
 # Somme de l'installateur : SHA256SUMS du dossier, mis à jour sans perdre les autres lignes.
 ( cd "$SORTIE"; { [ -f SHA256SUMS ] && grep -vF "  $SORTIE_NOM" SHA256SUMS || true; sha256sum "$SORTIE_NOM"; } | sort -k2 >SHA256SUMS.nouveau && mv -f SHA256SUMS.nouveau SHA256SUMS )
+# Paquet servi par la plateforme elle-même : copié à côté, puis contrôlé par l'API à chaque lecture.
+if [ "$AVEC_PAQUET" = oui ]; then
+  [ "$(cd "$(dirname "$PAQUET")" && pwd)" = "$SORTIE" ] || cp -f "$PAQUET" "$SORTIE/$NOM"
+fi
+# Inventaire installeurs.json : TOUS les installateurs et paquets reconnus présents dans le dossier (jamais d'autre fichier).
+inventaire() {
+  local sep="" t f s paire
+  printf '{"version":1,"installateurs":['
+  for paire in linux-deb:installer-linux-deb.sh linux-rpm:installer-linux-rpm.sh windows:installer-windows.ps1 \
+    macos-arm64:installer-macos-arm64.sh macos-amd64:installer-macos-amd64.sh; do
+    s="${paire%%:*}"; f="${paire#*:}"
+    [ -f "$SORTIE/$f" ] || continue
+    t="$(stat -c %s "$SORTIE/$f")"
+    printf '%s{"systeme":"%s","fichier":"%s","taille":%s,"sha256":"%s"}' "$sep" "$s" "$f" "$t" "$(sha256sum "$SORTIE/$f" | cut -d' ' -f1)"
+    sep=","
+  done
+  printf '],"paquets":['
+  sep=""
+  for f in "$SORTIE"/souverain-agent*; do
+    [ -f "$f" ] || continue
+    f="$(basename "$f")"
+    [[ "$f" =~ ^souverain-agent_[0-9]+\.[0-9]+\.[0-9]+_amd64\.deb$ || "$f" =~ ^souverain-agent-[0-9]+\.[0-9]+\.[0-9]+-1\.x86_64\.rpm$ \
+      || "$f" =~ ^souverain-agent-[0-9]+\.[0-9]+\.[0-9]+\.msi$ || "$f" =~ ^souverain-agent-[0-9]+\.[0-9]+\.[0-9]+-darwin-(amd64|arm64)\.pkg$ ]] || continue
+    printf '%s{"fichier":"%s","taille":%s,"sha256":"%s"}' "$sep" "$f" "$(stat -c %s "$SORTIE/$f")" "$(sha256sum "$SORTIE/$f" | cut -d' ' -f1)"
+    sep=","
+  done
+  printf ']}\n'
+}
+inventaire >"$SORTIE/installeurs.json.nouveau" && mv -f "$SORTIE/installeurs.json.nouveau" "$SORTIE/installeurs.json"
 echo "installateur léger : $CIBLE ($(stat -c %s "$CIBLE") octets ; paquet $NOM, $TAILLE octets, SHA-256 $SOMME)"

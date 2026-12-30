@@ -83,9 +83,9 @@ export const VARIABLE_JETON_POWERDNS = 'PASSERELLE_PDNS_JETON';
 const T = '\t';
 const AMONT = /^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:]{2,39}\]):\d{1,5}$/;
 const URL_API = /^https?:\/\/[a-z0-9.:[\]-]{1,253}(\/[A-Za-z0-9_./-]{0,100})?$/;
-/** Chemins PUBLICS du domaine d'amorçage (CLI-02) : activation, fichier signé, portail, QR. Rien d'autre. */
+/** Chemins PUBLICS du domaine d'amorçage (CLI-02) : activation, installateurs légers contrôlés (T4-03), application web (ADR-21), fichier signé, portail, QR. Rien d'autre. */
 export const CHEMINS_AMORCAGE =
-  '^/(ouvrir/[A-Za-z0-9][A-Za-z0-9.-]{0,252}|n2/[A-Za-z0-9][A-Za-z0-9.-]{0,252}|proposition/[A-Za-z0-9][A-Za-z0-9.-]{0,252}|amorcage[.]json|amorcage[.]json[.]sig|amorcage[.]json[.]sha256|portail|qr[.]svg|psl)$';
+  '^/(ouvrir/[A-Za-z0-9][A-Za-z0-9.-]{0,252}|n2/[A-Za-z0-9][A-Za-z0-9.-]{0,252}|proposition/[A-Za-z0-9][A-Za-z0-9.-]{0,252}|amorcage[.]json|amorcage[.]json[.]sig|amorcage[.]json[.]sha256|installeurs|installeurs/[A-Za-z0-9][A-Za-z0-9._-]{0,99}|manifest[.]webmanifest|icone[.]svg|portail|qr[.]svg|psl)$';
 export const HSTS_CONTENUS = 'max-age=31536000; includeSubDomains; preload';
 
 /**
