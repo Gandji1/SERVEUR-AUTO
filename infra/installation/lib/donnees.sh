@@ -24,8 +24,8 @@ donnees_alertes() {
   return 0
 }
 
-donnees_rendre() { # genre répliques volume < manifeste → manifeste rendu
-  python3 -I "$INSTALL_DIR/lib/rendu.py" "$1" --repliques "$2" ${3:+--volume "$3"}
+donnees_rendre() { # genre répliques volume [facteur] < manifeste → manifeste rendu
+  python3 -I "$INSTALL_DIR/lib/rendu.py" "$1" --repliques "$2" ${3:+--volume "$3"} ${4:+--facteur "$4"}
 }
 
 donnees_extraire() { python3 -I "$INSTALL_DIR/lib/rendu.py" extraire "$@"; }

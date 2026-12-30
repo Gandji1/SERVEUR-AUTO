@@ -24,6 +24,13 @@ noeud_config() {
     printf 'node-name: %s\nnode-ip: %s\n' "$INV_MACHINE" "$INV_ADRESSE"
     printf 'node-label:\n  - souverain.internal/noeud=%s\n' "$INV_NOEUD_ID"
     printf 'node-taint:\n  - souverain.internal/non-admis=true:NoExecute\n'
+    # Jonction à une grille en service (./installer joindre) : déclarations du nœud, vérifiées par le serveur de contrôle contre le
+    # registre des codes avant tout rôle de stockage (admettre-machine). Aucun secret : zone, rôles, capacité déclarés.
+    if [ -n "${SOUVERAIN_JONCTION_ID:-}" ]; then
+      printf '  - souverain.internal/jonction=%s\n  - souverain.internal/zone-declaree=%s\n  - souverain.internal/roles-declares=%s\n' \
+        "$SOUVERAIN_JONCTION_ID" "$SOUVERAIN_JONCTION_ZONE" "$SOUVERAIN_JONCTION_ROLES"
+      [ -z "${SOUVERAIN_JONCTION_CAPACITE:-}" ] || [ "$SOUVERAIN_JONCTION_CAPACITE" = - ] || printf '  - souverain.internal/capacite-declaree=%s\n' "$SOUVERAIN_JONCTION_CAPACITE"
+    fi
   } | ecrire_fichier /etc/rancher/k3s/config.yaml 0600
 }
 

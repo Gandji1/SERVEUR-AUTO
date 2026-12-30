@@ -10,6 +10,9 @@
 #   ./installer verifier inventaire.yaml [--machine n] sondes après installation (OK / ECHEC / IGNORÉ)
 #   sudo ./installer desinstaller inventaire.yaml --role r [--machine n] [--simuler]   retire un rôle (garde secrets, données)
 #   ./installer roles                                  liste les rôles que cette archive sait installer
+#   ./installer jeton-jonction --zone Z --roles R      (serveur de contrôle) code de jonction d'une nouvelle machine ; --liste, --revoquer ID
+#   ./installer joindre CODE --fiche F --secret-depuis S   (NOUVELLE machine) la joint à la grille en service
+#   ./installer admettre-machine NOM | retirer-machine NOM | machines    (serveur de contrôle) admission, retrait, liste
 #
 # Options communes : --machine <nom> (défaut : nom court de la machine), --role r1,r2|tout (défaut : tout, ceux de
 # l'inventaire pour la machine), --laboratoire (seuils abaissés, écrit dans le verdict : INF-01).
@@ -18,7 +21,7 @@ set -euo pipefail
 export LC_ALL=C
 ICI=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 IN=$ICI/infra/installation
-usage() { sed -n '2,15p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+usage() { sed -n '2,19p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 
 somme() {
   [ -r "$ICI/SHA256SUMS" ] && [ -r "$ICI/MANIFESTE" ] || { echo "SOMME FAUSSE : SHA256SUMS ou MANIFESTE absent" >&2; return 5; }
@@ -45,6 +48,10 @@ case "$cmd" in
   roles)
     for f in "$IN"/roles/*.sh; do basename "$f" .sh; done
     exit ;;
+  jeton-jonction | joindre | admettre-machine | retirer-machine | machines)
+    # Ajouter ou retirer une machine d'une grille en service : docs/exploitation/ajouter-une-machine.md
+    somme
+    exec "$IN/jonction.sh" "$cmd" "$@" ;;
   aide | -h | --help) usage ;;
 esac
 

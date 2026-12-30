@@ -15,6 +15,7 @@ Code de sortie 3 : inventaire invalide (messages sur l'erreur standard, un par d
 
 import ipaddress
 import json
+import os
 import re
 import shlex
 import sys
@@ -150,7 +151,10 @@ def valider_semantique(inv, erreurs):
     if inv["api_virtuelle"].split("/")[0] in adresses:
         erreurs.append("api_virtuelle : l'adresse virtuelle ne peut pas être celle d'une machine")
     controles = [m for m in machines if "serveur-controle" in m["roles"]]
-    if len(controles) == 0 and any(set(m["roles"]) & {"noeud-travail", "plateforme"} for m in machines):
+    # SOUVERAIN_INVENTAIRE_REDUIT=1 : fiche d'UNE machine qui rejoint une grille en service (./installer joindre) ; le plan de
+    # contrôle est celui de la grille, pas de l'inventaire. Aucune autre règle n'est assouplie.
+    reduit = os.environ.get("SOUVERAIN_INVENTAIRE_REDUIT") == "1"
+    if not reduit and len(controles) == 0 and any(set(m["roles"]) & {"noeud-travail", "plateforme"} for m in machines):
         erreurs.append("serveur-controle : aucun serveur de contrôle alors qu'un nœud ou la plateforme en dépend")
     if len(controles) == 2 or (len(controles) > 3 and len(controles) % 2 == 0):
         erreurs.append(
