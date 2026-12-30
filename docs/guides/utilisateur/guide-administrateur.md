@@ -57,6 +57,16 @@ Même archive et **même inventaire** sur chaque poste (modèle : `exemples/inve
 
 Le domaine d'amorçage et les adresses (dans l'inventaire), les machines, un registre d'images interne, les images de l'API, du panneau et de la passerelle construites chez vous (`infra/images/construire.sh`, `infra/passerelle/construire.sh`), l'extension d'identité, les variables de l'API, les clés et certificats posés dans `/etc/souverain/secrets/`. Tout est listé dans `docs/exploitation/reglages.md`, point de départ unique.
 
+### Ajouter un Android avec une grande carte mémoire (facultatif)
+
+Un téléphone ou une tablette **du MOA**, avec une carte mémoire de grande capacité, peut stocker des données de la plateforme. Ce n'est pas un nouveau type de stockage : c'est un nœud de plus de la couche d'objets (Garage). Il ne porte ni k3s ni base de données.
+
+1. Installer **Termux** sur l'appareil (version à jour, F-Droid ou GitHub) et lui accorder l'accès au stockage.
+2. Décrire l'appareil dans l'inventaire (`machines[].android`, chemin de la carte, capacité déclarée, zone).
+3. Depuis Termux, lancer l'installateur d'administration avec l'option Android : `./installer-android.sh` (essayer d'abord en simulation). Il ne pose que le rôle `noeud-stockage-android`.
+
+Le rôle **refuse** d'installer si l'appareil n'est pas en 64 bits, si la carte est absente ou si l'espace libre est insuffisant. Il refuse aussi tant que le MOA n'a pas figé la somme du binaire Garage arm64 dans `versions.lock`. Un Android ne remplace jamais les trois copies sur trois zones de serveurs : il s'ajoute. **NON VÉRIFIÉ sur un Android réel et sur arm64 : la logique est essayée par simulation, et la jonction à une vraie grappe Garage a été essayée.** Détail : `docs/exploitation/noeud-stockage-android.md`.
+
 ### Vérifier que tout marche
 
 `./installer verifier` puis la recette de mise en service : `docs/exploitation/mise-en-service-pilote.md`.
@@ -118,7 +128,14 @@ Le client peut choisir que son site s'ouvre sans Internet après une première v
 
 **État actuel dans cette version.** Le choix se déclare dans le manifeste de l'application, bloc `spec.offline` (`level`, `routes`, `quotaMb`, `syncSdk`). Retirer le bloc désactive le hors connexion. Les routes de service (service worker, politique, écritures différées) sont fournies par la plateforme, sans code à écrire. Détail : `docs/exploitation/hors-connexion.md`.
 
-**À venir.** L'interrupteur « Hors connexion au déploiement » (libellé provisoire) dans le portail du client, et un changement du choix sur une application existante par une route dédiée, sont en cours de réalisation dans une autre branche (agent h47). **Ils ne sont ni fusionnés ni vérifiés ici.** Après la fusion, ce guide et ses captures seront mis à jour (capture à regénérer).
+**Où le choix se fait.**
+
+- **Client (portail)** : cadre « Utilisation hors connexion Internet » de l'onglet « Déposer du code » : case « Le site peut s’ouvrir sans Internet » (décochée par défaut), « Niveau », pages et espace maximal (voir le guide du client).
+- **Console, écran Applications** : « Hors connexion Internet d’une application » affiche le choix actuel et le modifie, avec une confirmation et une ligne au journal d'audit (avant et après). Route : `GET` et `PUT /applications/{id}/hors-connexion`.
+- **Ligne de commande** : `souverain-agent publier --hors-connexion=desactive|lecture|lecture_ecriture_differee --hors-connexion-routes=/a,/b/* --hors-connexion-quota-mo=N`.
+- **Valeurs** : `desactive` (défaut), `lecture`, `lecture_ecriture_differee` ; `ilot_local` est refusé (501, non livré). Pages absentes : tout le site pour un site statique ; sinon la liste est obligatoire.
+
+La plateforme enregistre elle-même le service worker dans les pages d'un site statique quand le choix est actif (aucun code à écrire pour le client) et le retire quand il est désactivé. **Non fait** : pour un site dynamique, la plateforme n'ajoute pas la balise (changement de composant, décision du MOA) ; le site ajoute `<script src="/_souverain/hors-connexion.js" defer data-souverain-hc="auto"></script>`. Détail : `docs/exploitation/hors-connexion-au-deploiement.md`.
 
 ![Interrupteur hors connexion dans le portail](captures/portail-09-hors-connexion.png)
 
@@ -170,7 +187,7 @@ L'agent client est ce qu'un visiteur installe pour accéder aux sites de la plat
 - **Installation réelle (non simulée)** de la plateforme sur Ubuntu 26.04 : seul le rôle `socle` a été essayé, dans un conteneur.
 - **Keycloak réel** (connexion, second facteur) : non essayé, il est injoignable ici. Les essais utilisent des jetons d'essai signés.
 - **Portail client par compte** : pas de realm locataires ; le portail s'ouvre par jeton d'API.
-- **Hors connexion au déploiement** : en cours de réalisation (h47), non fusionné.
+- **Hors connexion au déploiement** : essayé dans Chromium réel ; configuration de la passerelle générée mais non rechargée dans un vrai Caddy ; autres navigateurs, appareils réels et coupure réelle d'Internet non vérifiés.
 - **Constructions et dépôts de 5 à 10 Gio** : non éprouvés de bout en bout. Un dépôt de 2,3 Gio a été essayé sur un vrai Garage.
 - **Constructeur BuildKit sur une vraie grappe** et sous gVisor : non vérifié ; le Job réel a été essayé dans Docker.
 - **Paquets de l'installateur client** : non signés ; clé et procédure de signature à votre charge.

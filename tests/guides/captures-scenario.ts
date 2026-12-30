@@ -461,7 +461,10 @@ describe('Captures des guides d’utilisation', () => {
         .or(page.getByRole('switch', { name: lib }));
       if ((await cible.count()) > 0) {
         await cible.first().scrollIntoViewIfNeeded();
+        // Activé pour montrer le niveau et les pages ; remis à « désactivé » pour ne pas changer la suite du parcours.
+        await cible.first().check();
         await capturer(page, 'portail-09-hors-connexion');
+        await cible.first().uncheck();
         prise = true;
         break;
       }

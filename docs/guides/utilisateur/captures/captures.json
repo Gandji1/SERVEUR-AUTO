@@ -13,11 +13,10 @@
     "portail-06-depot-choix",
     "portail-07-depot-progression",
     "portail-08-depot-verifie",
+    "portail-09-hors-connexion",
     "portail-10-depot-base",
     "portail-11-sauvegardes",
     "portail-12-donnees"
   ],
-  "omises": [
-    "portail-09-hors-connexion : l’interrupteur « hors connexion au déploiement » n’existe pas encore dans le portail (agent h47) ; capture à regénérer après sa fusion"
-  ]
+  "omises": []
 }

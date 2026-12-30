@@ -129,9 +129,15 @@ Un fichier `.dump` est seulement accepté pour PostgreSQL. Pour MariaDB, utilise
 
 En cas de doute : **Lecture seule**. Si une saisie faite sans Internet est en conflit avec une version plus récente, la plateforme le signale au visiteur : elle n'écrase jamais en silence. Un bandeau « Hors connexion, données non synchronisées » reste visible tant qu'une saisie n'est pas envoyée.
 
-**Où l'activer.** L'interrupteur « Hors connexion au déploiement » du portail (libellé provisoire), au moment du déploiement, est **à venir** : il est en cours de réalisation et il n'est pas encore dans le portail de cette version. Aujourd'hui, le hors connexion se déclare dans le manifeste de l'application (bloc `spec.offline`), ce que l'administrateur peut faire pour vous. Pour le désactiver, on retire ce bloc : le site revient au niveau Aucun.
+**Où l'activer.** Dans l'onglet « Déposer du code », au moment du déploiement, le cadre « Utilisation hors connexion Internet » propose la case « Le site peut s’ouvrir sans Internet ». **Elle est décochée par défaut** : le site demande alors toujours Internet et rien n'est conservé sur l'appareil du visiteur. Cochez-la pour activer le mode. Vous choisissez ensuite :
 
-*Capture à regénérer : le portail avec l'interrupteur « Hors connexion au déploiement » :*
+- le « Niveau » : « Lecture seule » ou « Lecture et écritures différées » (l'îlot local n'est pas livré et est refusé) ;
+- les pages disponibles hors connexion, une par ligne (par exemple `/catalogue` ou `/produit/*`). **Vide : tout le site, pour un site statique.** Pour un autre site, la liste est obligatoire ;
+- l'espace maximal sur l'appareil, en Mo (100 par défaut, de 1 à 1024).
+
+Pour changer d'avis plus tard, le choix se modifie sur l'application déjà en ligne (par l'administrateur, voir son guide) ou en déposant une nouvelle version avec l'autre choix. Pour le désactiver : décochez la case et déployez ; les visiteurs sont concernés dès leur prochaine visite.
+
+**Important.** Le site s'ouvre sans Internet **après une première visite en ligne** : c'est à ce moment-là que ses pages sont conservées sur l'appareil. Les pages privées ou réservées à un compte ne sont jamais conservées. Un site avec back-end dynamique (Node, PHP…) doit ajouter lui-même une ligne dans ses pages (la plateforme ne le fait pas à sa place ; décision du MOA en attente) : demandez à l'administrateur.
 
 ![Interrupteur hors connexion](captures/portail-09-hors-connexion.png)
 
@@ -218,7 +224,7 @@ Si un déploiement échoue, vous n'avez rien à défaire : le retour arrière es
 ## Ce qui n'est pas encore fait ou pas vérifié
 
 - La connexion par compte client (identifiant, second facteur) n'est pas construite : le portail s'ouvre par jeton.
-- L'interrupteur « Hors connexion au déploiement » n'est pas dans le portail de cette version.
+- Le hors connexion est essayé dans un navigateur réel (Chromium) ; les autres navigateurs, les téléphones et la vraie coupure d'Internet ne sont pas vérifiés. Pour un site dynamique, la plateforme n'ajoute pas elle-même la balise d'enregistrement.
 - La construction et le dépôt de très gros paquets (5 à 10 Gio) n'ont pas été éprouvés de bout en bout.
 - Le déploiement sur de vraies machines de production n'a pas été essayé ; les essais utilisent des bases, une API et un navigateur réels.
 - La détection automatique des migrations d'un paquet n'est pas faite.

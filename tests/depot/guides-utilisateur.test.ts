@@ -22,13 +22,13 @@ const GUIDES = ['guide-client.md', 'guide-administrateur.md'] as const;
  * est inconnu, les guides emploient « Hors connexion au déploiement » à titre provisoire. À la fusion : remplacer par le libellé du catalogue,
  * régénérer les captures (docs/guides/utilisateur/captures/generer.mjs), puis vider cette liste.
  */
-const LIBELLES_EN_ATTENTE: readonly string[] = ['Hors connexion au déploiement'];
+const LIBELLES_EN_ATTENTE: readonly string[] = [];
 
 /**
  * LISTE D'ATTENTE TRANSITOIRE (images) — à vider à la fusion de h47 : la capture du portail avec l'interrupteur hors connexion
  * ne peut pas être prise tant que l'interrupteur n'existe pas (le script de captures la prend dès que son libellé est au catalogue).
  */
-const IMAGES_EN_ATTENTE: readonly string[] = ['captures/portail-09-hors-connexion.png'];
+const IMAGES_EN_ATTENTE: readonly string[] = [];
 
 const SOURCES_LIBELLES = [
   'apps/web/src/messages.ts',
