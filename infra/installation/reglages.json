@@ -226,6 +226,15 @@
       "note": "PEM des clés publiques Ed25519 de la liste signée"
     },
     {
+      "nom": "SOUVERAIN_INSTALLEURS_DIR",
+      "nature": "config",
+      "obligatoire": "non",
+      "defaut": "aucun : absent, aucun installateur n'est proposé (`disponible: false`), l'accès sans installation reste ouvert",
+      "lieu": "fichier d'environnement de l'API (`/etc/souverain/secrets/variables-api.env`, modèle `infra/installation/variables-api.exemple.env`)",
+      "renvoi": "docs/exploitation/variables-api.md §2 ; docs/exploitation/client-installateur-leger.md ; CLI-29",
+      "note": "chemin absolu d'un dossier existant : installateurs légers et installeurs.json écrits par publier.sh ; chaque fichier est recontrôlé (SHA-256) à chaque lecture"
+    },
+    {
       "nom": "SOUVERAIN_CHAINE_PUBLIEE",
       "nature": "fichier",
       "obligatoire": "non",

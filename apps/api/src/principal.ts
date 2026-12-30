@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from 'node:fs';
 import { isIP } from 'node:net';
+import { isAbsolute } from 'node:path';
 /**
  * Point d'entrée du plan de contrôle. Configuration par variables d'environnement uniquement (aucun secret dans
  * le dépôt) :
@@ -11,6 +12,9 @@ import { isIP } from 'node:net';
  *   SOUVERAIN_PLAGES_INTERNES  plages CIDR du MOA, séparées par des virgules (obligatoire en prod)
  *   SOUVERAIN_PLAGES_PUBLIQUES plages CIDR publiques du MOA où un A/AAAA de locataire peut pointer (facultatif ; absent :
  *                              tout A/AAAA de locataire est refusé, DNS-09, E-14)
+ *   SOUVERAIN_INSTALLEURS_DIR  dossier (chemin absolu, existant) où l'administrateur dépose, avec publier.sh, les installateurs
+ *                              légers et leur inventaire installeurs.json (T4-03 ; facultatif ; absent : aucun installateur
+ *                              proposé, `disponible: false`) ; chaque fichier est recontrôlé (SHA-256) à chaque lecture
  *   SOUVERAIN_PROXY_SORTIE     hote:port du proxy de sortie (obligatoire en prod)
  *   SOUVERAIN_ECOUTE           adresse:port d'écoute (127.0.0.1:8080 par défaut)
  *   SOUVERAIN_APERCU_DEMO      « oui » : sème une organisation de démonstration (dev seulement)
@@ -293,6 +297,16 @@ export function moteurDeLEnvironnement(
       : {}),
     constructions: constructionsEnBase(pool),
   };
+}
+
+/** T4-03 : dossier des installateurs légers (facultatif) ; chemin absolu d'un dossier existant, sinon démarrage refusé. */
+export function installeursDeLEnvironnement(env: Env): string | undefined {
+  const v = env['SOUVERAIN_INSTALLEURS_DIR'];
+  if (v === undefined || v === '') return undefined;
+  const dossier = statSync(v, { throwIfNoEntry: false })?.isDirectory() === true;
+  if (!isAbsolute(v) || !dossier)
+    throw new Error('SOUVERAIN_INSTALLEURS_DIR : chemin absolu d’un dossier existant exigé');
+  return v;
 }
 
 /**
@@ -814,9 +828,11 @@ export async function demarrer(
   const plagesPubliquesMoa = plagesPubliquesDeLEnvironnement(env);
   // T5-02 : identité des visiteurs (console « mon compte souverain ») ; absente, /compte-souverain répond 404.
   const visiteurs = visiteursDeLEnvironnement(env, profil);
+  const installeursDir = installeursDeLEnvironnement(env);
   const config: ConfigApi = {
     profil,
     pool,
+    ...(installeursDir !== undefined ? { installeursDir } : {}),
     ...(grappe !== undefined ? { grappe } : {}),
     ...(moteur !== undefined ? { moteur } : {}),
     ...(depotsSources !== undefined ? { depotsSources } : {}),

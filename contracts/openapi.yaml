@@ -2073,6 +2073,84 @@ paths:
                   empreinte: { type: string, pattern: '^[0-9a-f]{64}$' }
                   extensions: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Etiquette' } }
         default: { $ref: '#/components/responses/Probleme' }
+  /acces/installeurs:
+    get:
+      tags: [identite]
+      operationId: consulterInstalleursAcces
+      security: []
+      description: |
+        T4-03, CLI-29 — installateurs légers de l'accès sans installation, SANS authentification (route publique, limitée en débit
+        par adresse, servie par le domaine d'amorçage). Chaque fichier est recontrôlé à la lecture (taille et SHA-256 recalculés) :
+        un fichier dont la somme diffère n'est pas listé. Le système recommandé vient de l'en-tête User-Agent ; il n'est qu'une
+        indication, la liste reste complète. Android : entrée sans téléchargement (application web). Dossier absent :
+        `disponible: false`, liste vide.
+      responses:
+        '200':
+          description: Installateurs proposables
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [disponible, installeurs, systemeRecommande]
+                properties:
+                  disponible: { type: boolean }
+                  systemeRecommande:
+                    type: [string, 'null']
+                    enum: [linux-deb, linux-rpm, windows, macos-arm64, macos-amd64, android, null]
+                  installeurs:
+                    type: array
+                    items:
+                      type: object
+                      required: [systeme, libelle, fichier, taille, sha256, url, recommande]
+                      properties:
+                        systeme: { type: string }
+                        libelle: { type: string }
+                        fichier: { type: [string, 'null'] }
+                        taille: { type: [integer, 'null'], maximum: 1048575 }
+                        sha256: { type: [string, 'null'], pattern: '^[0-9a-f]{64}$' }
+                        url: { type: [string, 'null'] }
+                        recommande: { type: boolean }
+                        note: { type: string }
+        default: { $ref: '#/components/responses/Probleme' }
+  /acces/installeurs/{fichier}:
+    get:
+      tags: [identite]
+      operationId: telechargerInstalleurAcces
+      security: []
+      description: |
+        T4-03, CLI-19 — un installateur léger (ou un paquet de l'agent déposé avec `--avec-paquet`) de l'inventaire, en pièce jointe
+        (`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`). Les octets rendus sont ceux dont la taille et le
+        SHA-256 viennent d'être contrôlés ; nom hors inventaire, altéré, lien symbolique ou tentative de traversée : 404.
+        La route ne lance aucune installation.
+      parameters:
+        - {
+            name: fichier,
+            in: path,
+            required: true,
+            schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$' },
+          }
+      responses:
+        '200':
+          description: Le fichier, octet pour octet
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        default: { $ref: '#/components/responses/Probleme' }
+  /acces/manifest.webmanifest:
+    get:
+      tags: [identite]
+      operationId: lireManifesteAcces
+      security: []
+      description: |
+        ADR-21 — manifeste de l'application web (PWA) de la page d'accès (`display: standalone`, icône vectorielle), pour que le
+        navigateur propose « Installer l'application ». Aucun service worker, aucun cache hors ligne.
+      responses:
+        '200':
+          description: Manifeste d'application web
+          content:
+            application/manifest+json:
+              schema: { type: object }
+        default: { $ref: '#/components/responses/Probleme' }
   /connexion:
     get:
       tags: [identite]

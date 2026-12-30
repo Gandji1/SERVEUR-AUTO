@@ -62,7 +62,16 @@ describe('API-01 — contrat OpenAPI 3.1 écrit avant le code', () => {
     // connexion du panneau (ADM-05), qui précèdent par nature toute authentification.
     // L'inscription d'une machine (CLU-04, E-20) précède aussi toute identité : son jeton d'usage unique est
     // dans le corps. Les autres appels de l'agent exigent l'identité de nœud remise à l'inscription.
-    const publiques = ['activerSecours', 'debuterConnexion', 'terminerConnexion', 'inscrireNoeud'];
+    const publiques = [
+      'activerSecours',
+      'debuterConnexion',
+      'terminerConnexion',
+      'inscrireNoeud',
+      // T4-03 : installateurs légers et manifeste de l'accès sans installation (routes publiques du domaine d'amorçage).
+      'consulterInstalleursAcces',
+      'telechargerInstalleurAcces',
+      'lireManifesteAcces',
+    ];
     const agent = ['signalerNoeud', 'adhesionNoeud'];
     // Postes d'amélioration (IA sous contrôle) : jeton « pst_ » à portée réduite, jamais une identité humaine.
     const poste = [
