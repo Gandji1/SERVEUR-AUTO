@@ -16,6 +16,12 @@ registre_images: registre.site.souverain.internal:5000
 #   dossier_local: /srv/souverain/sources
 #   binaires: https://miroir.site.souverain.internal/k3s
 #   k3s_sha256: <somme sha256 du binaire k3s, relevée sur la publication par le MOA>
+# Facultatif : accès durable de l'administrateur au panneau (docs/exploitation/acces-administrateur.md). ABSENT = le panneau n'est PAS
+# exposé (accès par `./installer acces-admin`, tunnel local). Présent : la passerelle sert `hote` UNIQUEMENT aux sources de `reseau`
+# (réseau privé : 10/8, 172.16/12, 192.168/16, 100.64/10 ou fc00::/7 ; jamais 0.0.0.0/0 ni un réseau public), certificat de la PKI interne.
+# acces_admin:
+#   reseau: 10.60.0.0/24
+#   hote: admin.exemple.invalid
 machines:
   - nom: bas-1
     adresse: 10.60.0.2

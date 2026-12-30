@@ -112,7 +112,7 @@ describe('INF-05 : la configuration générée', () => {
         [],
         base({
           certificatsInternes: false,
-          acme: { repertoire: 'https://acme.public.example/directory', racine: '/data/racine.pem' },
+          acme: { repertoire: 'https://acme.public.example/directory', racine: '/data/racine.pem', eab: false },
           extensionsAlignees: new Set(),
           accesAdmin: ADMIN,
         }),

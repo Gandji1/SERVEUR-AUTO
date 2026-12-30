@@ -224,9 +224,41 @@ def valider_semantique(inv, erreurs):
     valider_complements(inv, erreurs)
     valider_donnees(inv, erreurs)
     valider_android(inv, erreurs)
+    valider_acces_admin(inv, erreurs)
     sources = inv.get("sources", {})
     if "k3s_sha256" in sources and "binaires" not in sources and "dossier_local" not in sources:
         pass  # la somme déclarée est recoupée avec la publication, source par défaut comprise
+
+
+# Plages dans lesquelles doit tenir tout réseau d'administration (même liste que apps/api/src/domaine/passerelles.ts).
+PLAGES_ADMIN_PRIVEES = [ipaddress.ip_network(x) for x in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7")]
+
+
+def valider_acces_admin(inv, erreurs):
+    # Facultatif : absent = aucune exposition du panneau (INF-05, SEC-01). Présent : réseau privé déclaré, jamais public.
+    a = inv.get("acces_admin")
+    if a is None:
+        return
+    reseau = None
+    try:
+        reseau = ipaddress.ip_network(a["reseau"], strict=True)
+    except ValueError:
+        erreurs.append(f"acces_admin.reseau : CIDR invalide « {a['reseau']} » (adresse, longueur de préfixe, bits hors préfixe nuls)")
+    if reseau is not None:
+        if reseau.prefixlen == 0:
+            erreurs.append(f"acces_admin.reseau : « {a['reseau']} » refusé : il admettrait tout le monde (le panneau n'est jamais public)")
+        elif not any(reseau.version == p.version and reseau.subnet_of(p) for p in PLAGES_ADMIN_PRIVEES):
+            erreurs.append(
+                f"acces_admin.reseau : « {a['reseau']} » refusé : réseau public ou trop large (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 ou fc00::/7 exigés)"
+            )
+    hote = a["hote"]
+    if not hote.endswith("." + inv["domaine"]):
+        erreurs.append(f"acces_admin.hote : « {hote} » doit se trouver sous le domaine déclaré « {inv['domaine']} » (par exemple admin.{inv['domaine']})")
+    machines = inv["machines"]
+    if not any("passerelle" in m["roles"] for m in machines):
+        erreurs.append("acces_admin : aucune machine n'a le rôle passerelle : rien ne servirait l'hôte d'administration")
+    if not any("plateforme" in m["roles"] for m in machines):
+        erreurs.append("acces_admin : aucune machine n'a le rôle plateforme : il n'y a pas de panneau à servir")
 
 
 def _quorum(n):
@@ -520,6 +552,10 @@ def exporter(inv, nom):
         "INV_NOEUD_ID": m.get("noeud", {}).get("id", ""),
         "INV_SOCLES": " ".join(f"{x['nom']}={x['adresse']}" for x in machines if "socle" in x["roles"]),
     }
+    aa = inv.get("acces_admin")
+    out["INV_ACCES_ADMIN_RESEAU"] = aa["reseau"] if aa else ""
+    out["INV_ACCES_ADMIN_HOTE"] = aa["hote"] if aa else ""
+    out["INV_PASSERELLES"] = " ".join(f"{x['nom']}={x['adresse']}" for x in machines if "passerelle" in x["roles"])
     dn = m.get("donnees")
     cfg = inv.get("donnees", {})
     out["INV_DONNEES_ZONE"] = dn["zone"] if dn else ""

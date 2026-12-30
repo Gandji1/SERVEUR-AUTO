@@ -165,6 +165,17 @@ sonde_passerelle() {
     5??) echec https "HTTPS de $INV_DOMAINE : erreur serveur $c" ;;
     *) ok https "HTTPS de $INV_DOMAINE répond (HTTP $c)" ;;
   esac
+  if [ -n "${INV_ACCES_ADMIN_RESEAU:-}" ]; then
+    # INF-05 : l'hôte d'administration doit REFUSER (403) une source hors du réseau déclaré ; la sonde part de cette machine
+    # (127.0.0.1, hors du réseau d'administration). Une réponse autre que 403 = exposé hors liste blanche : ECHEC.
+    c=$(code_http "https://$INV_ACCES_ADMIN_HOTE/" -k --resolve "$INV_ACCES_ADMIN_HOTE:443:127.0.0.1")
+    case "$c" in
+      absent) ignore admin-liste-blanche "curl absent" ;;
+      403) ok admin-liste-blanche "$INV_ACCES_ADMIN_HOTE refuse (403) les sources hors de $INV_ACCES_ADMIN_RESEAU" ;;
+      000) ignore admin-liste-blanche "aucune réponse HTTPS de $INV_ACCES_ADMIN_HOTE (route du panneau pas encore appliquée par l'API : une sonde ignorée n'est pas une preuve)" ;;
+      *) echec admin-liste-blanche "$INV_ACCES_ADMIN_HOTE répond HTTP $c à une source hors de $INV_ACCES_ADMIN_RESEAU (403 attendu) : le panneau est exposé hors liste blanche" ;;
+    esac
+  fi
 }
 
 sonde_identite() {

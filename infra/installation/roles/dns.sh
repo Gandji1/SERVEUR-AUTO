@@ -12,7 +12,7 @@
 # shellcheck disable=SC2034
 
 ROLE_DNS_UNITES="souverain-pdns souverain-dnsdist"
-ROLE_DNS_FICHIERS="/etc/souverain/dns/pdns.conf /etc/souverain/dns/dnsdist.conf /etc/souverain/dns/cert.pem /etc/souverain/dns/cle.pem /etc/systemd/system/souverain-pdns.service /etc/systemd/system/souverain-dnsdist.service"
+ROLE_DNS_FICHIERS="/etc/souverain/dns/interne/zone-admin.zone /etc/souverain/dns/interne/recursor-admin.yml /etc/powerdns/recursor.d/souverain-admin.yml /etc/souverain/dns/pdns.conf /etc/souverain/dns/dnsdist.conf /etc/souverain/dns/cert.pem /etc/souverain/dns/cle.pem /etc/systemd/system/souverain-pdns.service /etc/systemd/system/souverain-dnsdist.service"
 
 dns_images() {
   PDNS_IMAGE=$(image_figee pdns-auth "$INV_REGISTRE")
@@ -151,6 +151,29 @@ UNIT
   service_converger souverain-dnsdist
 }
 
+# Résolution INTERNE du nom d'administration (INF-12 : zone interne servie localement, jamais dans la zone publique d'amorçage).
+# N'existe que si l'inventaire déclare `acces_admin` : sinon rien n'est écrit. Les adresses sont celles des machines `passerelle`
+# de l'inventaire. Les deux fichiers sont ceux qu'un résolveur du réseau d'administration charge (auth_zones du Recursor, comme
+# la zone interne du socle) ; ils ne sont posés dans /etc/powerdns/recursor.d que si le Recursor est installé sur cette machine.
+dns_acces_admin() {
+  local h=$INV_ACCES_ADMIN_HOTE p yml
+  [ -n "$INV_PASSERELLES" ] || die "$E_INVENTAIRE" "acces_admin : aucune machine passerelle dans l'inventaire : rien à résoudre"
+  {
+    printf '; Écrit par infra/installation (rôle dns) : zone INTERNE du nom d'"'"'administration. Jamais publiée.\n'
+    # shellcheck disable=SC2016
+    printf '$ORIGIN %s.\n$TTL 300\n' "$h"
+    printf '@ IN SOA %s. exploitation.%s. 1 3600 600 86400 300\n@ IN NS %s.\n' "$h" "$INV_DOMAINE" "$h"
+    for p in $INV_PASSERELLES; do printf '@ IN A %s\n' "${p#*=}"; done
+  } | ecrire_fichier /etc/souverain/dns/interne/zone-admin.zone 0644
+  yml=$(printf 'recursor:\n  auth_zones:\n    - zone: %s\n      file: /etc/souverain/dns/interne/zone-admin.zone\n' "$h")
+  printf '# Écrit par infra/installation (rôle dns) : zone interne du nom d'"'"'administration, servie localement par le résolveur.\n%s\n' "$yml" |
+    ecrire_fichier /etc/souverain/dns/interne/recursor-admin.yml 0644
+  if [ -d "$(chemin /etc/powerdns/recursor.d)" ]; then
+    printf '# Écrit par infra/installation (rôle dns).\n%s\n' "$yml" | ecrire_fichier /etc/powerdns/recursor.d/souverain-admin.yml 0644
+  fi
+  journal ALERTE "nom d'administration $h : fichiers posés dans /etc/souverain/dns/interne ; à charger par le résolveur des postes d'administration (auth_zones du Recursor) : NON VÉRIFIÉ sur machine réelle"
+}
+
 role_dns() {
   a_le_role dns || die "$E_USAGE" "la machine $INV_MACHINE n'a pas le rôle dns dans l'inventaire"
   [ -n "${INV_DNS_FONCTION:-}" ] || die "$E_INVENTAIRE" "bloc dns absent pour $INV_MACHINE"
@@ -163,6 +186,7 @@ role_dns() {
   etape dns certificat dns_certificat
   etape dns configuration-frontal dns_dnsdist_conf
   etape dns unite-frontal dns_unite_dnsdist
+  if [ -n "${INV_ACCES_ADMIN_RESEAU:-}" ]; then etape dns acces-admin dns_acces_admin; fi
 }
 
 dns_tirer_toutes() {

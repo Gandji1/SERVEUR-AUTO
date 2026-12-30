@@ -12,7 +12,7 @@
 # shellcheck disable=SC2034
 
 ROLE_PASSERELLE_UNITES="souverain-passerelle"
-ROLE_PASSERELLE_FICHIERS="/etc/systemd/system/souverain-passerelle.service"
+ROLE_PASSERELLE_FICHIERS="/etc/systemd/system/souverain-passerelle.service /etc/souverain/passerelle/acces-admin.env"
 
 passerelle_image() {
   PASSERELLE_REF=$(reference_par_empreinte "$INV_PASSERELLE_IMAGE" "$INV_PASSERELLE_EMPREINTE")
@@ -53,6 +53,17 @@ UNIT
   service_converger souverain-passerelle
 }
 
+# Repère de l'exposition durable du panneau (aucun secret). N'existe que si l'inventaire déclare `acces_admin`.
+passerelle_acces_admin() {
+  ecrire_fichier /etc/souverain/passerelle/acces-admin.env 0644 <<ENV
+# Écrit par infra/installation (rôle passerelle). Le panneau d'administration n'est servi, sur $INV_ACCES_ADMIN_HOTE,
+# qu'aux sources de $INV_ACCES_ADMIN_RESEAU (liste blanche de la configuration générée, 403 sinon), avec un certificat de la PKI interne.
+PASSERELLE_ACCES_ADMIN_HOTE=$INV_ACCES_ADMIN_HOTE
+PASSERELLE_ACCES_ADMIN_RESEAU=$INV_ACCES_ADMIN_RESEAU
+ENV
+  journal ALERTE "accès administrateur déclaré ($INV_ACCES_ADMIN_HOTE pour $INV_ACCES_ADMIN_RESEAU) : la passerelle ne le sert qu'avec la route du panneau au registre et les variables PASSERELLE_ACCES_ADMIN_* de l'API (rôle plateforme) ; les postes d'administration doivent faire confiance à la racine de la PKI interne"
+}
+
 role_passerelle() {
   a_le_role passerelle || die "$E_USAGE" "la machine $INV_MACHINE n'a pas le rôle passerelle dans l'inventaire"
   [ -n "${INV_PASSERELLE_IMAGE:-}" ] || die "$E_INVENTAIRE" "bloc passerelle absent pour $INV_MACHINE"
@@ -60,4 +71,5 @@ role_passerelle() {
   etape passerelle image passerelle_tirer
   etape passerelle dossiers passerelle_dossiers
   etape passerelle unite passerelle_unite
+  if [ -n "${INV_ACCES_ADMIN_RESEAU:-}" ]; then etape passerelle acces-admin passerelle_acces_admin; fi
 }

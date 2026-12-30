@@ -325,6 +325,24 @@
       "note": ""
     },
     {
+      "nom": "PASSERELLE_ACCES_ADMIN_HOTE",
+      "nature": "config",
+      "obligatoire": "non (tout ou rien avec PASSERELLE_ACCES_ADMIN_RESEAU)",
+      "defaut": "aucun : le panneau n'est pas exposé",
+      "lieu": "posée par l'installateur (rôle `plateforme`) depuis l'inventaire `acces_admin.hote` : ne pas la fournir",
+      "renvoi": "docs/exploitation/acces-administrateur.md §3 ; INF-05",
+      "note": "hôte du panneau servi par la passerelle"
+    },
+    {
+      "nom": "PASSERELLE_ACCES_ADMIN_RESEAU",
+      "nature": "config",
+      "obligatoire": "non (tout ou rien avec PASSERELLE_ACCES_ADMIN_HOTE)",
+      "defaut": "aucun : le panneau n'est pas exposé",
+      "lieu": "posée par l'installateur (rôle `plateforme`) depuis l'inventaire `acces_admin.reseau` : ne pas la fournir",
+      "renvoi": "docs/exploitation/acces-administrateur.md §3 ; INF-05, SEC-01",
+      "note": "liste blanche de sources (CIDR privé) ; réseau public ou 0.0.0.0/0 : démarrage refusé"
+    },
+    {
       "nom": "PASSERELLE_EAB_ID",
       "nature": "config",
       "obligatoire": "non",
@@ -2010,6 +2028,24 @@
       "defaut": "aucun",
       "renvoi": "docs/exploitation/installation.md §1",
       "note": "somme du binaire k3s relevée par le MOA sur la publication"
+    },
+    {
+      "chemin": "acces_admin",
+      "defaut": "absent : le panneau n'est pas exposé (tunnel `./installer acces-admin` seulement)",
+      "renvoi": "docs/exploitation/acces-administrateur.md §3",
+      "note": "facultatif ; décision du MOA : exposer ou non le panneau, et à quel réseau (INF-05, SEC-01)"
+    },
+    {
+      "chemin": "acces_admin.reseau",
+      "defaut": "aucun (décision du MOA)",
+      "renvoi": "docs/exploitation/acces-administrateur.md §3",
+      "note": "CIDR d'un réseau privé (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) ; 0.0.0.0/0 et tout réseau public sont refusés (code 3)"
+    },
+    {
+      "chemin": "acces_admin.hote",
+      "defaut": "aucun (par exemple `admin.<domaine>`)",
+      "renvoi": "docs/exploitation/acces-administrateur.md §3",
+      "note": "nom servi par la passerelle aux seules sources du réseau ; sous le domaine déclaré ; origine de la connexion du panneau (`SOUVERAIN_PANNEAU_ORIGINE`)"
     },
     {
       "chemin": "donnees",

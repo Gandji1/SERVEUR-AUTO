@@ -70,6 +70,13 @@ plateforme_variables() { # fichier_sortie
       case "$nom" in
         SOUVERAIN_APERCU_DEMO | SOUVERAIN_BANC_SANS_GVISOR) die "$E_PREREQUIS" "variable interdite en production : $nom (variables-api.md §3)" ;;
         SOUVERAIN_PROFIL) [ "${BASH_REMATCH[2]}" = prod ] || die "$E_PREREQUIS" "SOUVERAIN_PROFIL doit valoir prod (ou être absente)" ;;
+        PASSERELLE_ACCES_ADMIN_*) die "$E_PREREQUIS" "$nom est posée depuis l'inventaire (bloc acces_admin) : ne pas la fournir dans variables-api.env" ;;
+        SOUVERAIN_PANNEAU_ORIGINE)
+          if [ -n "${INV_ACCES_ADMIN_HOTE:-}" ] && [ "${BASH_REMATCH[2]}" != "https://$INV_ACCES_ADMIN_HOTE" ]; then
+            die "$E_PREREQUIS" "SOUVERAIN_PANNEAU_ORIGINE doit valoir https://$INV_ACCES_ADMIN_HOTE (inventaire, bloc acces_admin) ou être absente"
+          fi
+          [ -z "${INV_ACCES_ADMIN_HOTE:-}" ] || continue
+          ;;
         SOUVERAIN_* | PASSERELLE_*) ;;
         *) die "$E_PREREQUIS" "variable étrangère à l'API refusée : $nom" ;;
       esac
@@ -94,6 +101,11 @@ plateforme_variables() { # fichier_sortie
       printf 'SOUVERAIN_PG_APP=postgres://souverain_app:%s@souverain-controle-pg-rw.%s.svc:5432/app\n' "$(cat "$SECRETS/pg-app")" "$NS"
       printf 'SOUVERAIN_VALKEY=redis://:%s@souverain-valkey.%s.svc:6379\n' "$(cat "$SECRETS/valkey")" "$NS"
       printf 'SOUVERAIN_CLE_CURSEURS=%s\nSOUVERAIN_CLE_CROCHETS=%s\n' "$(cat "$SECRETS/cle-curseurs")" "$(cat "$SECRETS/cle-crochets")"
+      # Accès durable de l'administrateur (INF-05) : posé SEULEMENT si l'inventaire le déclare ; absent, aucune exposition.
+      if [ -n "${INV_ACCES_ADMIN_RESEAU:-}" ]; then
+        printf 'PASSERELLE_ACCES_ADMIN_HOTE=%s\nPASSERELLE_ACCES_ADMIN_RESEAU=%s\n' "$INV_ACCES_ADMIN_HOTE" "$INV_ACCES_ADMIN_RESEAU"
+        printf 'SOUVERAIN_PANNEAU_ORIGINE=https://%s\n' "$INV_ACCES_ADMIN_HOTE"
+      fi
     } >>"$sortie"
   fi
 }
@@ -178,6 +190,23 @@ plateforme_panneau() {
   journal INFO "panneau déployé (interne à la grappe : jamais public, flux-publics.yaml)"
 }
 
+# Route de passerelle du panneau (infra/passerelle/route-panneau.sql, rejouable) : posée SEULEMENT si l'inventaire déclare
+# `acces_admin`. La passerelle ne la sert alors qu'aux sources du réseau d'administration (PASSERELLE_ACCES_ADMIN_*).
+plateforme_acces_admin() {
+  local ip pod sql=$DEPOT/infra/passerelle/route-panneau.sql
+  if [ "$SIMULER" = 1 ]; then
+    journal SIMULER "poserait la route $INV_ACCES_ADMIN_HOTE vers le Service souverain-panneau (adresse du Service lue dans la grappe, port 8080) dans la région $INV_REGION, servie aux seules sources $INV_ACCES_ADMIN_RESEAU"
+    return 0
+  fi
+  ip=$(kc -n "$NS" get service souverain-panneau -o jsonpath='{.spec.clusterIP}')
+  [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "$E_PREREQUIS" "adresse du Service souverain-panneau illisible (« $ip ») : le panneau est-il déployé ?"
+  pod=$(kc -n "$NS" get pod -l "cnpg.io/cluster=souverain-controle-pg,cnpg.io/instanceRole=primary" -o name | head -n 1)
+  [ -n "$pod" ] || die 1 "primaire de la base souverain-controle-pg introuvable (espace $NS)"
+  kc -n "$NS" exec -i "$pod" -c postgres -- psql -v ON_ERROR_STOP=1 -U postgres -d app \
+    -v "nom=$INV_ACCES_ADMIN_HOTE" -v "amont=$ip:8080" -v "region=$INV_REGION" -f - <"$sql" >/dev/null
+  journal INFO "route $INV_ACCES_ADMIN_HOTE posée (sources admises : $INV_ACCES_ADMIN_RESEAU)"
+}
+
 role_plateforme() {
   a_le_role plateforme || die "$E_USAGE" "la machine $INV_MACHINE n'a pas le rôle plateforme dans l'inventaire"
   [ -n "${INV_API_DEPOT:-}" ] || die "$E_INVENTAIRE" "bloc plateforme absent pour $INV_MACHINE"
@@ -188,5 +217,6 @@ role_plateforme() {
   etape plateforme base plateforme_base
   etape plateforme api plateforme_api
   etape plateforme panneau plateforme_panneau
+  if [ -n "${INV_ACCES_ADMIN_RESEAU:-}" ]; then etape plateforme acces-admin plateforme_acces_admin; fi
   journal ALERTE "écarts non comblés (variables-api.md §4) : droits du compte de service, volumes de l'ancre d'audit et du journal des passerelles, syft/osv-scanner"
 }

@@ -10,6 +10,8 @@
 #   ./installer verifier inventaire.yaml [--machine n] sondes après installation (OK / ECHEC / IGNORÉ)
 #   sudo ./installer desinstaller inventaire.yaml --role r [--machine n] [--simuler]   retire un rôle (garde secrets, données)
 #   ./installer roles                                  liste les rôles que cette archive sait installer
+#   ./installer acces-admin [--port N] [--simuler]     ouvre un tunnel LOCAL (127.0.0.1) vers la console d'administration (kubeconfig requis)
+#   ./installer creer-client <identifiant> "<nom>" [--portees a,b] [--jours N] [--simuler]   crée un client ET son jeton (affiché une fois)
 #
 # Options communes : --machine <nom> (défaut : nom court de la machine), --role r1,r2|tout (défaut : tout, ceux de
 # l'inventaire pour la machine), --laboratoire (seuils abaissés, écrit dans le verdict : INF-01).
@@ -18,7 +20,7 @@ set -euo pipefail
 export LC_ALL=C
 ICI=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 IN=$ICI/infra/installation
-usage() { sed -n '2,15p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+usage() { sed -n '2,17p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 
 somme() {
   [ -r "$ICI/SHA256SUMS" ] && [ -r "$ICI/MANIFESTE" ] || { echo "SOMME FAUSSE : SHA256SUMS ou MANIFESTE absent" >&2; return 5; }
@@ -46,6 +48,8 @@ case "$cmd" in
     for f in "$IN"/roles/*.sh; do basename "$f" .sh; done
     exit ;;
   aide | -h | --help) usage ;;
+  acces-admin) exec "$IN/acces-admin.sh" "$@" ;;
+  creer-client) exec "$IN/creer-client.sh" "$@" ;;
 esac
 
 inventaire=${1:-}
