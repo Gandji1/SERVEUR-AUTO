@@ -104,7 +104,7 @@ const put = async (l: Locataire, id: string, corps: unknown, cle: string = crypt
 };
 const lireChoix = async (l: Locataire, id: string) => {
   await b.viderDebit();
-  return requete(b.serveur, 'GET' as 'GET', `/api/v1/applications/${id}/hors-connexion`, { jeton: l.jeton });
+  return requete(b.serveur, 'GET', `/api/v1/applications/${id}/hors-connexion`, { jeton: l.jeton });
 };
 const manifesteDe = async (id: string): Promise<{ spec: Record<string, unknown> }> =>
   (
@@ -159,7 +159,9 @@ describe('APP-17 CLI-30 : le choix traverse la route dédiée (console) et arriv
     expect((await brut(`${H}/sites/${s.nom}/sw.js`)).statut).toBe(404);
     const t = await creerSite(b, A, undefined);
     await put(A, t.applicationId, { mode: 'lecture', routes: ['/'] });
-    expect(JSON.parse((await brut(`${H}/sites/${t.nom}/politique`)).corps).quotaOctets).toBe(100 * 1024 * 1024);
+    expect(
+      (JSON.parse((await brut(`${H}/sites/${t.nom}/politique`)).corps) as { quotaOctets: number }).quotaOctets,
+    ).toBe(100 * 1024 * 1024);
   });
 
   it('APP-17 : un site qui n’est pas statique doit lister ses pages (422) ; le choix explicite garde les routes du fichier', async () => {

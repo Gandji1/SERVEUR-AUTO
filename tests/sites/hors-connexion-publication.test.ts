@@ -34,7 +34,7 @@ function memoire(): PorteSites & { contenu: Map<string, Map<string, Uint8Array>>
   return {
     contenu,
     preparer: (s) => {
-      contenu.set(s, contenu.get(s) ?? new Map());
+      contenu.set(s, contenu.get(s) ?? new Map<string, Uint8Array>());
       return Promise.resolve();
     },
     deposer: (s, c, o) => {

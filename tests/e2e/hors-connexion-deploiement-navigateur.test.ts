@@ -47,7 +47,11 @@ afterAll(async () => {
   for (const o of ouverts) {
     await o.ctx.close().catch(() => undefined);
     o.serveur.closeAllConnections();
-    await new Promise<void>((ok) => o.serveur.close(() => ok()));
+    await new Promise<void>((ok) => {
+      o.serveur.close(() => {
+        ok();
+      });
+    });
   }
   await navigateur.close();
   await b.fermer();
@@ -85,7 +89,7 @@ const SITE: readonly FichierSite[] = [
 ];
 
 interface Banc2 {
-  readonly origine: string;
+  origine: string;
   coupe: boolean;
   readonly vues: string[];
 }
@@ -159,7 +163,7 @@ async function deploiement(
 ): Promise<{ nom: string; applicationId: string; active: boolean }> {
   const r = offlineDuChoix(choix, undefined, true);
   if (!r.ok) throw new Error(r.message);
-  const s = await creerSite(b, l, r.valeur);
+  const s = await creerSite(b, l, r.valeur as Record<string, unknown> | undefined);
   return { nom: s.nom, applicationId: s.applicationId, active: r.valeur !== undefined };
 }
 

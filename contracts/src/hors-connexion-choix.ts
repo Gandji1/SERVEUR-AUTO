@@ -130,7 +130,7 @@ export function offlineDuChoix(
       );
     return { ok: true, valeur: undefined };
   }
-  if (choix.mode === 'ilot_local' && !ILOT_LOCAL_LIVRE)
+  if ((choix.mode as string) === 'ilot_local' && !(ILOT_LOCAL_LIVRE as boolean))
     return refus(
       'OFFLINE_ISLAND_NOT_DELIVERED',
       501,
@@ -158,9 +158,9 @@ export function offlineDuChoix(
 
 /** Le choix tel que le manifeste le dit (affichage dans la console, `GET`) : la table lue à l'envers. */
 export function choixDeLOffline(offline: BlocOffline | undefined): ChoixHorsConnexion {
-  const mode =
-    (MODES_HORS_CONNEXION.find((m) => NIVEAU_DU_MODE[m] === offline?.level && offline.level !== 'aucun') as
-      ModeHorsConnexion | undefined) ?? MODE_PAR_DEFAUT;
+  const mode: ModeHorsConnexion =
+    MODES_HORS_CONNEXION.find((m) => NIVEAU_DU_MODE[m] === offline?.level && offline.level !== 'aucun') ??
+    MODE_PAR_DEFAUT;
   if (mode === 'desactive') return { mode };
   return {
     mode,
@@ -181,7 +181,7 @@ export function fusionnerChoixDansManifeste<T extends { spec: Record<string, unk
   const statique = manifeste.spec['class'] === 'statique';
   const r = offlineDuChoix(choix, existant, statique);
   if (!r.ok) return r;
-  const { offline: _retire, ...reste } = manifeste.spec as Record<string, unknown>;
-  void _retire;
+  const reste: Record<string, unknown> = { ...manifeste.spec };
+  delete reste['offline'];
   return { ok: true, valeur: { ...manifeste, spec: r.valeur === undefined ? reste : { ...reste, offline: r.valeur } } };
 }
