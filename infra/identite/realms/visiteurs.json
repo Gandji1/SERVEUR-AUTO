@@ -99,7 +99,7 @@
     },
     {
       "alias": "souverain-visiteurs-second-facteur",
-      "description": "Second facteur facultatif : exigé dès qu'un facteur est configuré",
+      "description": "Second facteur FACULTATIF : exigé si le compte a configuré une clé, un code ou des codes de secours (flux à plat : un sous-flux imbriqué fait échouer la connexion)",
       "providerId": "basic-flow",
       "topLevel": false,
       "builtIn": false,
@@ -112,39 +112,23 @@
           "userSetupAllowed": false
         },
         {
-          "flowAlias": "souverain-visiteurs-facteurs",
-          "requirement": "REQUIRED",
-          "priority": 20,
-          "authenticatorFlow": true,
-          "userSetupAllowed": false
-        }
-      ]
-    },
-    {
-      "alias": "souverain-visiteurs-facteurs",
-      "description": "Clé de sécurité, code à usage unique (TOTP) ou code de secours (ADM-03)",
-      "providerId": "basic-flow",
-      "topLevel": false,
-      "builtIn": false,
-      "authenticationExecutions": [
-        {
           "authenticator": "webauthn-authenticator",
           "requirement": "ALTERNATIVE",
-          "priority": 10,
+          "priority": 20,
           "authenticatorFlow": false,
           "userSetupAllowed": false
         },
         {
           "authenticator": "auth-otp-form",
           "requirement": "ALTERNATIVE",
-          "priority": 20,
+          "priority": 30,
           "authenticatorFlow": false,
           "userSetupAllowed": false
         },
         {
           "authenticator": "auth-recovery-authn-code-form",
           "requirement": "ALTERNATIVE",
-          "priority": 30,
+          "priority": 40,
           "authenticatorFlow": false,
           "userSetupAllowed": false
         }

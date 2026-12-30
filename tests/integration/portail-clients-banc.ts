@@ -130,6 +130,62 @@ export async function seConnecterChezKeycloak(
   return jusquAuRetour(r, p, retour, urlAction);
 }
 
+/** Résultat d'une tentative de connexion : soit le retour (code et état), soit la page que Keycloak a affichée à la place. */
+export interface TentativeConnexion {
+  retour?: URL;
+  statut: number;
+  page: string;
+}
+
+/**
+ * Connexion par le formulaire de Keycloak avec, si le serveur le demande ET que `codeOtp` est fourni, le second facteur
+ * (formulaire `kc-otp-login-form`). Ne lève pas d'erreur sur un refus : la page est renvoyée pour que l'essai la lise.
+ */
+export async function tenterConnexionChezKeycloak(
+  adresse: string,
+  retour: string,
+  login: string,
+  mdp: string,
+  codeOtp?: () => string,
+): Promise<TentativeConnexion> {
+  const p: Pot = new Map();
+  const page = await aller(adresse, p);
+  const html = await page.text();
+  const action = /<form[^>]*id="kc-form-login"[^>]*action="([^"]+)"/.exec(html)?.[1];
+  if (action === undefined) throw new Error(`formulaire introuvable (${String(page.status)}) : ${html.slice(0, 300)}`);
+  const urlAction = decoder(action, adresse);
+  let courant = await aller(urlAction, p, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ username: login, password: mdp, credentialId: '' }),
+  });
+  let courantUrl = urlAction;
+  let otpEnvoye = false;
+  for (let i = 0; i < 12; i++) {
+    const loc = courant.headers.get('location');
+    if (loc !== null) {
+      if (loc.startsWith(retour)) return { retour: new URL(loc), statut: courant.status, page: '' };
+      courantUrl = new URL(loc, courantUrl).toString();
+      courant = await aller(courantUrl, p);
+      continue;
+    }
+    const corps = await courant.text();
+    const formOtp = /<form[^>]*id="kc-otp-login-form"[^>]*action="([^"]+)"/.exec(corps)?.[1];
+    if (formOtp !== undefined && codeOtp !== undefined && !otpEnvoye) {
+      otpEnvoye = true;
+      courantUrl = decoder(formOtp, courantUrl);
+      courant = await aller(courantUrl, p, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ otp: codeOtp(), login: 'Sign In' }),
+      });
+      continue;
+    }
+    return { statut: courant.status, page: corps };
+  }
+  throw new Error('trop de redirections');
+}
+
 export interface ReponseAppel {
   statut: number;
   corps: Record<string, unknown>;

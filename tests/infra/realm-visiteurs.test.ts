@@ -44,16 +44,19 @@ describe('SVC-03 — second facteur facultatif pour les visiteurs', () => {
       ['souverain-formulaire-temporise', 'REQUIRED'],
       ['souverain-visiteurs-second-facteur', 'CONDITIONAL'],
     ]);
+    // Flux À PLAT : un sous-flux imbriqué dans le sous-flux conditionnel fait échouer toute connexion d'un compte SANS facteur
+    // sur Keycloak 26.8.2 (invalid_user_credentials ; éprouvé par tests/integration/visiteurs-second-facteur.test.ts).
+    // Clé de sécurité, TOTP ou code de secours (ADM-03) : l'un des trois suffit, mais seulement si un facteur est configuré.
     expect(etapes('souverain-visiteurs-second-facteur')).toEqual([
       ['conditional-user-configured', 'REQUIRED'],
-      ['souverain-visiteurs-facteurs', 'REQUIRED'],
-    ]);
-    // Clé de sécurité, TOTP ou code de secours (ADM-03) : l'un des trois suffit.
-    expect(etapes('souverain-visiteurs-facteurs')).toEqual([
       ['webauthn-authenticator', 'ALTERNATIVE'],
       ['auth-otp-form', 'ALTERNATIVE'],
       ['auth-recovery-authn-code-form', 'ALTERNATIVE'],
     ]);
+    for (const f of realm.authenticationFlows)
+      for (const e of f.authenticationExecutions)
+        if (e.flowAlias !== undefined && f.alias === 'souverain-visiteurs-second-facteur')
+          throw new Error(`sous-flux imbriqué dans le flux conditionnel : ${e.flowAlias}`);
   });
   it('SVC-03 : le visiteur peut enrôler un facteur, jamais d’office (aucune action requise par défaut) ; récupération par lien de 30 min', () => {
     const a = (n: string) => realm.requiredActions.find((r) => r.alias === n);
