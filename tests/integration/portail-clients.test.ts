@@ -7,8 +7,8 @@
  */
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
-import { demanderCreation, type Moteur } from '../../apps/api/src/domaine/applications.js';
-import type { ObjetKube, PorteEspaces } from '../../apps/api/src/domaine/deploiement.js';
+import { type Moteur } from '../../apps/api/src/domaine/applications.js';
+import type { PorteEspaces } from '../../apps/api/src/domaine/deploiement.js';
 import { ErreurMetier } from '../../apps/api/src/domaine/erreurs.js';
 import { inscrireOuRetrouver, quotasInscrits } from '../../apps/api/src/domaine/inscription-locataires.js';
 import { changerEtatOrganisation } from '../../apps/api/src/domaine/organisations.js';
@@ -40,7 +40,7 @@ const mdp = (): string => `Mdp-${randomBytes(10).toString('hex')}`;
 
 const ctx = () => ({ auteur: 'essai:portail', correlation: randomBytes(8).toString('hex') });
 const grappe: PorteEspaces = {
-  appliquer: (_objets: readonly ObjetKube[]) => Promise.resolve(),
+  appliquer: () => Promise.resolve(),
   supprimer: () => Promise.resolve(),
   supprimerEspace: () => Promise.resolve(),
   espaceExiste: () => Promise.resolve(true),

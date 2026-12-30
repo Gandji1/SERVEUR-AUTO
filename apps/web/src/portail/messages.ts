@@ -77,4 +77,53 @@ export const frDepot = {
   'hc.console.action': 'Hors connexion',
   'hc.console.confirmation.titre': 'Changement du hors connexion',
   'hc.depot.journal': 'Choix hors connexion joint au déploiement : {mode}.',
+  // D32 (décision de l'utilisateur, à signer) : portail des clients, inscription ouverte sans validation.
+  'inscription.titre': 'Déployez votre site sur SouverainNet',
+  'inscription.intro':
+    'Créez votre compte en une minute, sans attendre de validation : vous obtenez votre propre espace, vous y déposez votre site et la plateforme l’héberge. Vos données restent séparées de celles des autres clients.',
+  'inscription.bouton': 'Se connecter / Créer mon compte',
+  'inscription.aide':
+    'Vous êtes conduit au formulaire sécurisé de la plateforme, puis ramené ici. Un second facteur (clé de sécurité ou code) est possible, jamais obligatoire.',
+  'inscription.courriel':
+    'Le courriel saisi n’est pas vérifié pour l’instant : ne comptez pas dessus pour retrouver un mot de passe perdu, notez-le dans un gestionnaire de mots de passe.',
+  'portail.erreur.SIGNUP_RATE_LIMITED':
+    'Trop d’inscriptions depuis votre adresse pour l’instant : réessayez dans une heure.',
+  'portail.erreur.SIGNUP_CAPACITY_REACHED':
+    'Les inscriptions du jour sont closes : réessayez demain, ou contactez l’administrateur de la plateforme.',
+  'portail.erreur.ACCOUNT_SUSPENDED': 'Ce compte est suspendu : contactez l’administrateur de la plateforme.',
+  'portail.erreur.ORGANIZATION_SUSPENDED':
+    'Votre organisation est suspendue : vos sites restent conservés, contactez l’administrateur de la plateforme.',
+  'portail.erreur.inconnue':
+    'La connexion n’a pas abouti ({code}). Recommencez ; si cela persiste, contactez l’administrateur.',
+  'portail.chargement': 'Vérification de votre connexion…',
+  'portail.jeton.titre': 'Automatisation : accès par jeton d’API',
+  'portail.jeton.aide':
+    'Pour les scripts et l’intégration continue, un jeton d’API remplace la connexion par compte. Il est tenu en mémoire de cette page seulement.',
+  'compte.organisation': 'Votre organisation : {nom} (identifiant {identifiant}).',
+  'compte.plafonds':
+    'Plafonds de protection : {applications} application(s), {disque} octets de disque, {deploiements} déploiement(s) par heure. L’administrateur peut les relever pour vous ; ce ne sont pas des tarifs.',
+  'compte.nom': 'Nom de l’organisation',
+  'compte.enregistrer': 'Enregistrer le nom',
+  'compte.renomme': 'Nom de l’organisation enregistré.',
+  'compte.deconnexion': 'Se déconnecter',
+  'compte.deconnexion.impossible': 'La déconnexion n’a pas abouti. Fermez ce navigateur pour fermer la session.',
+  'tarifs.titre': 'Tarifs en vigueur',
+  'tarifs.intro':
+    'Ce sont les tarifs que la plateforme applique à tous ses clients, y compris vous. Ils sont lus en direct ; un tarif nul veut dire usage gratuit, avec une facture à zéro.',
+  'tarifs.devise': 'Devise de facturation : {devise}.',
+  'tarifs.devise.absente': 'La devise de facturation n’est pas encore publiée : aucun montant n’est annoncé.',
+  'tarifs.classe': 'Classe {classe}',
+  'tarifs.en_vigueur': 'Tarif en vigueur : {libelle}',
+  'tarifs.gratuit': 'Usage gratuit : tous les prix de cette classe sont nuls.',
+  'tarifs.aucun': 'Aucun plan tarifaire en vigueur pour cette classe : aucun montant n’est annoncé.',
+  'tarifs.ligne': '{ressource} : {prix} {devise} par {unite}',
+  'tarifs.ressource.processeur': 'Processeur',
+  'tarifs.ressource.memoire': 'Mémoire',
+  'tarifs.ressource.stockage': 'Stockage',
+  'tarifs.ressource.trafic': 'Trafic',
+  'tarifs.ressource.sauvegardes': 'Sauvegardes',
+  'tarifs.unite.coeur_mois': 'cœur et par mois',
+  'tarifs.unite.gio_mois': 'Gio et par mois',
+  'tarifs.unite.gio': 'Gio',
+  'tarifs.illisible': 'Les tarifs ne sont pas lisibles pour l’instant.',
 } as const;

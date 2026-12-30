@@ -8,13 +8,30 @@ import type { Serveur } from '../../apps/api/src/http/serveur.js';
 export const ORIGINE_PORTAIL = 'https://portail.essai.invalid';
 
 /** Importe le fichier de configuration du dépôt tel quel (seuls le nom du realm, le domaine et le TLS d'essai changent). */
-export async function creerRealmLocataires(kc: string, admin: string, realm: string, domaine: string): Promise<void> {
+export async function creerRealmLocataires(
+  kc: string,
+  admin: string,
+  realm: string,
+  domaine: string,
+  retour?: string,
+  deconnexion?: string,
+): Promise<void> {
   const brut = readFileSync(new URL('../../infra/identite/realms/locataires.json', import.meta.url), 'utf8');
   const r = JSON.parse(brut.replaceAll('${DOMAINE_PLATEFORME}', domaine)) as Record<string, unknown>;
   // L'import par fichier ignore les clés inconnues, pas l'API d'administration : le commentaire du fichier est retiré.
   delete r['_commentaire'];
   r['realm'] = realm;
   r['sslRequired'] = 'none';
+  if (retour !== undefined) {
+    // Navigateur réel : l'adresse de retour est celle du frontal d'essai (http, port choisi à l'écoute).
+    const c = (
+      r['clients'] as { clientId: string; redirectUris?: string[]; attributes?: Record<string, string> }[]
+    ).find((x) => x.clientId === 'souverain-portail');
+    if (c !== undefined) {
+      c.redirectUris = [retour];
+      c.attributes = { ...c.attributes, 'post.logout.redirect.uris': deconnexion ?? retour };
+    }
+  }
   const rep = await fetch(`${kc}/admin/realms`, {
     method: 'POST',
     headers: { authorization: `Bearer ${admin}`, 'content-type': 'application/json' },
@@ -26,7 +43,9 @@ export async function creerRealmLocataires(kc: string, admin: string, realm: str
 type Pot = Map<string, string>;
 const entete = (p: Pot): string => [...p].map(([k, v]) => `${k}=${v}`).join('; ');
 async function aller(url: string, p: Pot, init: RequestInit = {}): Promise<Response> {
-  const r = await fetch(url, { ...init, redirect: 'manual', headers: { ...init.headers, cookie: entete(p) } });
+  const entetes = new Headers(init.headers);
+  entetes.set('cookie', entete(p));
+  const r = await fetch(url, { ...init, redirect: 'manual', headers: entetes });
   for (const c of r.headers.getSetCookie()) {
     const [kv = ''] = c.split(';');
     const i = kv.indexOf('=');
