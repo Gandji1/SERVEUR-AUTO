@@ -7,13 +7,20 @@ ICI="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RACINE="$(cd "$ICI/../../.." && pwd)"
 CONFIG="${1:-$RACINE/vitest.config.ts}"
 cd "$RACINE" || exit 1
-restaurer() { git checkout -q -- clients/agent/installateur-leger infra/livraison/construire.sh; }
+MUTES=(clients/agent/installateur-leger/installer-linux.sh clients/agent/installateur-leger/installer-macos.sh
+  clients/agent/installateur-leger/installer-windows.ps1 clients/agent/installateur-leger/publier.sh infra/livraison/construire.sh)
+restaurer() { git checkout -q -- "${MUTES[@]}"; }
 trap restaurer EXIT
 muter() { # fichier ancien nouveau
   python3 -I - "$1" "$2" "$3" <<'PY'
 import sys
 p, a, b = sys.argv[1:4]
 t = open(p, encoding='utf-8').read()
+if a.startswith('LIGNES:'):  # supprime toutes les lignes qui contiennent le motif
+    mot = a[7:]
+    assert mot in t, "motif absent : " + mot
+    open(p, 'w', encoding='utf-8').write(''.join(l for l in t.splitlines(True) if mot not in l))
+    sys.exit(0)
 assert a in t, "motif absent : " + a
 b = b.replace('@@REMPLIR@@', 'x' * 1100000)  # un argument de ligne de commande est limité : le remplissage se fait ici
 open(p, 'w', encoding='utf-8').write(t.replace(a, b, 1))
@@ -22,6 +29,7 @@ PY
 ECHECS=0
 essai() { # nom fichier ancien nouveau [fichier-test]
   local nom=$1 fichier=$2 test=${5:-tests/clients/installateur-leger.test.ts}
+  [[ -z "${SEULEMENT:-}" || "$nom" =~ $SEULEMENT ]] || return 0   # SEULEMENT='motif' : ne rejoue que les mutations dont le nom correspond
   restaurer
   if ! muter "$fichier" "$3" "$4"; then echo "MUTATION IMPOSSIBLE : $nom"; ECHECS=$((ECHECS + 1)); return; fi
   if SOUVERAIN_AGENT=h46 npx vitest run -c "$CONFIG" "$test" >"/tmp/h46-mut.log" 2>&1; then
@@ -46,7 +54,7 @@ essai "non idempotent : rejoue le téléchargement (Linux)" $L 'rien à faire.";
     if dpkg'
 essai "installateur de plus d'un Mio (Linux)" $L '#!/bin/sh' "#!/bin/sh
 # @@REMPLIR@@"
-essai "script sans refus quand l'adresse manque (Linux)" $L 'refus 3 "installateur non publié : l'"'"'adresse' ': "installateur non publié : l'"'"'adresse'
+essai "script sans refus quand l'adresse manque (Linux, tous les refus « non publié » retirés)" $L 'LIGNES:installateur non publié' ''
 essai "installation sans accord de la personne (Linux)" $L 'OUI=non HORS_LIGNE=non' 'OUI=oui HORS_LIGNE=non'
 essai "http accepté sans mode essai (Linux)" $L '[ "$HTTP_ESSAI" = oui ] || refus 3 "adresse non sécurisée dans cet installateur (https exigé)"' ':'
 essai "retour en arrière accepté (Linux)" $L 'if dpkg --compare-versions "$INSTALLE" gt "$VERSION_PAQUET"; then refus 6' 'if false; then refus 6'
@@ -55,7 +63,7 @@ essai "non idempotent (macOS)" $M 'if [ "$INSTALLE" = "$VERSION_PAQUET" ]; then 
 essai "somme non vérifiée (macOS)" $M 'if [ "$REEL" != "$SOMME_PAQUET" ]; then' 'if false; then'
 essai "adresse du paquet non contrôlée à la publication" $P '[ "${URL##*/}" = "$NOM" ] ||' 'true ||'
 essai "http accepté à la publication sans --essai-http" $P "else RE='^https://'; fi" "else RE='^https?://'; fi"
-essai "somme non incrustée à la publication" $P '-e "s|^SOMME_PAQUET=.*|SOMME_PAQUET='"'"'$SOMME'"'"'"' ''
+essai "somme non incrustée à la publication" $P '-e "s|^SOMME_PAQUET=.*|SOMME_PAQUET='"'"'$SOMME'"'"'|"' ''
 essai "redirection permise (Windows)" $W '-MaximumRedirection 0' '-MaximumRedirection 5'
 essai "installation muette (Windows)" $W "'/qb'" "'/qn'"
 essai "somme sans refus (Windows)" $W 'Refus 5 "SOMME FAUSSE' 'Write-Host "SOMME FAUSSE'
