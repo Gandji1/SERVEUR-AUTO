@@ -32,6 +32,9 @@ sur chaque poste, déposez vos fichiers dans `/etc/souverain/secrets`, montez le
 commandes 3 à 5 sur chaque poste, socles d'abord, serveurs de contrôle ensuite (ordre : `docs/exploitation/installation-multi-postes.md` §3).
 Les rôles de grappe sont posés une fois par région depuis un serveur de contrôle.
 
+**Ajouter une machine plus tard** (sans l'inventaire complet des autres) : `./installer jeton-jonction` (serveur de contrôle), `./installer joindre` (nouvelle machine),
+`./installer admettre-machine`, `./installer retirer-machine`, `./installer machines`. Pas à pas, format du code et limites : `docs/exploitation/ajouter-une-machine.md`.
+
 ## Désinstaller
 
 `sudo ./installer desinstaller inventaire.yaml --role <rôle> --simuler`, puis sans `--simuler`. Les secrets, les données et les
