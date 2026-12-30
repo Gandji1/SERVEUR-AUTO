@@ -62,6 +62,24 @@ version = v2.6.0
 image = docker.io/dxflrs/garage
 empreinte = sha256:4b5a318fc9fe2fbec5d3af590eeafe05d83492e6411266fa0b9e215c20264013
 
+# Binaires Garage des nœuds de stockage sur appareils (Android, postes Linux/Windows/macOS). Sommes relevées par
+# infra/installation/preparer-garage-poste.sh (chaîne recalculée à partir de l'index figé ci-dessus). Décision de l'utilisateur
+# (MOA) d'enregistrer ces sommes, À SIGNER ; non recoupées avec le site officiel des binaires (injoignable depuis le banc).
+[garage-poste]
+adr = ADR-07
+version = v2.6.0
+fichier_amd64 = garage-x86_64-v2.6.0
+sha256_amd64 = c270bd65431ca32f0b0d5df23bab71e3b64a08517fdf9037968f146ed17c51c7
+fichier_arm64 = garage-aarch64-v2.6.0
+sha256_arm64 = 529903efab83da4a0284e66891edcec6491af26e2dacca148f860245d39e7ff4
+
+[garage-android]
+adr = ADR-07
+version = v2.6.0
+fichier = garage-aarch64-v2.6.0
+source = extrait de l'image figée [garage], manifeste arm64 sha256:5de822389154e6c59bf8906097ec1ed48adcc9d159f08f8691b73654e2573a4b, couche sha256:274de7e2d5c54ebd60e205b12be4270af0c08600039745304cf829588ce4ceed (/garage)
+sha256 = 529903efab83da4a0284e66891edcec6491af26e2dacca148f860245d39e7ff4
+
 [longhorn]
 adr = ADR-08
 version = v1.12.2

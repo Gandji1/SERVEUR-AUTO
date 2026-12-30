@@ -368,7 +368,12 @@ cmd_admettre() {
 # =====================================================================================================================
 
 # Recopie terminée : plus aucune version historique de la disposition (tous les nœuds ont reçu leurs copies).
-garage_recopie_terminee() { ! garage_exec garage-0 layout history 2>/dev/null | tr -d '\r' | grep -qi 'historical'; }
+# Terminée = l'historique de la disposition ne mentionne plus de version « historical ». Une lecture qui échoue n'est JAMAIS terminée.
+garage_recopie_terminee() {
+  local h
+  h=$(garage_exec garage-0 layout history 2>/dev/null | tr -d '\r') || return 1
+  [[ "${h,,}" != *historical* ]]
+}
 
 jonction_attendre() { # description délai commande…
   local d=$1 delai=$2 t=0

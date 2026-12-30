@@ -514,11 +514,17 @@ describe('ENG-01 : binaire Garage figé par somme (amd64 et arm64) — refus net
     expect(existsSync(join(b.disque, 'garage'))).toBe(false);
     expect(existsSync(join(b.dir, 'reseau.log'))).toBe(false);
   });
-  it("ENG-01 : le versions.lock du dépôt est refusé tant que le MOA n'a pas figé les sommes (état actuel)", () => {
+  it("ENG-01 : le versions.lock du dépôt fige les sommes Garage décidées par le MOA (à signer) : plus de refus « à figer »", () => {
+    const lock = readFileSync(`${R}/versions.lock`, 'utf8');
+    expect(lock).toMatch(/^\[garage-poste\]$/m);
+    expect(lock).toMatch(/^sha256_amd64 = c270bd65431ca32f0b0d5df23bab71e3b64a08517fdf9037968f146ed17c51c7$/m);
+    expect(lock).toMatch(/^sha256_arm64 = 529903efab83da4a0284e66891edcec6491af26e2dacca148f860245d39e7ff4$/m);
     const b = pret();
     const r = lancer(b, 'poser', [], { SOUVERAIN_VERSIONS_LOCK: `${R}/versions.lock` });
-    expect(r.code, r.out).toBe(4);
-    expect(r.out).toMatch(/version à figer par le MOA/);
+    // Les sommes sont figées : le refus « version à figer » disparaît ; sans binaire déposé, le rôle refuse autrement (rien n'est téléchargé).
+    expect(r.out).not.toMatch(/version à figer par le MOA/);
+    expect(r.code, r.out).not.toBe(0);
+    expect(existsSync(join(b.racine, 'usr/local/bin/souverain-garage'))).toBe(false);
   });
   it("ENG-01 : sans sha256 de l'architecture, ou à sha256 invalide, refus code 4", () => {
     const sans = `${lockSansPoste()}\n[garage-poste]\nadr = ADR-07\nversion = v2.6.0\nsha256_arm64 = ${'a'.repeat(64)}\n`;

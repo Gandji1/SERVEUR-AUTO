@@ -1962,7 +1962,9 @@
       "defaut": "`~/Library/LaunchAgents`",
       "lieu": "essais, rarement",
       "renvoi": "infra/installation/lib/poste-macos.sh ; docs/exploitation/noeuds-stockage-appareils.md",
-      "note": "dossier où l'agent `launchd` du nœud macOS est écrit",
+      "note": "dossier où l'agent `launchd` du nœud macOS est écrit"
+    },
+    {
       "nom": "SOUVERAIN_INVENTAIRE",
       "nature": "config",
       "obligatoire": "non",
