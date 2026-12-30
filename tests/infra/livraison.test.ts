@@ -253,6 +253,53 @@ describe('ENG-08 ENG-01 : construction des deux archives', () => {
   });
 });
 
+describe('CLI-08 CLI-03 : la livraison UTILISATEUR (installateurs légers) est séparée du kit du MOA', () => {
+  const dossier = (sortie: string): string => join(sortie, 'utilisateur');
+
+  it('CLI-08 : utilisateur/ porte un installateur par système, génériques, chacun très en deçà de 1 048 576 octets, avec ses sommes', () => {
+    const d = dossier(sortie1);
+    const attendus = [
+      'installer-linux.sh',
+      'installer-macos.sh',
+      'installer-windows.ps1',
+      'LISEZMOI-UTILISATEUR.md',
+      'SHA256SUMS',
+    ];
+    expect(readdirSync(d).sort()).toEqual([...attendus].sort());
+    let total = 0;
+    for (const f of attendus) {
+      const taille = statSync(join(d, f)).size;
+      total += taille;
+      expect(taille, f).toBeLessThan(32 * 1024);
+    }
+    expect(total).toBeLessThan(1_048_576); // les trois systèmes ensemble tiennent encore en moins d'un Mio
+    expect(sh('sha256sum', ['-c', 'SHA256SUMS'], { cwd: d }).status).toBe(0);
+    // Ni clé ni secret, aucune adresse externe renseignée : le modèle refuse net tant qu'il n'est pas publié.
+    for (const f of attendus)
+      expect(readFileSync(join(d, f), 'utf8'), f).not.toMatch(/BEGIN [A-Z ]*PRIVATE KEY|snk_[0-9a-f]{16}/);
+    for (const f of ['installer-linux.sh', 'installer-macos.sh']) {
+      const r = sh('sh', [join(d, f), '--oui']);
+      expect(r.status, f).toBe(3);
+      expect(r.stderr).toContain('installateur non publié');
+    }
+    expect(readFileSync(join(d, 'installer-windows.ps1'), 'utf8')).toContain("$UrlPaquet = '@URL@'");
+  });
+
+  it("ENG-08 : la livraison utilisateur est reproductible (mêmes octets, deux fois) et le kit du MOA porte l'outil de publication et son guide", () => {
+    for (const f of readdirSync(dossier(sortie1))) {
+      expect(sha(join(dossier(sortie2), f)), f).toBe(sha(join(dossier(sortie1), f)));
+    }
+    const d = extraire(sortie1, CLIENT, join(racineTmp, 'c-client-leger'));
+    for (const c of [
+      'clients/agent/installateur-leger/publier.sh',
+      'clients/agent/installateur-leger/installer-linux.sh',
+      'clients/agent/installateur-leger/installer-windows.ps1',
+      'docs/exploitation/client-installateur-leger.md',
+    ])
+      expect(existsSync(join(d, c)), c).toBe(true);
+  });
+});
+
 describe('ENG-08 ENG-10 : une archive altérée est REFUSÉE par la vérification', () => {
   it("ENG-08 : un octet changé dans un fichier de l'archive d'administration : `installer somme`, `simuler` et `poser` refusent (code 5)", () => {
     const d = extraire(sortie1, ADMIN, join(racineTmp, 'alt-admin'));

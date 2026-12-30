@@ -5,6 +5,11 @@ extensions souveraines, sans télémétrie, sans icône), l'outil de signature p
 D'ESSAI et le nécessaire pour fabriquer vos propres paquets. L'accès sans installation (navigateur seul) et le repli sous
 blocage sont dans `docs/exploitation/acces-sans-installation.md` et `client-repli.md`.
 
+**Cette archive est le KIT DU MOA, pas ce que reçoit l'utilisateur final.** L'utilisateur reçoit un seul petit fichier par système
+(moins de 8 Kio ; dossier `utilisateur/` du dossier de livraison, modèles génériques aussi dans `clients/agent/installateur-leger/`).
+Pour un paquet de votre construction : `bash clients/agent/installateur-leger/publier.sh <paquet> <url-de-votre-plateforme>`.
+Guide : `docs/exploitation/client-installateur-leger.md`.
+
 ## Les commandes (Linux, paquet d'essai)
 
 ```
