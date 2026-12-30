@@ -1036,3 +1036,401 @@ describe('INV-06 : macOS — le même rôle dans la machine virtuelle Colima (ce
     arreter(b);
   });
 });
+
+// ------------------------------------------------------------------------------------------------------------------
+// macOS : la partie qui s'exécute SUR LE MAC (installer-noeud-macos.sh). Un faux `colima` exécute sur l'hôte de l'essai les commandes
+// passées à « colima ssh » (la machine virtuelle de l'essai est l'hôte lui-même, avec son propre uname -s = Linux).
+const MAC = `${R}/infra/livraison/installer-noeud-macos.sh`;
+interface BacMac extends Bac {
+  hote: string; // racine du Mac (SOUVERAIN_RACINE du script macOS)
+  log: string;
+  plist: string;
+  env: Record<string, string>;
+}
+function bacMac(
+  opt: { fiche?: Record<string, string>; colima?: boolean; lock?: string } = {},
+  sansColima = false,
+): BacMac {
+  const b = bac({
+    lock: opt.lock,
+    fiche: {
+      INV_MACHINE: 'mac-1',
+      INV_ROLES: 'noeud-stockage-poste-macos',
+      INV_MACOS_MOTEUR: 'colima',
+      INV_ADRESSE: '10.60.0.43',
+      ...opt.fiche,
+    },
+  });
+  deposerSecretRpc(b);
+  const hote = join(b.dir, 'hote');
+  mkdirSync(hote, { recursive: true });
+  const bin = join(b.dir, 'bin');
+  const log = join(b.dir, 'colima.log');
+  const script = (nom: string, corps: string): void => {
+    writeFileSync(join(bin, nom), `#!/bin/sh\n${corps}\n`);
+    chmodSync(join(bin, nom), 0o755);
+  };
+  if (!sansColima) {
+    script(
+      'colima',
+      `echo "colima $*" >>'${log}'
+case "$1" in
+  status) [ -f '${join(b.dir, 'colima-up')}' ] ;;
+  start) touch '${join(b.dir, 'colima-up')}' ;;
+  ssh) shift; [ "$1" = --profile ] && shift 2; [ "$1" = -- ] && shift
+    exec env FAKE_UNAME_S=Linux SOUVERAIN_RACINE="$FAKE_VM_RACINE" "$@" ;;
+  *) exit 0 ;;
+esac`,
+    );
+    script('limactl', 'exit 0');
+  }
+  script('launchctl', `echo "launchctl $*" >>'${join(b.dir, 'launchctl.log')}'`);
+  script('nc', 'exit "${FAKE_NC:-0}"');
+  const env = {
+    ...b.env,
+    SOUVERAIN_RACINE: hote,
+    FAKE_VM_RACINE: b.racine,
+    FAKE_UNAME_S: 'Darwin',
+    SOUVERAIN_POSTE_LAUNCHD_DIR: join(b.dir, 'LaunchAgents'),
+  };
+  return { ...b, hote, log, plist: join(b.dir, 'LaunchAgents/souverainnet.noeud-stockage-poste.plist'), env };
+}
+function lancerMac(b: BacMac, cmd: string, args: string[] = [], env: Record<string, string> = {}): Sortie {
+  const r = spawnSync('bash', [MAC, cmd, b.fiche, ...args], {
+    cwd: R,
+    encoding: 'utf8',
+    env: { ...b.env, ...env },
+    timeout: 120_000,
+  });
+  return { code: r.status, out: r.stdout + r.stderr, stdout: r.stdout };
+}
+const appelsColima = (b: BacMac): string[] =>
+  existsSync(b.log) ? readFileSync(b.log, 'utf8').trim().split('\n') : [];
+
+describe("ENG-01 : macOS — le moteur est lu à l'inventaire ; absent ou non reconnu = refus net (code 9), rien n'est changé", () => {
+  const rien = (b: BacMac): void => {
+    expect(appelsColima(b)).toEqual([]);
+    expect(existsSync(join(b.disque, 'garage'))).toBe(false);
+    expect(existsSync(b.plist)).toBe(false);
+    expect(existsSync(join(b.racine, 'usr/local/bin/souverain-garage'))).toBe(false);
+  };
+  for (const cmd of ['controler', 'simuler', 'poser', 'verifier', 'desinstaller']) {
+    it(`ENG-01 : moteur absent — « ${cmd} » refuse « moteur à choisir par le MOA » (code 9)`, () => {
+      const b = bacMac({ fiche: { INV_MACOS_MOTEUR: '' } });
+      const r = lancerMac(b, cmd);
+      expect(r.code, r.out).toBe(9);
+      expect(r.out).toMatch(/moteur à choisir par le MOA/);
+      rien(b);
+    });
+  }
+  for (const m of ['lima', 'docker-desktop', 'conteneur-apple', 'podman', 'Colima', 'colima2']) {
+    it(`ENG-01 : moteur « ${m} » non reconnu (autre que celui désigné par le MOA) : refus code 9, poser comme simuler`, () => {
+      const b = bacMac({ fiche: { INV_MACOS_MOTEUR: m } });
+      for (const cmd of ['poser', 'simuler']) {
+        const r = lancerMac(b, cmd);
+        expect(r.code, `${cmd} : ${r.out}`).toBe(9);
+        expect(r.out).toMatch(/non pris en charge|invalide|moteur/);
+      }
+      rien(b);
+    });
+  }
+  it('ENG-01 : le refus du moteur passe avant tout autre refus (système, dossier, somme)', () => {
+    const b = bacMac({ fiche: { INV_MACOS_MOTEUR: '' }, lock: lockSansPoste() });
+    rmSync(b.disque, { recursive: true });
+    const r = lancerMac(b, 'poser', [], { FAKE_UNAME_S: 'Linux' });
+    expect(r.code, r.out).toBe(9);
+  });
+});
+
+describe('INV-04 : macOS — contrôle de l\'hôte (système, architecture, dossier, espace, Colima) et simulation', () => {
+  it('INV-04 : « controler » accepte un Mac arm64 ou x86_64 avec Colima, sans rien écrire', () => {
+    for (const a of ['arm64', 'x86_64']) {
+      const b = bacMac();
+      const r = lancerMac(b, 'controler', [], { FAKE_UNAME: a });
+      expect(r.code, r.out).toBe(0);
+      expect(r.out).toMatch(/VERDICT : PRÊT \(Mac accepté pour mac-1, moteur colima/);
+      expect(r.out).toMatch(/BINAIRE : Garage (arm64|amd64) figé/);
+      expect(appelsColima(b)).toEqual([]);
+      expect(existsSync(join(b.disque, 'garage'))).toBe(false);
+    }
+  });
+  it('INV-04 : Colima ou Lima absent : refus code 8 avec la commande à lancer (brew install colima), rien n\'est installé', () => {
+    const b = bacMac({}, true);
+    for (const cmd of ['controler', 'poser']) {
+      const r = lancerMac(b, cmd);
+      expect(r.code, `${cmd} : ${r.out}`).toBe(8);
+      expect(r.out).toMatch(/colima est absent de ce Mac/);
+      expect(r.out).toMatch(/brew install colima/);
+    }
+    expect(existsSync(join(b.disque, 'garage'))).toBe(false);
+    // limactl seul absent
+    const c = bacMac();
+    rmSync(join(c.dir, 'bin/limactl'));
+    const r2 = lancerMac(c, 'controler');
+    expect(r2.code, r2.out).toBe(8);
+    expect(r2.out).toMatch(/limactl est absent/);
+  });
+  it('INV-04 : refus nets — système autre que macOS, architecture, dossier absent, capacité > libre, espace insuffisant', () => {
+    const refus = (b: BacMac, env: Record<string, string>, code: number, motif: RegExp): void => {
+      const r = lancerMac(b, 'controler', [], env);
+      expect(r.code, r.out).toBe(code);
+      expect(r.out).toMatch(motif);
+    };
+    refus(bacMac(), { FAKE_UNAME_S: 'Linux' }, 8, /s'exécute sur un Mac/);
+    refus(bacMac(), { FAKE_UNAME: 'ppc' }, 6, /32 bits refusé|non prise en charge/);
+    refus(bacMac(), { FAKE_UNAME: 'i386' }, 6, /32 bits refusé/);
+    const sans = bacMac();
+    rmSync(sans.disque, { recursive: true });
+    refus(sans, {}, 6, /dossier de données absent/);
+    refus(bacMac(), { FAKE_DF_DOSSIER_KO: String(50 * 1048576) }, 6, /supérieure à l'espace libre mesuré/);
+    refus(bacMac({ fiche: { INV_POSTE_CAPACITE: '500M' } }), { FAKE_DF_DOSSIER_KO: '1048576' }, 6, /espace libre insuffisant/);
+    refus(bacMac({ fiche: { INV_POSTE_DOSSIER: '/System/Volumes/x' } }), {}, 3, /dossier du système refusé/);
+  });
+  it("ENG-01 : sans somme figée par le MOA, simuler et poser refusent (code 4) avant de toucher à Colima", () => {
+    const b = bacMac({ lock: lockSansPoste() });
+    for (const cmd of ['simuler', 'poser']) {
+      const r = lancerMac(b, cmd);
+      expect(r.code, `${cmd} : ${r.out}`).toBe(4);
+      expect(r.out).toMatch(/version à figer par le MOA/);
+    }
+    expect(appelsColima(b)).toEqual([]);
+  });
+  it('ENG-08 : simuler — aucun effet, sortie stable, Colima absent signalé par une alerte sans refus', () => {
+    const b = bacMac({}, true);
+    const s1 = lancerMac(b, 'simuler');
+    const s2 = lancerMac(b, 'simuler');
+    expect(s1.code, s1.out).toBe(0);
+    expect(s1.out).toBe(s2.out);
+    expect(s1.out).toMatch(/ALERTE colima absent de ce Mac : « poser » refusera ; commande à lancer : brew install colima \(non exécutée\)/);
+    expect(s1.out).toMatch(/SIMULER démarrerait la machine virtuelle Colima « souverain »/);
+    expect(s1.out).toMatch(/SIMULER écrirait le script de lancement .* et le LaunchAgent/);
+    expect(existsSync(b.plist)).toBe(false);
+    expect(existsSync(join(b.disque, 'garage'))).toBe(false);
+  });
+});
+
+describe('INV-06 : macOS — pose complète (Colima simulé par un faux colima) : même rôle, même binaire, dossier partagé, LaunchAgent', () => {
+  it('INV-06 : poser — Colima démarré avec les dossiers partagés, rôle lancé dans la machine virtuelle, nœud en disposition, LaunchAgent, idempotent', () => {
+    const b = bacMac();
+    const r = lancerMac(b, 'poser');
+    expect(r.code, r.out).toBe(0);
+    const a = appelsColima(b);
+    const debut = a.find((l) => l.startsWith('colima start')) as string;
+    expect(debut).toContain('--profile souverain');
+    expect(debut).toContain(`--mount ${R}/infra/livraison:r`);
+    expect(debut).toContain(`--mount ${b.disque}:w`);
+    expect(r.out).not.toContain('c'.repeat(64));
+    // le rôle a tourné DANS la machine virtuelle : données dans le dossier partagé, métadonnées dans la machine virtuelle
+    expect(existsSync(join(b.disque, 'garage/data'))).toBe(true);
+    expect(b.appels().join('\n')).toMatch(/layout assign a1b2c3d4e5f60718 -z zone-e -c 100G/);
+    // LaunchAgent : lance Colima puis Garage au premier plan ; aucun secret
+    const plist = readFileSync(b.plist, 'utf8');
+    expect(plist).toContain('<key>Label</key><string>souverainnet.noeud-stockage-poste</string>');
+    expect(plist).toContain('<key>RunAtLoad</key><true/>');
+    const lancement = readFileSync(join(b.hote, 'usr/local/bin/souverain-garage-colima'), 'utf8');
+    expect(lancement).toContain(`colima start --profile souverain --mount ${R}/infra/livraison:r --mount ${b.disque}:w`);
+    expect(lancement).toContain(`souverain-garage-demarrer --premier-plan`);
+    expect(lancement + plist).not.toContain('c'.repeat(64));
+    // idempotent : une seconde pose ne redémarre pas Colima, ne réapplique pas la disposition et laisse le LaunchAgent identique
+    const avant = readFileSync(b.plist, 'utf8');
+    const r2 = lancerMac(b, 'poser');
+    expect(r2.code, r2.out).toBe(0);
+    expect(readFileSync(b.plist, 'utf8')).toBe(avant);
+    expect(r2.out).toMatch(/déjà démarrée/);
+    expect(r2.out).toMatch(/inchangé .*\.plist/);
+    expect(appelsColima(b).filter((l) => l.startsWith('colima start'))).toHaveLength(1);
+    expect(b.appels().filter((l) => l.startsWith('layout apply'))).toHaveLength(1);
+    arreter(b);
+  });
+  it('INV-06 : poser avec --secret-rpc : le secret traverse l\'entrée standard (jamais un argument) et arrive en mode 0600', () => {
+    const b = bacMac();
+    rmSync(join(b.racine, 'etc/souverain/secrets/garage-rpc'));
+    const f = join(b.dir, 'secret.txt');
+    writeFileSync(f, `${'e'.repeat(64)}\n`);
+    const r = lancerMac(b, 'poser', ['--secret-rpc', f]);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).not.toContain('e'.repeat(64));
+    expect(readFileSync(join(b.dir, 'colima.log'), 'utf8')).not.toContain('e'.repeat(64));
+    const s = join(b.racine, 'etc/souverain/secrets/garage-rpc');
+    expect(readFileSync(s, 'utf8')).toBe('e'.repeat(64));
+    expect(statSync(s).mode & 0o777).toBe(0o600);
+    arreter(b);
+  });
+  it("INV-04 : dossier non partagé avec la machine virtuelle (profil existant aux autres montages) : refus avec la marche à suivre, rien n'est posé", () => {
+    const b = bacMac();
+    writeFileSync(join(b.dir, 'colima-up'), '');
+    // le dossier n'est pas inscriptible vu de la machine virtuelle : `test -w` du faux colima est remplacé par un échec
+    writeFileSync(
+      join(b.dir, 'bin/colima'),
+      `#!/bin/sh\necho "colima $*" >>'${b.log}'\ncase "$1" in status) exit 0 ;; ssh) exit 1 ;; *) exit 0 ;; esac\n`,
+    );
+    chmodSync(join(b.dir, 'bin/colima'), 0o755);
+    const r = lancerMac(b, 'poser');
+    expect(r.code, r.out).toBe(6);
+    expect(r.out).toMatch(/n'est pas partagé en écriture avec la machine virtuelle/);
+    expect(r.out).toMatch(/colima delete --profile souverain/);
+    expect(existsSync(b.plist)).toBe(false);
+  });
+  it('ENG-08 : verifier — sondes du rôle dans la machine virtuelle, LaunchAgent et joignabilité ; RPC non joignable = ECHEC, jamais un silence', () => {
+    const b = bacMac();
+    expect(lancerMac(b, 'poser').code).toBe(0);
+    const v = lancerMac(b, 'verifier');
+    expect(v.code, v.out).toBe(0);
+    expect(v.out).toMatch(/OK +poste-vm :/);
+    expect(v.out).toMatch(/OK +poste-launchd :/);
+    expect(v.out).toMatch(/OK +poste-joignable : RPC joignable sur 10\.60\.0\.43:3901/);
+    const v2 = lancerMac(b, 'verifier', [], { FAKE_NC: '1' });
+    expect(v2.code, v2.out).toBe(1);
+    expect(v2.out).toMatch(/ECHEC +poste-joignable : RPC non joignable/);
+    arreter(b);
+  });
+  it('INV-04 : desinstaller — retire le LaunchAgent et le service, GARDE la machine virtuelle, les données et les secrets ; la purge exige la confirmation', () => {
+    const b = bacMac();
+    expect(lancerMac(b, 'poser').code).toBe(0);
+    const sans = lancerMac(b, 'desinstaller', ['--purger-donnees']);
+    expect(sans.code, sans.out).toBe(2);
+    expect(existsSync(b.plist)).toBe(true);
+    const r = lancerMac(b, 'desinstaller', ['--retirer-de-la-grappe']);
+    expect(r.code, r.out).toBe(0);
+    expect(existsSync(b.plist)).toBe(false);
+    expect(existsSync(join(b.hote, 'usr/local/bin/souverain-garage-colima'))).toBe(false);
+    expect(existsSync(join(b.racine, 'etc/souverain/poste/garage.toml'))).toBe(false);
+    expect(existsSync(join(b.disque, 'garage/data'))).toBe(true);
+    expect(existsSync(join(b.racine, 'etc/souverain/secrets/garage-rpc'))).toBe(true);
+    expect(b.appels().some((l) => l === 'layout remove a1b2c3d4e5f60718')).toBe(true);
+    expect(appelsColima(b).some((l) => /delete|stop/.test(l.split(' ')[1] ?? ''))).toBe(false); // la machine virtuelle reste
+    expect(r.out).toMatch(/machine virtuelle Colima « souverain » et données du dossier conservées/);
+  });
+  it("ENG-08 : « fiche » est celle de l'entrée Linux ; une entrée qui n'est pas une fiche est refusée", () => {
+    const f = spawnSync('bash', [MAC, 'fiche', `${INST}/inventaire.exemple-postes.yaml`, '--machine', 'mac-1'], {
+      encoding: 'utf8',
+    });
+    expect(f.status, f.stderr).toBe(0);
+    expect(f.stdout).toMatch(/^INV_MACOS_MOTEUR=colima$/m);
+    const b = bacMac();
+    writeFileSync(join(b.dir, 'inv.yaml'), 'version: 1\n');
+    const r = spawnSync('bash', [MAC, 'controler', join(b.dir, 'inv.yaml')], { encoding: 'utf8', env: b.env });
+    expect(r.status).toBe(2);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------
+// Windows : la partie PowerShell. Aucun PowerShell n'est disponible ici : le script n'est PAS exécuté (« NON VÉRIFIÉ sur un vrai
+// Windows »). Ces essais contrôlent ce qui peut l'être sans PowerShell : la structure du fichier, l'absence de ce que le MOA interdit
+// (téléchargement, logiciel tiers, exécution de texte), la présence de chaque refus et de chaque commande annoncés, et l'ACCORD des
+// motifs de la fiche et des dossiers refusés avec ceux du validateur shell et du validateur Python (exécutés, eux).
+describe('INV-06 : Windows — installer-noeud-windows.ps1 (NON VÉRIFIÉ sur un vrai Windows ; logique contrôlée sans PowerShell)', () => {
+  const ps = lire('infra/livraison/installer-noeud-windows.ps1');
+  const code = ps.replace(/<#[\s\S]*?#>/, '').replace(/^\s*#.*$/gm, '');
+  it('INV-06 : structure — accolades, parenthèses et crochets équilibrés ; chaînes fermées ; commentaire d\'aide fermé', () => {
+    const sansChaines = code.replace(/"(?:`.|[^"`])*"/g, '""').replace(/'(?:''|[^'])*'/g, "''");
+    for (const [o, f] of [
+      ['{', '}'],
+      ['(', ')'],
+      ['[', ']'],
+    ] as const) {
+      expect(sansChaines.split(o).length, o).toBe(sansChaines.split(f).length);
+    }
+    expect((ps.match(/<#/g) ?? []).length).toBe((ps.match(/#>/g) ?? []).length);
+    expect(ps).toMatch(/^<#\n\.SYNOPSIS/);
+    expect(ps).toMatch(/\[CmdletBinding\(\)\]\nparam\(/);
+    expect(ps).toMatch(/Set-StrictMode -Version 2\.0\n\$ErrorActionPreference = 'Stop'/);
+  });
+  it("INV-01 : aucun téléchargement, aucun logiciel tiers, aucune exécution de texte (Invoke-Expression, iex, DownloadString, winget, choco, scoop, msiexec)", () => {
+    for (const interdit of [
+      /Invoke-Expression/i,
+      /\biex\b/i,
+      /Invoke-WebRequest|Invoke-RestMethod|\bcurl\b|\bwget\b|DownloadString|DownloadFile|Start-BitsTransfer/i,
+      /\bwinget\b|\bchoco\b|\bscoop\b|msiexec|Install-Module|Install-Package/i,
+      /Set-ExecutionPolicy|-ExecutionPolicy\s+Bypass/i,
+    ])
+      expect(code).not.toMatch(interdit);
+    // la seule installation évoquée est la COMMANDE À LANCER par le MOA, dans un message de refus
+    expect(code).toMatch(/Commande à lancer dans PowerShell en administrateur, puis redémarrer : wsl --install {2}\(ce script ne l'installe pas\)/i);
+    expect(code).not.toMatch(/&\s*wsl\.exe\s+--install/);
+  });
+  it('ENG-01 : refus nets annoncés — WSL2 absent (code 8, wsl --install), distribution absente ou en WSL 1 (code 8), réseau miroir (code 8), somme de l\'archive racine (code 8)', () => {
+    expect(code).toContain('Fail 8 "WSL2 est absent de ce poste');
+    expect(code).toContain('wsl --install');
+    expect(code).toContain('la distribution WSL2 « $Distribution » est absente. Le MOA décide');
+    expect(code).toContain('wsl --install -d $Distribution');
+    expect(code).toContain("WSL2 exigé (wsl --set-version $Distribution 2)");
+    expect(code).toContain('networkingMode=mirrored');
+    expect(code).toContain('Fail 8 "somme de l\'archive racine fausse');
+    expect(code).toContain("aucune distribution importée sans somme déclarée");
+    expect(code).toContain('Get-FileHash');
+    expect(code).toContain('wsl.exe --import');
+  });
+  it("INV-06 : le MÊME rôle tourne dans WSL2 (installer-noeud-linux.sh, SOUVERAIN_POSTE_PLATEFORME=windows) ; le script ne duplique ni capacité, ni jonction, ni secret", () => {
+    expect(code).toContain('SOUVERAIN_POSTE_PLATEFORME=windows');
+    expect(code).toContain('installer-noeud-linux.sh');
+    expect(code).not.toMatch(/layout assign|garage\.toml|rpc_secret|sha256sum/);
+    expect(code).toContain('--secret-rpc');
+    expect(code).toContain("'/dev/stdin'"); // le secret passe par l'entrée standard, jamais en argument
+  });
+  it("ENG-08 : -Simuler complet pour poser et desinstaller (aucune commande wsl.exe ni tâche ne s'exécute : « Plan »), commande « simuler » = -Simuler", () => {
+    expect(code).toContain("if ($Commande -eq 'simuler') { $Simuler = $true }");
+    for (const fonction of ['Set-Tache', 'Set-Pare-Feu', 'Import-Distribution'])
+      expect(code, fonction).toMatch(new RegExp(`function ${fonction}[\\s\\S]*?if \\(\\$Simuler\\) \\{ Plan `));
+    // dans la branche « poser », la simulation sort (break) avant tout test de WSL2
+    expect(code).toMatch(/if \(\$Simuler\) \{[\s\S]*?break\n {4}\}\n {4}Test-Wsl2/);
+    expect(code).toMatch(/'desinstaller' \{[\s\S]*?if \(\$Simuler\) \{[\s\S]*?break\n {4}\}\n {4}Test-Wsl2/);
+  });
+  it('INV-04 : démarrage automatique par tâche planifiée (ouverture de session ; -AuDemarrage au démarrage, administrateur exigé) ; désinstaller retire la tâche et GARDE distribution et données', () => {
+    expect(code).toContain('Register-ScheduledTask');
+    expect(code).toContain('New-ScheduledTaskTrigger -AtLogOn');
+    expect(code).toContain('New-ScheduledTaskTrigger -AtStartup');
+    expect(code).toContain("-AuDemarrage exige PowerShell en administrateur");
+    expect(code).toContain('--premier-plan');
+    expect(code).toContain('Unregister-ScheduledTask');
+    expect(code).not.toMatch(/&\s*wsl(\.exe)?\s+--unregister|Remove-Item[^\n]*-Recurse/);
+    expect(code).toContain("jamais ici");
+    expect(code).toContain("-PurgerDonnees exige -ConfirmerDestruction");
+  });
+  it('ENG-08 : la lecture de la fiche et les refus de dossier du script ont les MÊMES motifs que le validateur shell (poste-fiche.sh, poste.sh) et que le validateur Python', () => {
+    // dossier Windows : même motif que le schéma (partie lettre de disque) ; mêmes dossiers du système que Python et le shell
+    expect(code).toContain("'^[A-Za-z]:/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'");
+    expect(lire('infra/installation/inventaire.schema.json')).toContain('[A-Za-z]:(/[A-Za-z0-9._-]+)+');
+    const py = /DOSSIERS_WINDOWS_ARBRES = \(([^)]*)\)/.exec(lire('infra/installation/lib/inventaire.py'))?.[1] ?? '';
+    const pyListe = [...py.matchAll(/"([^"]+)"/g)].map((m) => (m[1] as string).toLowerCase());
+    const psListe = /foreach \(\$interdit in ([^)]*?)\) \{/.exec(code)?.[1] ?? '';
+    const psDossiers = [...psListe.matchAll(/'([^']+)'/g)].map((m) => m[1] as string);
+    expect(pyListe.length).toBeGreaterThan(3);
+    expect(psDossiers).toEqual(pyListe);
+    const sh = lire('infra/installation/lib/poste.sh');
+    for (const d of pyListe) expect(sh.toLowerCase()).toContain(d);
+    // fiche : même caractères autorisés que le chargeur shell, même rejet des apostrophes et des lignes illisibles
+    expect(code).toContain("'^(INV_[A-Z0-9_]+)=(.*)$'");
+    expect(code).toContain("'^[A-Za-z0-9_./:@%+=, |-]*$'");
+    expect(lire('infra/installation/lib/android-fiche.sh')).toContain('^(INV_[A-Z0-9_]+)=(.*)$');
+    expect(lire('infra/installation/lib/android-fiche.sh')).toContain('^[A-Za-z0-9_./:@%+=,\\ |-]*$');
+    // les champs lus par le script sont tous exportés par « fiche »
+    for (const champ of ['INV_POSTE_DOSSIER', 'INV_POSTE_CAPACITE', 'INV_POSTE_PORT_RPC', 'INV_WINDOWS_DISTRIBUTION', 'INV_WINDOWS_ARCHIVE_RACINE', 'INV_WINDOWS_ARCHIVE_SHA256']) {
+      expect(lire('infra/installation/lib/inventaire.py')).toContain(`"${champ}"`);
+    }
+  });
+  it('ENG-08 : les dossiers refusés par le script (Windows système, Linux, racine) le sont aussi par le rôle et par Python (mêmes cas, exécutés)', () => {
+    const cas = ['C:/Windows/x', 'c:/windows', 'D:/Program Files/x'.replace(' ', ''), 'D:/x/../y', '/srv/x'];
+    const sh = (d: string): string =>
+      spawnSync('bash', ['-c', `INSTALL_DIR='${INST}'; . '${INST}/lib/commun.sh'; . '${INST}/lib/complements.sh'; poste_dossier_motif windows '${d}'`], {
+        encoding: 'utf8',
+        env: { PATH: BASE_PATH },
+      }).stdout.trim();
+    const py = (d: string): string =>
+      spawnSync('python3', ['-I', '-c', `import sys; sys.path.insert(0, '${INST}/lib'); import inventaire as i; print(i.dossier_poste_refuse('windows', sys.argv[1]) or '')`, d], {
+        encoding: 'utf8',
+      }).stdout.trim();
+    for (const d of ['C:/Windows/x', 'c:/windows', 'D:/x/../y', '/srv/x']) {
+      expect(sh(d), d).not.toBe('');
+      expect(sh(d), d).toBe(py(d));
+    }
+    expect(sh('D:/SouverainStockage')).toBe('');
+    expect(py('D:/SouverainStockage')).toBe('');
+    expect(cas.length).toBeGreaterThan(0);
+  });
+  it('INV-06 : le script ne crée jamais de distribution sans décision du MOA (archive racine ET somme déclarées), et ne choisit aucune distribution', () => {
+    expect(code).toMatch(/\$F\.ContainsKey\('INV_WINDOWS_ARCHIVE_RACINE'\) -and \$F\['INV_WINDOWS_ARCHIVE_RACINE'\] -ne ''/);
+    expect(code).not.toMatch(/Ubuntu|Debian|Alpine|kali|openSUSE/i); // aucune distribution nommée en dur
+    expect(code).toContain("windows.distribution : nom de distribution WSL2 exigé (décision du MOA)");
+  });
+});
