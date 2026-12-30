@@ -134,6 +134,79 @@ export interface OptionsPasserelle {
   readonly certificatsInternes?: boolean;
   /** T4-01, T4-02 : accès sans installation (domaine d'amorçage, origines N0) ; sans amont d'API ni configuration, rien n'est généré. */
   readonly acces?: OptionsAcces;
+  /**
+   * INF-05, SEC-01 : accès durable de l'administrateur au panneau (docs/exploitation/acces-administrateur.md). ABSENT = le
+   * comportement d'avant : aucune exposition. Présent : la route du registre nommée `hote` n'est servie qu'aux sources du
+   * `reseau` (liste blanche, 403 sinon, avant tout relais) et seulement avec une autorité de certificats INTERNE.
+   */
+  readonly accesAdmin?: AccesAdmin;
+}
+
+/** Réseau d'administration déclaré par le MOA (inventaire `acces_admin`) : jamais public, jamais « tout le monde ». */
+export interface AccesAdmin {
+  readonly hote: string;
+  /** CIDR (IPv4 ou IPv6) d'un réseau privé : 10/8, 172.16/12, 192.168/16, 100.64/10 (VPN) ou fc00::/7. */
+  readonly reseau: string;
+}
+
+/** Plages dans lesquelles doit tenir tout réseau d'administration (même liste que infra/installation/lib/inventaire.py). */
+const PLAGES_ADMIN_PRIVEES: readonly string[] = [
+  '10.0.0.0/8',
+  '172.16.0.0/12',
+  '192.168.0.0/16',
+  '100.64.0.0/10',
+  'fc00::/7',
+];
+
+function analyserCidr(texte: string): { octets: number[]; prefixe: number } | null {
+  const m = /^([0-9a-fA-F.:]+)\/(\d{1,3})$/.exec(texte);
+  if (m === null) return null;
+  const octets = octetsIp(m[1] ?? '');
+  const prefixe = Number(m[2]);
+  if (octets === null || (m[1] ?? '').includes('%') || prefixe > octets.length * 8) return null;
+  return { octets, prefixe };
+}
+
+/** Vrai si les `n` premiers bits de `a` et `b` sont égaux. */
+function memesBits(a: readonly number[], b: readonly number[], n: number): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < n; i += 1) {
+    const mask = 0x80 >> (i % 8);
+    if (((a[i >> 3] ?? 0) & mask) !== ((b[i >> 3] ?? 0) & mask)) return false;
+  }
+  return true;
+}
+
+/** Erreurs d'un accès administrateur ; vide s'il peut entrer dans la configuration (échec fermé sur tout doute). */
+export function controlerAccesAdmin(a: AccesAdmin): string[] {
+  const e: string[] = [];
+  if (!NOM.test(a.hote) || a.hote.startsWith('*')) e.push(`accès administrateur : hôte « ${a.hote} » invalide`);
+  const c = analyserCidr(a.reseau);
+  if (c === null) {
+    e.push(`accès administrateur : réseau « ${a.reseau} » invalide (CIDR attendu)`);
+    return e;
+  }
+  if (c.prefixe === 0) e.push(`accès administrateur : réseau « ${a.reseau} » refusé (il admettrait tout le monde)`);
+  // Les bits hors préfixe doivent être nuls : « 10.0.0.5/8 » est une faute de frappe, pas un réseau.
+  const reste = c.octets.map((x, i) => {
+    const bits = Math.max(0, Math.min(8, c.prefixe - i * 8));
+    return x & (0xff >> bits);
+  });
+  if (reste.some((x) => x !== 0)) e.push(`accès administrateur : réseau « ${a.reseau} » : bits hors préfixe non nuls`);
+  const prive = PLAGES_ADMIN_PRIVEES.some((p) => {
+    const r = analyserCidr(p);
+    return (
+      r !== null &&
+      r.octets.length === c.octets.length &&
+      c.prefixe >= r.prefixe &&
+      memesBits(c.octets, r.octets, r.prefixe)
+    );
+  });
+  if (!prive)
+    e.push(
+      `accès administrateur : réseau « ${a.reseau} » refusé (public ou trop large : 10/8, 172.16/12, 192.168/16, 100.64/10 ou fc00::/7 exigés)`,
+    );
+  return e;
 }
 
 export interface NiveauxWaf {
@@ -476,7 +549,7 @@ export function lignesRelaisHorsConnexion(r: RoutePasserelle, o: OptionsPasserel
   ]);
 }
 
-function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
+function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle, reseauAutorise?: string): string {
   const i = '\t';
   return [
     `${r.nom} {`,
@@ -497,6 +570,13 @@ function bloc(r: RoutePasserelle, n: NiveauxWaf, o: OptionsPasserelle): string {
     `${i}}`,
     ...lignesJournal(o),
     `${i}route {`,
+    // INF-05, SEC-01 : liste blanche de sources AVANT tout relais ; l'adresse vue est celle de la connexion (aucun en-tête).
+    ...(reseauAutorise !== undefined
+      ? [
+          `${i}${i}@hors_reseau_admin not remote_ip ${reseauAutorise}`,
+          `${i}${i}respond @hors_reseau_admin "Accès réservé au réseau d'administration" 403`,
+        ]
+      : []),
     ...lignesRelaisHorsConnexion(r, o, `${i}${i}`),
     ...interieurRoute(r, n, o, `${i}${i}`),
     `${i}}`,
@@ -536,6 +616,14 @@ export function genererConfiguration(
   const publique = o.acme !== undefined && !autoriteInterne(o.acme, o.repertoiresAcmeInternes);
   if (publique && o.extensionsAlignees === undefined)
     throw new Error('autorité publique (ou non déclarée interne) sans liste des extensions alignées (DNS-18)');
+
+  if (o.accesAdmin !== undefined) {
+    const refus = controlerAccesAdmin(o.accesAdmin);
+    if (refus.length > 0) throw new Error(refus.join(' ; '));
+    // L'administration n'obtient JAMAIS un certificat d'une autorité publique : PKI interne exigée (PKI-01, INF-05).
+    if (publique)
+      throw new Error('accès administrateur refusé : autorité de certificats publique (PKI interne exigée)');
+  }
 
   for (const d of derogations)
     if (!derogationValide(d, o.maintenant)) {
@@ -582,9 +670,13 @@ export function genererConfiguration(
     niveaux.set(r.nom, n);
     if (n.prochaineBascule !== null && (prochaine === null || n.prochaineBascule.getTime() < prochaine))
       prochaine = n.prochaineBascule.getTime();
-    blocs.push(bloc(r, n, o));
+    blocs.push(bloc(r, n, o, r.nom === o.accesAdmin?.hote ? o.accesAdmin.reseau : undefined));
     relayes.push({ route: r, niveaux: n });
   }
+  if (o.accesAdmin !== undefined && !vus.has(o.accesAdmin.hote))
+    anomalies.push(
+      `accès administrateur : la route ${o.accesAdmin.hote} est absente du registre (ou écartée) : le panneau n'est PAS exposé`,
+    );
   const acces = genererBlocsAcces(relayes, o);
   blocs.push(...acces.blocs);
   anomalies.push(...acces.anomalies);

@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import type pg from 'pg';
 import { controlerOptionsAcces } from '../domaine/passerelles-acces.js';
 import {
+  controlerAccesAdmin,
   demarrerPlanificateurPasserelles,
   genererConfiguration,
   lireRegistrePasserelle,
@@ -106,6 +107,24 @@ export interface RegionPasserelles {
 }
 
 /**
+ * Accès durable de l'administrateur (docs/exploitation/acces-administrateur.md) : PASSERELLE_ACCES_ADMIN_HOTE et
+ * PASSERELLE_ACCES_ADMIN_RESEAU, posées ensemble par l'installateur depuis l'inventaire (`acces_admin`). Absentes : aucune exposition.
+ * Une seule des deux, ou une valeur refusée (réseau public, 0.0.0.0/0, hôte invalide) : refus au démarrage (échec fermé).
+ */
+export function accesAdminDeLEnvironnement(
+  env: Readonly<Record<string, string | undefined>>,
+): { hote: string; reseau: string } | undefined {
+  const hote = env['PASSERELLE_ACCES_ADMIN_HOTE'] ?? '';
+  const reseau = env['PASSERELLE_ACCES_ADMIN_RESEAU'] ?? '';
+  if (hote === '' && reseau === '') return undefined;
+  if (hote === '' || reseau === '')
+    throw new Error('PASSERELLE_ACCES_ADMIN_HOTE et PASSERELLE_ACCES_ADMIN_RESEAU vont ensemble (ou aucune)');
+  const refus = controlerAccesAdmin({ hote, reseau });
+  if (refus.length > 0) throw new Error(refus.join(' ; '));
+  return { hote, reseau };
+}
+
+/**
  * SOUVERAIN_PASSERELLES_CONFIG : fichier JSON `{ "regions": [{ "region", "cibles", "acme", "socketAdmin"?,
  * "dossierJournal"?, "dossierDonnees"?, "acces"? }] }` (acces : { amontApi, urlPowerDns? }, T4-01 et T4-02). OBLIGATOIRE en production, comme SOUVERAIN_DNS_CONFIG : sans lui, aucune
  * passerelle ne serait jamais régénérée (ni J+14 ni changement du registre), en silence. En dev, absent : aucune passerelle
@@ -139,6 +158,7 @@ export function passerellesDeLEnvironnement(
   if (!Array.isArray(brut.regions) || brut.regions.length === 0)
     throw new Error('SOUVERAIN_PASSERELLES_CONFIG : « regions » non vide attendu');
   const internes = repertoiresAcmeInternesDepuisEnvironnement(env);
+  const accesAdmin = accesAdminDeLEnvironnement(env);
   return brut.regions.map((r) => {
     if (typeof r.region !== 'string' || !/^[a-z][a-z0-9-]{1,30}$/.test(r.region))
       throw new Error('SOUVERAIN_PASSERELLES_CONFIG : région invalide');
@@ -150,6 +170,7 @@ export function passerellesDeLEnvironnement(
       repertoiresAcmeInternes: internes,
       // T4-01, T4-02 : amont de l'API pour le domaine d'amorçage, API PowerDNS du certificat générique des contenus.
       ...(r.acces !== undefined ? { acces: controlerOptionsAcces(r.acces) } : {}),
+      ...(accesAdmin !== undefined ? { accesAdmin } : {}),
     };
     try {
       genererConfiguration([], [], { ...options, maintenant: new Date(), extensionsAlignees: new Set() });
