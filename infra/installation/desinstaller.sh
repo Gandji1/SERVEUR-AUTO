@@ -35,6 +35,8 @@ export INSTALL_DIR
 . "$INSTALL_DIR/lib/complements.sh"
 # shellcheck source=lib/android.sh
 . "$INSTALL_DIR/lib/android.sh"
+# shellcheck source=lib/poste.sh
+. "$INSTALL_DIR/lib/poste.sh"
 for f in "$INSTALL_DIR"/roles/*.sh; do
   # shellcheck source=/dev/null
   . "$f"
@@ -93,6 +95,12 @@ desinstaller_role() {
   if [ "$r" = noeud-stockage-android ]; then
     # Garde données, métadonnées et secrets ; --retirer-de-la-grappe d'abord pour un retrait définitif ; purge seulement sur confirmation.
     android_desinstaller
+    if [ "$SIMULER" != 1 ]; then rm -rf "${ETAT:?}/etapes/$r" "${ETAT:?}/roles/$r"; fi
+    return 0
+  fi
+  if [[ "$r" == noeud-stockage-poste-* ]]; then
+    # Garde données, métadonnées et secrets, comme le nœud Android.
+    poste_desinstaller
     if [ "$SIMULER" != 1 ]; then rm -rf "${ETAT:?}/etapes/$r" "${ETAT:?}/roles/$r"; fi
     return 0
   fi

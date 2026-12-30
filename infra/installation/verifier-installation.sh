@@ -16,6 +16,7 @@
 #   registre-images  souverain-registre actif ; port 5000 ; /v2/ répond 200
 #   stockage-blocs   StorageClass longhorn à N répliques ; gestionnaires Longhorn prêts sur les machines porteuses
 #   stockage-objets  N instances Garage prêtes, toutes en disposition, au moins 3 zones, sur des nœuds distincts
+#   noeud-stockage-poste-*  Garage actif, pairs, nœud en disposition, données dans le dossier déclaré, secrets, démarrage (sur le poste seulement)
 #   noeud-stockage-android  Garage actif, pairs de la grappe, nœud en disposition, données sur la carte, secrets, démarrage (dans Termux seulement)
 #   bases-postgres   grappe mutualisée : N instances prêtes sur des nœuds distincts, durabilité synchrone
 #   bases-mariadb    grappe Galera : condition Ready, N membres sur des nœuds distincts
@@ -40,6 +41,8 @@ export INSTALL_DIR
 . "$INSTALL_DIR/lib/garage.sh"
 # shellcheck source=lib/android.sh
 . "$INSTALL_DIR/lib/android.sh"
+# shellcheck source=lib/poste.sh
+. "$INSTALL_DIR/lib/poste.sh"
 
 SS=${SOUVERAIN_SS:-ss}
 CURL=${SOUVERAIN_CURL:-curl}
@@ -255,6 +258,16 @@ sonde_noeud_stockage_android() {
   if ! android_est_termux; then ignore noeud-stockage-android "à exécuter dans Termux sur l'appareil (./installer-android.sh verifier <fiche>) : sondes non exécutées"; return 0; fi
   android_sondes ok echec ignore
 }
+
+# Postes d'administrateurs (Linux, Windows dans WSL2, macOS dans Colima) : sondes du rôle, à exécuter sur le poste lui-même.
+sonde_poste() { # système
+  POSTE_SYSTEME=$1
+  if [ ! -x "$(chemin "$P_BIN")" ]; then ignore "noeud-stockage-poste-$1" "à exécuter sur le poste (./installer-noeud-$1 verifier <fiche>) : Garage absent de cette machine, sondes non exécutées"; return 0; fi
+  poste_sondes ok echec ignore
+}
+sonde_noeud_stockage_poste_linux() { sonde_poste linux; }
+sonde_noeud_stockage_poste_windows() { sonde_poste windows; }
+sonde_noeud_stockage_poste_macos() { sonde_poste macos; }
 
 sonde_bases_postgres() {
   grappe_joignable || { ignore bases-postgres "grappe non joignable (k3s ou systemd absent) : sondes non exécutées"; return 0; }

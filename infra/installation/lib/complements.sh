@@ -10,6 +10,8 @@
 
 # shellcheck source=android.sh
 . "$INSTALL_DIR/lib/android.sh"
+# shellcheck source=poste.sh
+. "$INSTALL_DIR/lib/poste.sh"
 
 # Sections de versions.lock que le MOA doit figer avant tout (ADR citée → message). Aucune n'est présente aujourd'hui.
 SECTIONS_A_FIGER_MOA=" squid gvisor garage-android "
@@ -25,6 +27,11 @@ version_a_figer_moa() { # section composant référence
 
 # Contrôle d'une section pour un rôle : refus « à figer par le MOA » pour les composants listés, sinon refus ordinaire.
 controler_section() { # section
+  # Postes d'administrateurs (h51) : [garage-poste] (ou, pour arm64, [garage-android]) ; refus « version à figer par le MOA » sans somme.
+  if [ "$1" = garage-poste ]; then
+    poste_binaire_verrou "$(poste_arch 2>/dev/null || echo amd64)" >/dev/null
+    return 0
+  fi
   case "$SECTIONS_A_FIGER_MOA" in
     *" $1 "*)
       case "$1" in
