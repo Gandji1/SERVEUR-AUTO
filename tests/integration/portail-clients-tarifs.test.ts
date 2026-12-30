@@ -285,12 +285,12 @@ describe('FIN-01 — /tarifs : ce que le client voit avant de s’inscrire est l
     expect(par.get('statique')).toMatchObject({ enVigueur: true, gratuit: true });
     expect(par.get('bronze')).toMatchObject({ enVigueur: true, gratuit: false });
     expect(par.get('argent')).toEqual({ classe: 'argent', enVigueur: false });
-    const memoire = (par.get('bronze') as { lignes: { ressource: string; prix: string }[] }).lignes.find(
+    const memoire = (par.get('bronze') as unknown as { lignes: { ressource: string; prix: string }[] }).lignes.find(
       (l) => l.ressource === 'memoire',
     );
     expect(memoire?.prix).toBe('2000');
     // La classe « or » a une v2 depuis le milieu d'un mois passé : c'est elle qui est en vigueur maintenant, pas la v1.
-    const or = par.get('or') as { libelle: string; lignes: { ressource: string; prix: string }[] };
+    const or = par.get('or') as unknown as { libelle: string; lignes: { ressource: string; prix: string }[] };
     expect(or.libelle).toBe('Plan or v2');
     expect(or.lignes.find((l) => l.ressource === 'memoire')?.prix).toBe('9000');
     // À une date antérieure à la v2, la v1 s'affiche.
