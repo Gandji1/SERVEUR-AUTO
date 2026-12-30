@@ -284,3 +284,32 @@ export interface JetonPosteVue {
   readonly revoqueLe: string | null;
   readonly dernierUsage: string | null;
 }
+
+/** P0-1 : réglage de la plateforme modifiable à chaud (GET /settings). */
+export interface Reglage {
+  readonly cle: string;
+  readonly groupe: string;
+  readonly type: 'entier' | 'enumeration';
+  readonly min?: number;
+  readonly max?: number;
+  readonly valeurs?: readonly string[];
+  readonly unite?: string;
+  readonly effet: string;
+  readonly defaut: number | string;
+  readonly valeur: number | string;
+  /** 0 : jamais modifié. */
+  readonly version: number;
+  readonly modifiePar: string | null;
+  readonly modifieLe: string | null;
+}
+
+/** P0-1 : entrée de l'historique en ajout seul (GET /settings/{cle}/historique). */
+export interface ReglageHistorique {
+  readonly version: number;
+  readonly ancienneValeur: number | string | null;
+  readonly nouvelleValeur: number | string;
+  readonly auteur: string;
+  readonly motif: string;
+  readonly restaureDepuis: number | null;
+  readonly creeLe: string;
+}

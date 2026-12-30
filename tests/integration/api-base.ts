@@ -124,7 +124,7 @@ export async function banc(
 /** Injection HTTP sans port ouvert (Fastify inject). */
 export async function requete(
   s: Serveur,
-  methode: 'GET' | 'POST',
+  methode: 'GET' | 'POST' | 'PUT',
   url: string,
   o: { jeton?: string; corps?: unknown; entetes?: Record<string, string>; cle?: string | null } = {},
 ): Promise<{
@@ -134,7 +134,7 @@ export async function requete(
 }> {
   const entetes: Record<string, string> = { ...o.entetes };
   if (o.jeton !== undefined) entetes['authorization'] = `Bearer ${o.jeton}`;
-  if (methode === 'POST' && o.cle !== null) entetes['idempotency-key'] = o.cle ?? crypto.randomUUID();
+  if (methode !== 'GET' && o.cle !== null) entetes['idempotency-key'] = o.cle ?? crypto.randomUUID();
   if (o.corps !== undefined) entetes['content-type'] ??= 'application/json';
   const r = await s.app
     .getHttpAdapter()

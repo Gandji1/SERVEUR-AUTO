@@ -38,6 +38,8 @@ export interface Decision {
   /** Millisecondes avant qu'une requête soit de nouveau permise (0 si permise). */
   readonly attenteMs: number;
   readonly degrade: boolean;
+  /** Politique réellement appliquée (réglage à chaud) : les en-têtes de limitation la disent, pas la valeur de code. */
+  readonly politique?: Politique;
 }
 
 const SCRIPT = `
@@ -102,12 +104,15 @@ export class LimiteurDebit {
     private readonly horloge: () => number = Date.now,
     /** Espace de nommage des clés (plusieurs environnements peuvent partager un Valkey). */
     private readonly espace = 'souverain',
+    /** P0-1 : politique effective, lue à chaud (réglages de la plateforme) ; absente : la politique du code. */
+    private readonly ajuster?: (p: Politique) => Promise<Politique>,
   ) {
     if (!/^[a-z0-9-]{1,32}$/.test(espace)) throw new Error('espace Valkey invalide');
   }
 
   /** `cle` identifie l'appelant (jeton, utilisateur ou adresse) ; elle est préfixée par la politique. */
-  async consommer(cle: string, p: Politique): Promise<Decision> {
+  async consommer(cle: string, base: Politique): Promise<Decision> {
+    const p = this.ajuster === undefined ? base : await this.ajuster(base).catch(() => base);
     controler(p);
     const k = `${this.espace}:debit:${p.nom}:${cle}`;
     if (this.valkey !== undefined) {
@@ -117,19 +122,20 @@ export class LimiteurDebit {
           number,
           number,
         ];
-        return { permis: r[0] === 1, restant: r[1], attenteMs: r[2], degrade: false };
+        return { permis: r[0] === 1, restant: r[1], attenteMs: r[2], degrade: false, politique: p };
       } catch (e) {
         this.signalerDegrade(e);
       }
     }
-    return { ...this.locaux.consommer(k, p, this.horloge()), degrade: true };
+    return { ...this.locaux.consommer(k, p, this.horloge()), degrade: true, politique: p };
   }
 }
 
 /**
  * En-têtes de limitation (draft-ietf-httpapi-ratelimit-headers) et Retry-After (RFC 9110) en cas de refus.
  */
-export function entetesDebit(p: Politique, d: Decision): Record<string, string> {
+export function entetesDebit(base: Politique, d: Decision): Record<string, string> {
+  const p = d.politique ?? base;
   const fenetre = Math.ceil(p.capacite / p.parSeconde);
   const e: Record<string, string> = {
     'RateLimit-Policy': `"${p.nom}";q=${String(p.capacite)};w=${String(fenetre)}`,
@@ -137,4 +143,21 @@ export function entetesDebit(p: Politique, d: Decision): Record<string, string> 
   };
   if (!d.permis) e['Retry-After'] = String(Math.max(1, Math.ceil(d.attenteMs / 1000)));
   return e;
+}
+
+/**
+ * P0-1 : les politiques « lecture » et « ecriture » (rafale, recharge par seconde) suivent les réglages de la plateforme
+ * `debit.lecture.*` et `debit.ecriture.*` ; les autres politiques restent celles du code. Le défaut est la politique du code.
+ */
+export function politiqueReglable(reglages: {
+  lireEntier(cle: string): Promise<number>;
+}): (p: Politique) => Promise<Politique> {
+  return async (p) => {
+    if (p.nom !== 'lecture' && p.nom !== 'ecriture') return p;
+    const [capacite, parSeconde] = await Promise.all([
+      reglages.lireEntier(`debit.${p.nom}.rafale`),
+      reglages.lireEntier(`debit.${p.nom}.par_seconde`),
+    ]);
+    return { nom: p.nom, capacite, parSeconde };
+  };
 }

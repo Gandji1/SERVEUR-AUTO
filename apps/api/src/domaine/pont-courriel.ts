@@ -121,10 +121,19 @@ export async function motifFermetureOrganisation(
 
 // ── Journal (SVC-11) ─────────────────────────────────────────────────────────────────────────────────────────────
 
+/** Motifs de refus propres au récepteur SMTP entrant (infra/pont-courriel-entrant.ts), avant tout routage. */
+export type MotifRecepteur =
+  | 'DEBIT_DEPASSE'
+  | 'TROP_DE_DESTINATAIRES'
+  | 'AUTHENTICITE_ECHEC'
+  | 'TLS_EXIGE'
+  | 'SESSION_EXPIREE'
+  | 'TRANSFERT_INTERROMPU';
+
 interface EntreeJournal {
   readonly direction: 'SORTANT' | 'ENTRANT';
   readonly decision: 'ACCEPTE' | 'REFUSE' | 'REJEU' | 'ENVOYE' | 'REPORTE' | 'ECHEC' | 'ANNULE' | 'LIVRE';
-  readonly motif?: MotifPont;
+  readonly motif?: MotifPont | MotifRecepteur;
   readonly organisationId?: string;
   readonly aliasLocal?: string;
   readonly sortantId?: string;
@@ -811,6 +820,50 @@ export async function routerEntrant(
     octets: copie.length,
   });
   return { issue: 'LIVRE', organisationId: a.organisation_id };
+}
+
+/**
+ * Récepteur SMTP : ce destinataire peut-il recevoir ? Même chemin de code et mêmes requêtes que l'alias soit connu ou non
+ * (aucune énumération par le temps de réponse) ; faux pour un alias inconnu, un autre domaine, une organisation fermée.
+ */
+export async function destinataireAccepte(pool: pg.Pool, ctx: ContextePont, destinataire: string): Promise<boolean> {
+  const dest = destinataire.toLowerCase();
+  const arobase = dest.lastIndexOf('@');
+  const local = arobase > 0 ? dest.slice(0, arobase) : '';
+  const r = await pool.query<{ organisation_id: string }>(
+    'SELECT organisation_id FROM pont_alias WHERE alias_local = $1',
+    [local],
+  );
+  const orgId = r.rows[0]?.organisation_id ?? null;
+  const motifOrg = await pool.query<{ ferme: boolean }>(
+    `SELECT NOT (EXISTS (SELECT 1 FROM pont_courriel_organisations WHERE organisation_id = $1::uuid AND actif)
+                AND NOT EXISTS (SELECT 1 FROM pont_courriel_arrets
+                                 WHERE region = $2 AND organisation_id = $1::uuid AND leve_le IS NULL)) AS ferme`,
+    [orgId, ctx.region],
+  );
+  return (
+    orgId !== null && motifOrg.rows[0]?.ferme === false && arobase > 0 && domaineDe(dest) === ctx.config.domaineRelais
+  );
+}
+
+/** Décision du récepteur SMTP prise avant le routage (refus du réseau) : ENTRANT, sans corps ni adresse de destinataire. */
+export async function journaliserRefusEntrant(
+  q: Interrogeable,
+  e: {
+    readonly motif: MotifPont | MotifRecepteur;
+    readonly expediteur?: string;
+    readonly organisationId?: string;
+    readonly octets?: number;
+  },
+): Promise<void> {
+  await journaliser(q, {
+    direction: 'ENTRANT',
+    decision: 'REFUSE',
+    motif: e.motif,
+    ...(e.organisationId !== undefined ? { organisationId: e.organisationId } : {}),
+    domaines: e.expediteur !== undefined && DESTINATAIRE.test(e.expediteur) ? [domaineDe(e.expediteur)] : [],
+    octets: e.octets ?? 0,
+  });
 }
 
 // ── Lectures ─────────────────────────────────────────────────────────────────────────────────────────────────────

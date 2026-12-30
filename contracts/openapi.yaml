@@ -131,6 +131,134 @@ paths:
                   demandeId: { $ref: '#/components/schemas/Uuid' }
                   derogationId: { $ref: '#/components/schemas/Uuid' }
         default: { $ref: '#/components/responses/Probleme' }
+  # ---- P0-1 : réglages de la plateforme modifiables à chaud (bloc ajouté ; droit plateforme.configurer) ----
+  /settings:
+    get:
+      tags: [infrastructure]
+      operationId: consulterReglages
+      description: >-
+        P0-1 — liste fermée des réglages modifiables à chaud, avec valeur courante, valeur par défaut et version
+        (0 : jamais modifié). Droit plateforme.configurer (super-administrateur seulement).
+      responses:
+        '200':
+          description: Réglages
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [elements, suivant]
+                properties:
+                  elements: { type: array, items: { $ref: '#/components/schemas/ReglagePlateforme' } }
+                  suivant: { type: 'null' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /settings/{cle}:
+    parameters:
+      - name: cle
+        in: path
+        required: true
+        schema: { type: string, pattern: '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){1,3}$', maxLength: 80 }
+    get:
+      tags: [infrastructure]
+      operationId: consulterReglage
+      description: P0-1 — un réglage ; 422 SETTING_NOT_EDITABLE s'il n'est pas dans la liste fermée.
+      responses:
+        '200':
+          description: Réglage
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReglagePlateforme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+    put:
+      tags: [infrastructure]
+      operationId: modifierReglage
+      description: >-
+        P0-1, ADM-06 — change la valeur à chaud, sans redémarrage. `version` est la version lue (0 : jamais modifié) :
+        409 CONFLICT_RETRY si elle a changé. 422 SETTING_NOT_EDITABLE (hors liste fermée), 422 SETTING_VALUE_INVALID
+        (type, bornes, énumération). L'ancienne valeur, la nouvelle, l'auteur et le motif entrent dans l'historique en
+        ajout seul et dans le journal d'audit.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [valeur, version, motif]
+              properties:
+                valeur: { oneOf: [{ type: integer }, { type: string, maxLength: 100 }] }
+                version: { type: integer, minimum: 0, maximum: 2000000000 }
+                motif: { type: string, minLength: 3, maxLength: 500 }
+      responses:
+        '200':
+          description: Réglage modifié
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReglagePlateforme' }
+        '409': { $ref: '#/components/responses/Probleme' }
+        '422': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  /settings/{cle}/historique:
+    parameters:
+      - name: cle
+        in: path
+        required: true
+        schema: { type: string, pattern: '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){1,3}$', maxLength: 80 }
+    get:
+      tags: [infrastructure]
+      operationId: consulterHistoriqueReglage
+      description: 'P0-1 — historique en ajout seul, du plus récent au plus ancien ; le paramètre avant donne la version à partir de laquelle remonter.'
+      parameters:
+        - { name: limite, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - { name: avant, in: query, required: false, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200':
+          description: Historique
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [elements, suivant]
+                properties:
+                  elements: { type: array, items: { $ref: '#/components/schemas/ReglagePlateformeHistorique' } }
+                  suivant: { type: [string, 'null'] }
+        default: { $ref: '#/components/responses/Probleme' }
+  /settings/{cle}/actions/restaurer:
+    parameters:
+      - name: cle
+        in: path
+        required: true
+        schema: { type: string, pattern: '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){1,3}$', maxLength: 80 }
+    post:
+      tags: [infrastructure]
+      operationId: restaurerReglage
+      description: >-
+        P0-1 — retour à la valeur d'une version antérieure de l'historique : crée une NOUVELLE version (rien n'est
+        effacé). 404 SETTING_VERSION_NOT_FOUND, 409 CONFLICT_RETRY si `versionAttendue` n'est plus la version courante.
+      parameters: [{ $ref: '#/components/parameters/CleIdempotence' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [version, versionAttendue, motif]
+              properties:
+                version: { type: integer, minimum: 1, maximum: 2000000000 }
+                versionAttendue: { type: integer, minimum: 1, maximum: 2000000000 }
+                motif: { type: string, minLength: 3, maxLength: 500 }
+      responses:
+        '200':
+          description: Réglage restauré
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReglagePlateforme' }
+        '404': { $ref: '#/components/responses/Probleme' }
+        '409': { $ref: '#/components/responses/Probleme' }
+        default: { $ref: '#/components/responses/Probleme' }
+  # ---- fin du bloc P0-1 ----
   /domains/check:
     get:
       tags: [domaines]
@@ -3333,6 +3461,36 @@ components:
               etat: { const: EN_FILE }
               ressourceId: { $ref: '#/components/schemas/Uuid' }
   schemas:
+    # ---- P0-1 : réglages de la plateforme (bloc ajouté) ----
+    ReglagePlateforme:
+      type: object
+      required: [cle, groupe, type, effet, defaut, valeur, version, modifiePar, modifieLe]
+      properties:
+        cle: { type: string }
+        groupe: { type: string }
+        type: { type: string, enum: [entier, enumeration] }
+        min: { type: integer }
+        max: { type: integer }
+        valeurs: { type: array, items: { type: string } }
+        unite: { type: string }
+        effet: { type: string }
+        defaut: { oneOf: [{ type: integer }, { type: string }] }
+        valeur: { oneOf: [{ type: integer }, { type: string }] }
+        version: { type: integer, minimum: 0 }
+        modifiePar: { type: [string, 'null'] }
+        modifieLe: { type: [string, 'null'], format: date-time }
+    ReglagePlateformeHistorique:
+      type: object
+      required: [version, ancienneValeur, nouvelleValeur, auteur, motif, restaureDepuis, creeLe]
+      properties:
+        version: { type: integer, minimum: 1 }
+        ancienneValeur: { oneOf: [{ type: integer }, { type: string }, { type: 'null' }] }
+        nouvelleValeur: { oneOf: [{ type: integer }, { type: string }] }
+        auteur: { type: string }
+        motif: { type: string }
+        restaureDepuis: { type: [integer, 'null'] }
+        creeLe: { type: string, format: date-time }
+    # ---- fin du bloc P0-1 ----
     DemandeAnnuaireSite:
       type: object
       additionalProperties: false

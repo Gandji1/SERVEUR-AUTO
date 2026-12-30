@@ -158,7 +158,12 @@ import { chargerPlancher, tourHorloge } from './domaine/horloge-fond.js';
 import { lireEtatQuorum } from './domaine/reconstruction-quorum.js';
 import { horlogeDeLEnvironnement, quorumGardeActive } from './infra/garde-env.js';
 import { demarrerPasserelles } from './infra/passerelle-porte.js';
-import { demarrerConsommation, demarrerSuspensions, type ConfigConsommation } from './domaine/consommation-fond.js';
+import { serviceReglages } from './domaine/reglages-plateforme.js';
+import {
+  demarrerConsommationReglable,
+  demarrerSuspensions,
+  type ConfigConsommation,
+} from './domaine/consommation-fond.js';
 import { metriquesKubernetes } from './infra/metriques-k8s.js';
 import {
   demarrerReconciliationDns,
@@ -1007,7 +1012,11 @@ export async function demarrer(
   const arreterConsommation =
     consommation === undefined
       ? (): Promise<void> => Promise.resolve()
-      : demarrerConsommation(consommation, alerterFond);
+      : // P0-1 : la période vient du réglage `consommation.intervalle_s` (la variable d'environnement en est le défaut).
+        demarrerConsommationReglable(consommation, alerterFond, async () => {
+          return (await serviceReglages(pool).lireEntier('consommation.intervalle_s')) * 1000;
+        });
+  serviceReglages(pool).definirDefauts({ 'consommation.intervalle_s': (consommation?.intervalleMs ?? 300_000) / 1000 });
   // BAK-01, BAK-04, BAK-07 : sauvegardes automatiques, vérification d'intégrité, rétention et alertes, un tour à la fois.
   const arreterSauvegardes =
     sauvegardes === undefined || sauvegardesConfig === undefined

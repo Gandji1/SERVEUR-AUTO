@@ -104,7 +104,7 @@ import { transaction, type Client } from '../donnees/base.js';
 import { auditer } from '../donnees/audit.js';
 import { enregistrerEvenement } from '../donnees/evenements.js';
 import { executerUneFois } from '../donnees/idempotence.js';
-import { entetesDebit, LimiteurDebit, POLITIQUES, type Politique } from './debit.js';
+import { entetesDebit, LimiteurDebit, politiqueReglable, POLITIQUES, type Politique } from './debit.js';
 import {
   construirePage,
   filtres,
@@ -120,6 +120,8 @@ import { PLATEFORME as FLUX_PLATEFORME, RelaisTempsReel } from './temps-reel.js'
 import { validerCorps } from './validation.js';
 import { creerControleurDerogations } from './derogations-routes.js';
 import { creerControleurDepotsSources, type ConfigDepotsSources } from './depots-sources.js';
+import { creerControleurReglages } from './reglages-plateforme-routes.js';
+import { serviceReglages } from '../domaine/reglages-plateforme.js';
 import { creerControleurSitesStatiques } from './sites-statiques.js';
 import { creerControleurAcces } from './acces.js';
 import { creerControleurHorsConnexion } from './hors-connexion.js';
@@ -2454,6 +2456,15 @@ const ControleurDerogations = creerControleurDerogations({
   idempotentPlateforme,
 });
 
+// P0-1 : réglages de la plateforme modifiables à chaud (reglages-plateforme-routes.ts), mêmes outils.
+const ControleurReglages = creerControleurReglages({
+  CONFIG,
+  Plateforme,
+  identifiant,
+  envoyer,
+  idempotentPlateforme,
+});
+
 /** APP-03 : dépôt de l'archive d'un site statique (fichier à part : sites-statiques.ts). */
 const ControleurSitesStatiques = creerControleurSitesStatiques({
   CONFIG,
@@ -2589,6 +2600,7 @@ const CONTROLEURS = [
   creerControleurIdentiteVisiteurs({ CONFIG, Exige, contexteDe, idempotent, envoyer, identifiant }),
   ControleurSauvegardes,
   ControleurDerogations,
+  ControleurReglages,
   ControleurDomaines,
   // FIN-01 à FIN-06 : facturation et modèle de coûts (facturation.ts).
   creerControleurFacturation({
@@ -2615,7 +2627,7 @@ const CONTROLEURS = [
 ] as const;
 
 export interface RoutePlateforme {
-  readonly methode: 'GET' | 'POST';
+  readonly methode: 'GET' | 'POST' | 'PUT';
   readonly chemin: string;
   readonly action: string;
   readonly propre: boolean;
@@ -2638,7 +2650,7 @@ export function routesPlateforme(): RoutePlateforme[] {
       const m = Reflect.getMetadata('method', h) as number | undefined;
       if (action === undefined || m === undefined) continue;
       routes.push({
-        methode: m === 0 ? 'GET' : 'POST',
+        methode: m === 0 ? 'GET' : m === 2 ? 'PUT' : 'POST',
         chemin: `/${base}/${String(Reflect.getMetadata('path', h) ?? '')}`.replace(/\/+/g, '/').replace(/\/$/, ''),
         action,
         propre: Reflect.getMetadata(PROPRE, h) === true,
@@ -2661,6 +2673,8 @@ export async function creerServeur(config: ConfigApi): Promise<Serveur> {
     },
     Date.now,
     config.espaceValkey,
+    // P0-1 : rafale et débit des lectures et écritures lus à chaud (réglages de la plateforme).
+    politiqueReglable(serviceReglages(config.pool)),
   );
 
   @Module({

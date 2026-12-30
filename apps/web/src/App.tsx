@@ -15,6 +15,7 @@ import { Infrastructure } from './ecrans/Infrastructure.js';
 import { Maintenance } from './ecrans/Maintenance.js';
 import { AccesClients, SupportAbus } from './ecrans/Perimetre.js';
 import { Sauvegardes } from './ecrans/Sauvegardes.js';
+import { Reglages } from './ecrans/Reglages.js';
 import { Securite } from './ecrans/Securite.js';
 import { Services } from './ecrans/Services.js';
 import { Extensions } from './ecrans/Extensions.js';
@@ -49,6 +50,7 @@ const ECRANS: readonly { readonly id: string; readonly cle: Cle }[] = [
   { id: 'autonomie', cle: 'nav.autonomie' },
   { id: 'maintenance', cle: 'nav.maintenance' },
   { id: 'sessions', cle: 'nav.sessions' },
+  { id: 'reglages', cle: 'nav.reglages' },
 ];
 
 /** Écrans qui lisent le plan de contrôle : absents de la démonstration (aucune donnée inventée pour eux). */
@@ -62,6 +64,7 @@ const ECRANS_API = [
   'support',
   'autonomie',
   'maintenance',
+  'reglages',
 ];
 
 function ecranCourant(): string {
@@ -282,6 +285,7 @@ export function App(): ReactElement {
             {ecran === 'support' ? <SupportAbus api={api} /> : null}
             {ecran === 'autonomie' ? <Autonomie api={api} surJournal={noter} /> : null}
             {ecran === 'maintenance' ? <Maintenance api={api} surJournal={noter} /> : null}
+            {ecran === 'reglages' ? <Reglages api={api} surJournal={noter} /> : null}
           </>
         )}
       </main>

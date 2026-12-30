@@ -610,6 +610,12 @@ describe('ADM-01 — matrice rôles × routes de la plateforme, éprouvée contr
     'POST /api/v1/nodes/:noeudId/actions/annuler': 'noeud.maintenance',
     'POST /api/v1/nodes/:noeudId/actions/retirer': 'noeud.retirer',
     'POST /api/v1/waf-derogations/:demandeId/actions/approuver': 'derogation.approuver',
+    // P0-1 : réglages de la plateforme modifiables à chaud (super-administrateur seulement).
+    'GET /api/v1/settings': 'plateforme.configurer',
+    'GET /api/v1/settings/:cle': 'plateforme.configurer',
+    'PUT /api/v1/settings/:cle': 'plateforme.configurer',
+    'GET /api/v1/settings/:cle/historique': 'plateforme.configurer',
+    'POST /api/v1/settings/:cle/actions/restaurer': 'plateforme.configurer',
     'GET /api/v1/changes': 'changement.lire',
     'GET /api/v1/changes/:changementId': 'changement.lire',
     'POST /api/v1/changes': 'changement.demander',

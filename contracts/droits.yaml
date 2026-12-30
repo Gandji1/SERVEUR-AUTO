@@ -229,6 +229,9 @@ actions:
     super_administrateur: globale
   derogation.approuver:
     super_administrateur: { portee: globale, conditions: [approbation_distincte] }
+  # P0-1 : réglages de la plateforme modifiables à chaud (liste fermée, apps/api/src/domaine/reglages-plateforme.ts).
+  plateforme.configurer:
+    super_administrateur: globale
 
   # Accès programmatique, tâches, temps réel
   jeton_api.gerer:
