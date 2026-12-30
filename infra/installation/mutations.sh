@@ -107,6 +107,41 @@ mutation A18-validateur-shell-android-majoritaires "$AFIC" '[ "$androids" -le "$
 mutation A19-android-sans-grappe-d-objets-accepte "$INV" 'if not any("stockage-objets" in m["roles"] for m in machines) or "objets" not in inv.get("donnees", {}):' 'if False:' "$AND" -t "aucune grappe d'objets"
 mutation A20-android-avec-k3s-accepte "$INV" 'if autres:' 'if False:' "$AND" -t 'avec k3s'
 
+# Nœuds de stockage sur postes d'administrateurs (h51, noeud-stockage-poste-linux, -windows, -macos) : INV-06, DAT-09, INV-04, ENG-01, ENG-08, ENG-10.
+PT=tests/infra/installation-poste.test.ts
+PLIB=infra/installation/lib/poste.sh
+PFIC=infra/installation/lib/poste-fiche.sh
+PMAC=infra/installation/lib/poste-macos.sh
+PPS=infra/livraison/installer-noeud-windows.ps1
+mutation P1-capacite-superieure-au-libre-acceptee "$PLIB" '[ "$voulu" -le "$effectif" ] ||' 'true ||' "$PT" -t 'capacité déclarée supérieure'
+mutation P2-somme-du-binaire-non-verifiee "$PLIB" 'if [ "$reel" != "$somme" ]; then' 'if false; then' "$PT" -t 'somme fausse'
+mutation P3-donnees-hors-du-dossier-declare "$PLIB" "poste_donnees() { printf '%s/garage/data' \"\$(poste_dossier_local)\"; }" "poste_donnees() { printf '%s/garage/data' \"\$(chemin /var/lib/souverain/poste)\"; }" "$PT" -t 'poser — binaire figé'
+mutation P4-secret-rpc-recopie-dans-la-configuration "$PLIB" 'rpc_secret_file = "$SECRETS/garage-rpc"' 'rpc_secret = "$(cat "$SECRETS/garage-rpc")"' "$PT" -t 'poser — binaire figé'
+mutation P5-moteur-macos-absent-accepte "$PMAC" '*" ${INV_MACOS_MOTEUR:-} "*) [ -n "${INV_MACOS_MOTEUR:-}" ] && return 0 ;;' '*) return 0 ;;' "$PT" -t 'moteur'
+mutation P6-moteur-autre-que-colima-accepte "$PMAC" 'MACOS_MOTEURS_RECONNUS="colima"' 'MACOS_MOTEURS_RECONNUS="colima lima docker-desktop conteneur-apple podman Colima colima2"' "$PT" -t 'non reconnu'
+mutation P7-refus-32-bits-retire "$PLIB" 'armv7* | armv8l | armv6* | arm | i?86) return 1 ;;' 'armv7x | armv8x | armv6x | armx | i?86x) return 1 ;;' "$PT" -t 'architecture 32 bits'
+mutation P8-dossier-absent-non-detecte "$PLIB" '[ -d "$d" ] || die "$E_PREFLIGHT" "dossier de données absent' 'true || die "$E_PREFLIGHT" "dossier de données absent' "$PT" -t 'dossier de données absent'
+mutation P9-dossier-du-systeme-accepte-par-le-role "$PLIB" ' /dev /etc /lib /lib32' ' /dev /lib /lib32' "$PT" -t 'dossier du système'
+mutation P10-lien-vers-dossier-systeme-non-resolu "$PLIB" 'reel=$(cd "$d" 2>/dev/null && pwd -P)' 'reel=$(cd "$d" 2>/dev/null && pwd -L)' "$PT" -t 'lien vers'
+mutation P11-disque-etranger-accepte-au-demarrage "$PLIB" "if ! cmp -s '\$marque' '\$(chemin \"\$P_DISQUE_ID\")' 2>/dev/null; then" 'if false; then' "$PT" -t "démarrage refusé si le dossier"
+mutation P12-capacite-posee-differente-de-la-declaree "$PLIB" 'layout assign "$id" -z "$INV_POSTE_ZONE" -c "$INV_POSTE_CAPACITE"' 'layout assign "$id" -z "$INV_POSTE_ZONE" -c 1G' "$PT" -t 'poser — binaire figé'
+mutation P13-appareils-majoritaires-acceptes "$INV" 'if len(androids) <= len(serveurs) and len(androids) + len(postes) > len(serveurs):' 'if False:' "$PT" -t 'majoritaires'
+mutation P14-validateur-shell-appareils-majoritaires "$PFIC" '[ "$appareils" -le "$serveurs" ] ||' 'true ||' "$PT" -t 'validateur shell refuse'
+mutation P15-poste-avec-k3s-accepte "$INV" 'if roles_en_trop:' 'if False:' "$PT" -t 'avec k3s'
+mutation P16-poste-sans-grappe-d-objets-accepte "$INV" 'if not grappe_objets:' 'if False:' "$PT" -t "aucune grappe d'objets"
+mutation P17-disposition-d-un-noeud-isole "$PLIB" '[ "${version:-0}" -ge 1 ] 2>/dev/null; do' 'true; do' "$PT" -t 'disposition isolée refusée'
+mutation P18-purge-des-donnees-sans-confirmation "$PLIB" 'if [ "${PURGER:-0}" = 1 ]; then' 'if true; then' "$PT" -t 'desinstaller garde'
+mutation P19-redemarrage-a-chaque-passage "$PLIB" 'if poste_vivant && [ "$courant" = "$empreinte" ]; then' 'if false; then' "$PT" -t 'deux exécutions'
+mutation P20-secret-rpc-genere-au-lieu-d-etre-fourni "$PLIB" 'secret_fourni garage-rpc "secret RPC' 'secret_local garage-rpc 32 hex >/dev/null; : "secret RPC' "$PT" -t 'sans le secret RPC'
+mutation P21-wsl1-accepte "$PLIB" "grep -qi 'WSL2'" "grep -qi 'icrosoft'" "$PT" -t 'hors WSL'
+mutation P22-disque-windows-absent-non-detecte "$PLIB" '[ -d "$(poste_dossier_local_lecteur)" ] ||' 'true ||' "$PT" -t 'disque Windows absent'
+mutation P23-simulation-powershell-sans-effet-retiree "$PPS" "if (\$Commande -eq 'simuler') { \$Simuler = \$true }" "if (\$false) { \$Simuler = \$true }" "$PT" -t 'Simuler complet'
+mutation P24-wsl2-absent-non-refuse "$PPS" 'Fail 8 "WSL2 est absent' 'Alerte "WSL2 est absent' "$PT" -t 'refus nets annoncés'
+mutation P25-colima-absent-non-refuse "$PMAC" 'command -v "$c" >/dev/null 2>&1 || die "$E_PREREQUIS" "$c est absent de ce Mac' 'true || die "$E_PREREQUIS" "$c est absent de ce Mac' "$PT" -t 'Colima ou Lima absent'
+mutation P26-version-differente-de-la-grappe-acceptee "$PLIB" '[ "$v" = "$vg" ] || die "$E_VERSION" "$section $v' 'true || die "$E_VERSION" "$section $v' "$PT" -t 'même version'
+mutation P27-secret-dans-le-depot "$PMAC" 'MACOS_PROFIL=souverain' 'MACOS_PROFIL=souverain # cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc' "$PT" -t 'aucun secret ni valeur réelle'
+mutation P28-lien-colima-secret-en-argument "$PMAC" '--secret-rpc /dev/stdin "$@" <"$MACOS_SECRET"' '--secret-rpc "$(cat "$MACOS_SECRET")" "$@" </dev/null' "$PT" -t 'le secret traverse'
+
 rm -f "$journal"
 if [ "$survivantes" -gt 0 ]; then
   echo "$survivantes mutation(s) survivante(s) ou inapplicable(s)"

@@ -534,7 +534,8 @@ def valider_postes(inv, erreurs):
     if not postes:
         return
     serveurs = [m for m in machines if "objets" in m.get("donnees", {}).get("porte", [])]
-    if not any("stockage-objets" in m["roles"] for m in machines) or "objets" not in inv.get("donnees", {}):
+    grappe_objets = any("stockage-objets" in m["roles"] for m in machines) and "objets" in inv.get("donnees", {})
+    if not grappe_objets:
         erreurs.append(
             "noeud-stockage-poste : aucune grappe d'objets à rejoindre (le rôle stockage-objets et donnees.objets sont obligatoires) ; "
             "un poste n'est pas un nouveau type de stockage (INV-06)"
@@ -549,9 +550,9 @@ def valider_postes(inv, erreurs):
         if "poste" not in m:
             erreurs.append(f"{p} : le rôle {roles_poste[0]} exige le bloc « poste » (dossier, capacite, zone)")
             continue
-        autres = [r for r in m["roles"] if r not in ROLES_POSTE]
-        if autres:
-            erreurs.append(f"{p} : un poste ne porte que son rôle noeud-stockage-poste-* (ni k3s ni base de données : {', '.join(autres)})")
+        roles_en_trop = [r for r in m["roles"] if r not in ROLES_POSTE]
+        if roles_en_trop:
+            erreurs.append(f"{p} : un poste ne porte que son rôle noeud-stockage-poste-* (ni k3s ni base de données : {', '.join(roles_en_trop)})")
         if "donnees" in m:
             erreurs.append(f"{p} : un poste n'a pas de bloc « donnees » (il ne porte aucune des trois répliques de la grappe)")
         if "android" in m:
