@@ -67,6 +67,17 @@ Un téléphone ou une tablette **du MOA**, avec une carte mémoire de grande cap
 
 Le rôle **refuse** d'installer si l'appareil n'est pas en 64 bits, si la carte est absente ou si l'espace libre est insuffisant. Il refuse aussi tant que le MOA n'a pas figé la somme du binaire Garage arm64 dans `versions.lock`. Un Android ne remplace jamais les trois copies sur trois zones de serveurs : il s'ajoute. **NON VÉRIFIÉ sur un Android réel et sur arm64 : la logique est essayée par simulation, et la jonction à une vraie grappe Garage a été essayée.** Détail : `docs/exploitation/noeud-stockage-android.md`.
 
+### Ajouter une machine à la grille en service
+
+Quand une machine de plus doit rejoindre la grille (nouvelle machine, nouveau téléphone à grand stockage), on n'y recopie pas l'inventaire complet des autres : on lui donne un **code de jonction**. Le code ne contient aucun secret ; la part secrète se remet à part, par fichier.
+
+1. Sur un serveur de contrôle : `./installer jeton-jonction --zone <zone> --roles noeud-travail,stockage-objets --inventaire inventaire.yaml`. Le code s'affiche ; le fichier de secrets est écrit avec les droits 0600. La commande refuse d'avance ce qui affaiblirait la grille.
+2. Sur la nouvelle machine : écrire la fiche (`fiche-machine.exemple.yaml`), puis `./installer joindre <code> --fiche fiche.yaml --secret-depuis <fichier de secrets> --simuler`, puis sans `--simuler`.
+3. Approuver le nœud (empreinte), puis sur le serveur de contrôle : `./installer admettre-machine <nom> --fiche fiche.yaml`.
+4. Contrôler avec `./installer machines`. Pour retirer une machine : `./installer retirer-machine <nom> --simuler`, puis sans `--simuler` ; le retrait attend la recopie des données et refuse de passer sous trois copies.
+
+Les trois premières machines (trois zones) se posent avec l'inventaire complet ; les téléphones restent minoritaires. **NON VÉRIFIÉ** sur une grille réelle et à l'échelle de centaines de machines. Détail : `docs/exploitation/ajouter-une-machine.md`.
+
 ### Vérifier que tout marche
 
 `./installer verifier` puis la recette de mise en service : `docs/exploitation/mise-en-service-pilote.md`.
