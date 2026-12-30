@@ -148,10 +148,14 @@ administration() {
   install -m 0755 "$ICI/installer" "$D/installer"
   # Point d'entrée Android (Termux, sans accès super-utilisateur) : un seul fichier, à côté de « installer ».
   install -m 0755 "$ICI/installer-android.sh" "$D/installer-android.sh"
+  # Points d'entrée des postes d'administrateurs (nœuds de stockage Linux, Windows par WSL2, macOS par Colima) : un fichier par système.
+  install -m 0755 "$ICI/installer-noeud-linux.sh" "$D/installer-noeud-linux.sh"
+  install -m 0755 "$ICI/installer-noeud-macos.sh" "$D/installer-noeud-macos.sh"
+  install -m 0644 "$ICI/installer-noeud-windows.ps1" "$D/installer-noeud-windows.ps1"
   # Exemples à plat, pour qu'on les trouve sans chercher.
   mkdir -p "$D/exemples"
   cp "$D/infra/installation/inventaire.exemple.yaml" "$D/infra/installation/inventaire.exemple-multipostes.yaml" \
-    "$D/infra/installation/variables-api.exemple.env" "$D/exemples/"
+    "$D/infra/installation/inventaire.exemple-postes.yaml" "$D/infra/installation/variables-api.exemple.env" "$D/exemples/"
   # Poste d'amélioration (IA sous contrôle) : kit à plat, pour qu'on le trouve sans chercher (copié du COMMIT, modes conservés).
   cp -a "$D/infra/livraison/poste-amelioration" "$D/poste-amelioration"
   # Références d'images par empreinte (versions.lock) : ce que le MOA doit avoir dans son registre interne.
